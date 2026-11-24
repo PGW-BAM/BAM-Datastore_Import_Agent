@@ -148,5 +148,5 @@ def drive(flow: steps.Flow, stop_at: str | None = None, limit: int = 40) -> step
         elif stop.kind == "openbis":
             assert flow.session is not None, "the test must provide a session"
             assert stop.data.get("confirm"), stop.text
-            flow.confirm_apply = True
+            flow.confirm_apply = stop.data["plan"]
     raise AssertionError("the flow does not end")
