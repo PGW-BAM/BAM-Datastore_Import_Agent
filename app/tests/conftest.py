@@ -16,6 +16,13 @@ for p in (APP, REPO / "tools", REPO / "tools" / "tests"):
 from test_second_project import NAME, fake_instance, make_repo  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_real_standard_clone(tmp_path, monkeypatch):
+    """The person's own checkout of bam-masterdata must never change what a test sees (PYTHONPATH of the tools)."""
+    from bam_app import backend
+    monkeypatch.setattr(backend, "STANDARD_CLONE", tmp_path / "kein-standard")
+
+
 @pytest.fixture
 def root(tmp_path) -> Path:
     """Workspace root with projects/synthese, generated/catalog.json and schemas/."""

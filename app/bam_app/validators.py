@@ -550,8 +550,22 @@ def datamodel(d: RunDirs) -> Errors:
             raise NotCheckable(f"Auf diesem Rechner fehlt das Python-Paket „{missing.group(1)}“, das für die Prüfung neuer "
                                "Klassen gebraucht wird. Bitte einmalig einrichten: python -m pip install bam-masterdata")
         last = [line for line in err.strip().splitlines() if line.strip()][-1:] or ["ohne Meldung"]
+        if re.match(r"(\w+\.)*(ImportError|ModuleNotFoundError)\b", last[0]):
+            frames = re.findall(r'File "([^"]+)", line', err)
+            try:
+                inside = bool(frames) and (d.out / "datamodel").resolve() in Path(frames[-1]).resolve().parents
+            except (OSError, ValueError):
+                inside = True
+            if frames and not inside:
+                raise NotCheckable(f"Die Prüfung neuer Klassen ist an bam-masterdata selbst gescheitert, nicht an den neuen Klassen "
+                                   f"({last[0]}). Vermutlich passt die installierte Fassung nicht zum aktuellen Stand. Bitte "
+                                   "aktualisieren: python -m pip install --upgrade bam-masterdata")
         return [f"datamodel: Importtest gescheitert: {last[0]}"]
     res = backend.checker(d.out / "datamodel", d.work / "check")
+    if not res.get("ran"):
+        raise NotCheckable(f"Der checker von bam-masterdata lief nicht ({res.get('reason') or 'ohne Angabe'}). Ohne ihn lassen sich "
+                           "neue Klassen nicht prüfen. Bitte einmalig einrichten oder aktualisieren: "
+                           "python -m pip install --upgrade bam-masterdata")
     if res.get("ran") and res.get("errors"):
         return [f"datamodel: der checker meldet {res['errors']} Fehler (Protokoll: check/checker.log)"]
     return []

@@ -184,9 +184,20 @@ def checker(datamodel: Path, scratch: Path) -> dict:
     _drop_bytecode(datamodel)
     with _tool_context():
         try:
-            return _build_request.run_tools(datamodel, scratch)
+            res = _build_request.run_tools(datamodel, scratch)
         except Exception as e:  # noqa: BLE001
             return {"ran": False, "reason": f"{type(e).__name__}: {e}"}
+    if res.get("ran"):
+        # run_tools counts "[error" lines and ignores the exit code: a checker that crashed, or wrote nothing, passes
+        try:
+            lines = [ln.strip() for ln in (scratch / "checker.log").read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+        except OSError:
+            lines = []
+        if not lines:
+            return {"ran": False, "reason": "kein Protokoll"}
+        if any("Traceback (most recent call last)" in ln for ln in lines):
+            return {"ran": False, "reason": lines[-1]}
+    return res
 
 
 def export_spec(datamodel: Path) -> tuple[dict | None, str]:

@@ -100,7 +100,33 @@ def test_datamodel(d, monkeypatch):
     monkeypatch.setattr(backend, "checker", lambda dm, scratch: {"ran": True, "errors": 2, "warnings": 0, "warning_texts": []})
     assert validators.datamodel(d) == ["datamodel: der checker meldet 2 Fehler (Protokoll: check/checker.log)"]
     monkeypatch.setattr(backend, "checker", lambda dm, scratch: {"ran": False, "reason": "not installed"})
-    assert validators.datamodel(d) == []
+    with pytest.raises(validators.NotCheckable, match="checker von bam-masterdata lief nicht .not installed.*upgrade bam-masterdata"):
+        validators.datamodel(d)
+
+
+def trace(d, *frames, last):
+    lines = ["Traceback (most recent call last):"]
+    for frame in frames:
+        lines += [f'  File "{frame}", line 3, in <module>', "    code"]
+    return "\n".join(lines + [last]) + "\n"
+
+
+def test_an_import_error_inside_bam_masterdata_is_a_setup_problem(d, monkeypatch):
+    (d.out / "datamodel").mkdir()
+    text = trace(d, d.out.parent / "tools" / "export_spec.py", d.out / "datamodel" / "object_types.py",
+                 d.out.parent / "site-packages" / "bam_masterdata" / "metadata" / "definitions.py",
+                 last="ImportError: cannot import name 'Foo' from 'pydantic'")
+    monkeypatch.setattr(backend, "export_spec", lambda dm: (None, text))
+    with pytest.raises(validators.NotCheckable, match="an bam-masterdata selbst gescheitert.*cannot import name 'Foo'.*upgrade bam-masterdata"):
+        validators.datamodel(d)
+
+
+def test_an_import_error_in_a_generated_file_is_the_ais_error(d, monkeypatch):
+    (d.out / "datamodel").mkdir()
+    text = trace(d, d.out.parent / "tools" / "export_spec.py", d.out / "datamodel" / "object_types.py",
+                 last="ImportError: cannot import name 'Foo' from 'bam_masterdata.metadata.definitions'")
+    monkeypatch.setattr(backend, "export_spec", lambda dm: (None, text))
+    assert validators.datamodel(d) == ["datamodel: Importtest gescheitert: ImportError: cannot import name 'Foo' from 'bam_masterdata.metadata.definitions'"]
 
 
 def test_request_texts(d):

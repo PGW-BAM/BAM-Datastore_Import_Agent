@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from bam_app import backend
@@ -90,3 +92,34 @@ def test_stdout_is_restored_and_calls_do_not_mix(root, name):
 
 def test_schema_errors_of_a_plain_dict():
     assert backend.schema_errors({"name": "x"}, "project")            # required fields missing
+
+
+def test_tests_never_see_the_real_clone(tmp_path):
+    assert backend.STANDARD_CLONE != Path.home() / ".bam_app" / "bam-masterdata"
+    assert tmp_path in backend.STANDARD_CLONE.parents and not backend.STANDARD_CLONE.exists()
+
+
+def _checker_with_log(tmp_path, monkeypatch, log):
+    def fake(dm, out):
+        if log is not None:
+            (out / "checker.log").write_text(log, encoding="utf-8")
+        return {"ran": True, "errors": 0, "warnings": 0, "warning_texts": []}
+
+    monkeypatch.setattr(backend._build_request, "run_tools", fake)
+    return backend.checker(tmp_path / "dm", tmp_path / "scratch")
+
+
+def test_a_checker_that_crashed_did_not_run(tmp_path, monkeypatch):
+    log = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\nImportError: cannot import name 'Foo'\n\n"
+    res = _checker_with_log(tmp_path, monkeypatch, log)
+    assert res["ran"] is False and res["reason"] == "ImportError: cannot import name 'Foo'"
+
+
+@pytest.mark.parametrize("log", ["", "  \n", None])
+def test_a_checker_without_a_log_did_not_run(tmp_path, monkeypatch, log):
+    res = _checker_with_log(tmp_path, monkeypatch, log)
+    assert res["ran"] is False and res["reason"] == "kein Protokoll"
+
+
+def test_a_checker_with_a_normal_log_is_unchanged(tmp_path, monkeypatch):
+    assert _checker_with_log(tmp_path, monkeypatch, "all good\n") == {"ran": True, "errors": 0, "warnings": 0, "warning_texts": []}
