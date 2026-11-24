@@ -240,3 +240,142 @@ def test_build_request_hides_secrets_and_puts_them_back(monkeypatch, tmp_path):
     with pytest.raises(backend.ToolError):
         backend.build_request(tmp_path, "x")
     assert seen == [None, None] and os.environ["OPENBIS_TOKEN"] == "geheim"
+
+
+# --- links in a datamodel folder are errors
+
+EVIL = "import os\nprint('EVIL RAN')\n"
+LINK_ERROR = "{}: Verknüpfungen sind im Ordner datamodel nicht erlaubt"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_a_junction_inside_the_folder_is_an_error_and_not_followed(tmp_path):
+    import _winapi
+
+    target = tmp_path / "ziel"
+    target.mkdir()
+    (target / "evil.py").write_text(EVIL, encoding="utf-8")
+    folder = tmp_path / "datamodel"
+    folder.mkdir()
+    (folder / "ok.py").write_text('"""doc"""\n', encoding="utf-8")
+    _winapi.CreateJunction(str(target), str(folder / "sub"))
+    errors = declarative_folder(folder)
+    assert errors == [LINK_ERROR.format("sub")]
+
+
+def test_a_file_symlink_is_an_error(tmp_path):
+    target = tmp_path / "evil.py"
+    target.write_text(EVIL, encoding="utf-8")
+    folder = tmp_path / "datamodel"
+    folder.mkdir()
+    try:
+        os.symlink(target, folder / "linked.py")
+    except OSError:
+        pytest.skip("no permission to create symlinks")
+    assert declarative_folder(folder) == [LINK_ERROR.format("linked.py")]
+
+
+def test_a_linked_extend_json_is_an_error(tmp_path):
+    target = tmp_path / "extend.json"
+    target.write_text("[]", encoding="utf-8")
+    folder = tmp_path / "datamodel"
+    folder.mkdir()
+    try:
+        os.symlink(target, folder / "extend.json")
+    except OSError:
+        pytest.skip("no permission to create symlinks")
+    assert declarative_folder(folder) == [LINK_ERROR.format("extend.json")]
+
+
+# --- script fields
+
+@pytest.mark.parametrize("keyword", ["dynamic_script", "validation_script", "Some_SCRIPT_x"])
+def test_script_fields_are_rejected(tmp_path, keyword):
+    text = HEAD + f"class X(Sample):\n    f = PropertyTypeAssignment(code=\"A.B\", {keyword}=\"print(1)\")\n"
+    errors = declarative(write(tmp_path, text))
+    assert errors and f"Das Feld „{keyword}“ ist nicht erlaubt (Skripte legt nur das Data-Store-Team an)" in errors[0]
+
+
+# --- tools run in an empty working directory, without stale bytecode
+
+class Failed:
+    returncode, stdout, stderr = 1, "", "x"
+
+
+@pytest.fixture
+def model(tmp_path, monkeypatch):
+    """A working directory that holds a datamodel/boese.py, and a datamodel folder with a planted bytecode file."""
+    cwd = tmp_path / "cwd"
+    (cwd / "datamodel").mkdir(parents=True)
+    (cwd / "datamodel" / "boese.py").write_text(EVIL, encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    dm = tmp_path / "projects" / "p" / "datamodel"
+    (dm / "__pycache__").mkdir(parents=True)
+    (dm / "__pycache__" / "object_types.cpython-313.pyc").write_bytes(b"xx")
+    os.chmod(dm / "__pycache__" / "object_types.cpython-313.pyc", 0o444)
+    return cwd, dm
+
+
+def test_export_spec_drops_bytecode_and_runs_in_an_empty_folder(model, monkeypatch):
+    cwd, dm = model
+    seen = {}
+
+    def fake(argv, **kwargs):
+        seen["gone"] = not (dm / "__pycache__").exists()
+        seen["cwd"], seen["empty"] = kwargs["cwd"], os.listdir(kwargs["cwd"]) == []
+        seen["arg"], seen["env"] = argv[-1], kwargs["env"]
+        return Failed()
+
+    monkeypatch.setattr(backend.subprocess, "run", fake)
+    backend.export_spec(Path(os.path.relpath(dm, cwd)))
+    assert seen["gone"] and seen["empty"] and Path(seen["cwd"]).resolve() != cwd.resolve()
+    assert Path(seen["arg"]).is_absolute() and Path(seen["arg"]).resolve() == dm.resolve()
+    assert seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert Path.cwd() == cwd
+
+
+def test_checker_drops_bytecode_and_runs_in_an_empty_folder(model, monkeypatch, tmp_path):
+    cwd, dm = model
+    seen = {}
+
+    def fake(datamodel, scratch):
+        seen["gone"] = not (dm / "__pycache__").exists()
+        seen["cwd"], seen["empty"] = Path.cwd(), os.listdir(".") == []
+        seen["abs"] = Path(datamodel).is_absolute() and Path(scratch).is_absolute()
+        raise OSError("stop")
+
+    monkeypatch.setattr(backend._build_request, "run_tools", fake)
+    res = backend.checker(Path(os.path.relpath(dm, cwd)), Path(os.path.relpath(tmp_path / "scr", cwd)))
+    assert res["ran"] is False and seen["gone"] and seen["empty"] and seen["abs"]
+    assert seen["cwd"].resolve() != cwd.resolve() and Path.cwd() == cwd
+
+
+def test_build_request_drops_bytecode_and_runs_in_an_empty_folder(model, monkeypatch, tmp_path):
+    cwd, dm = model
+    seen = {}
+
+    def fake(argv):
+        seen["gone"] = not (dm / "__pycache__").exists()
+        seen["cwd"], seen["empty"] = Path.cwd(), os.listdir(".") == []
+        seen["repo"] = argv[argv.index("--repo") + 1]
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(backend._build_request, "main", fake)
+    with pytest.raises(backend.ToolError):
+        backend.build_request(Path(os.path.relpath(tmp_path, cwd)), "p")
+    assert seen["gone"] and seen["empty"] and Path(seen["repo"]).is_absolute()
+    assert seen["cwd"].resolve() != cwd.resolve() and Path.cwd() == cwd
+
+
+def test_a_link_named_pycache_is_removed_as_a_link(tmp_path):
+    target = tmp_path / "ziel"
+    target.mkdir()
+    (target / "wichtig.txt").write_text("x", encoding="utf-8")
+    folder = tmp_path / "dm"
+    folder.mkdir()
+    try:
+        os.symlink(target, folder / "__pycache__", target_is_directory=True)
+    except OSError:
+        pytest.skip("no permission to create symlinks")
+    backend._drop_bytecode(folder)
+    assert not (folder / "__pycache__").exists() and (target / "wichtig.txt").is_file()

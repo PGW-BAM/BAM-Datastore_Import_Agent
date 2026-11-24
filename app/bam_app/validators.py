@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
@@ -444,6 +445,12 @@ def declarative(path: Path) -> Errors:
             for item in node.body:
                 if docstring(item) or isinstance(item, ast.Pass):
                     continue
+                call = item.value if isinstance(item, ast.Assign) and isinstance(item.value, ast.Call) else None
+                scripts = [k.arg for k in call.keywords if k.arg and "script" in k.arg.lower().replace("description", "")] if call else []
+                if scripts:      # such a value would run as server-side script on the instance
+                    bad(item, f"Klasse {node.name}: Das Feld „{scripts[0]}“ ist nicht erlaubt (Skripte legt nur das "
+                              "Data-Store-Team an)")
+                    continue
                 ok = (isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name)
                       and not item.targets[0].id.startswith("__")
                       and isinstance(item.value, ast.Call) and isinstance(item.value.func, ast.Name)
@@ -489,23 +496,44 @@ def _extend_shape(path: Path) -> Errors:
     return out
 
 
-def _is_link(path: str) -> bool:
-    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _p: False)(path)
+def _is_link(path) -> bool:
+    """A symbolic link, a Windows junction or any other reparse point (also on Python versions without isjunction)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 def declarative_folder(folder: Path) -> Errors:
     """`declarative` for every *.py below a folder (links are never followed) and the shape of its extend.json.
     Takes a plain path: it serves candidate results as well as the datamodel folder of a project."""
     folder = Path(folder)
+    errors: Errors = []
+
+    def link(path: Path) -> None:      # the tools of bam_masterdata follow links when they list *.py: they are errors
+        rel = path.relative_to(folder).as_posix() if path != folder else folder.name
+        errors.append(f"{rel}: Verknüpfungen sind im Ordner datamodel nicht erlaubt")
+
+    if _is_link(folder):
+        link(folder)
+        return errors
     found: list[Path] = []
     for here, dirs, files in os.walk(folder, followlinks=False):
+        for x in sorted(dirs):
+            if _is_link(os.path.join(here, x)):
+                link(Path(here) / x)
         dirs[:] = sorted(x for x in dirs if not _is_link(os.path.join(here, x)))
-        found += [Path(here) / f for f in files if f.endswith(".py") and not _is_link(os.path.join(here, f))]
-    errors: Errors = []
+        for f in sorted(files):
+            if _is_link(os.path.join(here, f)):
+                if f.endswith(".py") or Path(here) == folder and f == "extend.json":
+                    link(Path(here) / f)
+            elif f.endswith(".py"):
+                found.append(Path(here) / f)
     for path in sorted(found):
         errors += declarative(path)
     extend = folder / "extend.json"
-    if extend.is_file() and not _is_link(str(extend)):
+    if extend.is_file() and not _is_link(extend):
         errors += _extend_shape(extend)
     return errors
 

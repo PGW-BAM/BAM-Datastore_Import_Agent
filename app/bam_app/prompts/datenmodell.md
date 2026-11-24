@@ -8,4 +8,4 @@ Sie schreiben die Python-Klassen für alles, was im Abgleich (in/gap-report.md) 
 6. Jeder Begriff: `code`, `label`, `label_de`, `description`.
 7. Codes, Namen und Sektionen genau wie in in/design.json. Ändern Sie dort nichts ab.
 8. Die Dateien müssen sich importieren lassen und den checker von bam-masterdata ohne Fehler bestehen; die App prüft beides.
-9. Die Dateien enthalten nur Importe aus `bam_masterdata` und Klassen mit Feld-Definitionen: keine Funktionen, keine Berechnungen, keine anderen Importe. Die App lehnt alles andere ab, bevor sie die Dateien lädt. Gibt es für eine der beiden Dateien nichts Neues, enthält sie nur einen Docstring.
+9. Die Dateien enthalten nur Importe aus `bam_masterdata` und Klassen mit Feld-Definitionen: keine Funktionen, keine Berechnungen, keine anderen Importe. Die App lehnt alles andere ab, bevor sie die Dateien lädt. Gibt es für eine der beiden Dateien nichts Neues, enthält sie nur einen Docstring. Felder mit Skripten (`dynamic_script`, `validation_script`) setzen Sie nie.

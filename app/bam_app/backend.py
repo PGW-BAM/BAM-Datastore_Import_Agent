@@ -6,8 +6,11 @@ import contextlib
 import io
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -81,12 +84,14 @@ def render_review(root: Path, name: str, view: str) -> Path:
 
 
 def build_request(root: Path, name: str, with_tools: bool = True) -> dict:
+    root = Path(root).resolve()         # the tools run in another working directory: every path must be absolute
     argv = [_safe(name), "--repo", str(root)] + ([] if with_tools else ["--ohne-werkzeuge"])
-    with _no_secrets():      # the tools load the project's Python files
+    _drop_bytecode(root / "projects" / name / "datamodel")
+    with _tool_context():      # the tools load the project's Python files
         code, text = _quiet(_build_request.main, argv)
         if code != 0:
             raise ToolError(text)
-        return json.loads((Path(root) / "projects" / name / "request" / "request.json").read_text(encoding="utf-8"))
+        return json.loads((root / "projects" / name / "request" / "request.json").read_text(encoding="utf-8"))
 
 
 SECRET_MARKS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD")
@@ -101,13 +106,44 @@ def _tool_env() -> dict:
     return {k: v for k, v in os.environ.items() if not _is_secret(k)}
 
 
+def _drop_bytecode(folder: Path) -> None:
+    """Remove every __pycache__ below a folder: Python prefers a matching .pyc to the source that was checked.
+    Links are never followed; a link named __pycache__ is removed as a link."""
+    for here, dirs, _files in os.walk(folder, followlinks=False):
+        for x in list(dirs):
+            path = os.path.join(here, x)
+            link = os.path.islink(path) or bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x400)
+            if x != "__pycache__":
+                if link:
+                    dirs.remove(x)          # not followed
+                continue
+            dirs.remove(x)
+            if link:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    os.rmdir(path)
+                continue
+            for sub, _d, names in os.walk(path):
+                for n in names:
+                    os.chmod(os.path.join(sub, n), stat.S_IREAD | stat.S_IWRITE)
+            shutil.rmtree(path)
+
+
 @contextlib.contextmanager
-def _no_secrets():
-    """Tools that start processes inherit os.environ and take no env: hide the secrets while they run."""
+def _tool_context():
+    """Tools that start processes inherit os.environ and the working directory and take neither as a parameter:
+    hide the secrets and run in an empty working directory while they run. Paths handed in must be absolute."""
     with _LOCK:
         hidden = {k: os.environ.pop(k) for k in [k for k in os.environ if _is_secret(k)]}
+        before = os.getcwd()
         try:
-            yield
+            with tempfile.TemporaryDirectory() as empty:
+                os.chdir(empty)
+                try:
+                    yield
+                finally:
+                    os.chdir(before)
         finally:
             os.environ.update(hidden)
 
@@ -119,21 +155,26 @@ def checker(datamodel: Path, scratch: Path) -> dict:
     for folder in (exe_dir, exe_dir / "Scripts"):      # the command sits next to the interpreter, activated venv or not
         if str(folder) not in os.environ.get("PATH", "").split(os.pathsep):
             os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
-    Path(scratch).mkdir(parents=True, exist_ok=True)
-    with _no_secrets():
+    datamodel, scratch = Path(datamodel).resolve(), Path(scratch).resolve()
+    scratch.mkdir(parents=True, exist_ok=True)
+    _drop_bytecode(datamodel)
+    with _tool_context():
         try:
-            return _build_request.run_tools(Path(datamodel), Path(scratch))
+            return _build_request.run_tools(datamodel, scratch)
         except Exception as e:  # noqa: BLE001
             return {"ran": False, "reason": f"{type(e).__name__}: {e}"}
 
 
 def export_spec(datamodel: Path) -> tuple[dict | None, str]:
     """Import test and target state of the masterdata. Runs in its own process: generated code is imported."""
-    with _LOCK:      # a concurrent _no_secrets must not be half-way through changing os.environ while it is copied
-        env = {**_tool_env(), "PYTHONUTF8": "1"}
+    datamodel = Path(datamodel).resolve()
+    _drop_bytecode(datamodel)
+    with _LOCK:      # a concurrent _tool_context must not be half-way through changing os.environ while it is copied
+        env = {**_tool_env(), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     try:
-        r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env=env, timeout=120)
+        with tempfile.TemporaryDirectory() as empty:      # the checker of bam_masterdata also reads ./datamodel
+            r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", env=env, cwd=empty, timeout=120)
     except subprocess.TimeoutExpired:
         return None, "Zeitüberschreitung beim Laden der Klassen (120 Sekunden)"
     if r.returncode != 0:
