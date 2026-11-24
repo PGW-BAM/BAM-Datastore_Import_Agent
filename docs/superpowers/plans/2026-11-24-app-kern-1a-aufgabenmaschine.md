@@ -1731,6 +1731,46 @@ def test_recommendations_as_text(ws):
     assert "structure.patterns: M3, M4" in text and "Charge entsteht aus der Synthese" in text
     assert "Charge = batch" in text
     assert profiles.recommendations_md(None) == ""
+
+
+def test_broken_files_of_others_are_skipped_not_fatal(ws, name):
+    (ws.profiles_dir / "aaa_kaputt.yaml").write_text("division: [unclosed", encoding="utf-8")
+    (ws.profiles_dir / "liste.yaml").write_text("- a\n- b\n", encoding="utf-8")
+    (ws.profiles_dir / "ohne.yaml").write_text("bam_oe: X\n", encoding="utf-8")
+    assert profiles.for_division(ws, "FB 0.0").data["bam_oe"] == "TEST_OE"
+    assert profiles.problems(ws) == ["aaa_kaputt.yaml: nicht lesbar (kein gültiges YAML oder kein Objekt)",
+                                     "liste.yaml: nicht lesbar (kein gültiges YAML oder kein Objekt)", "ohne.yaml: „division“ fehlt"]
+    (ws.project_dir("zweites") / "design.json").write_text("{kaputt", encoding="utf-8")
+    (ws.project_dir("versteckt") / "status.json").write_text('{"version": 1, "st', encoding="utf-8")
+    (ws.project_dir("unfertig") / "project.yaml").write_text("division: [unclosed", encoding="utf-8")
+    (ws.project_dir(name) / "spec.json").write_text("[]", encoding="utf-8")
+    assert [x["project"] for x in profiles.precedents(ws, "FB 0.0")] == [name]
+    blocks = profiles.building_blocks(ws, "FB 0.0")
+    assert {b["project"] for b in blocks["object_types"]} == {"zweites", "versteckt"}
+    assert {b["status"] for b in blocks["object_types"]} == {"entwurf"}
+
+
+def test_binding_list_that_cannot_be_read_allows_nothing(ws):
+    p = profiles.for_division(ws, "FB 0.0")
+    for broken in ("fake", None, {"fake": True}):
+        p.data["llm"] = {"binding": True, "allowed": broken}
+        assert not profiles.provider_allowed(p, "fake"), broken
+    p.data["llm"] = "kaputt"
+    assert profiles.provider_allowed(p, "fake") and profiles.model_overrides(p) == {}
+    p.data["llm"] = {"binding": "ja", "allowed": []}                # only a real true makes the list binding
+    assert profiles.provider_allowed(p, "fake")
+
+
+def test_malformed_recommendations_and_no_division(ws):
+    p = profiles.for_division(ws, "FB 0.0")
+    p.data["recommendations"] = ["text", {"value": 1}, {"key": "a.b", "value": None}, {"key": "c", "value": 3, "reason": "weil"}]
+    p.data["glossary"] = [{"de": "Charge"}, "x", {"de": "Probe", "en": "specimen"}]
+    text = profiles.recommendations_md(p)
+    assert "- a.b: ." in text and "- c: 3. Grund: weil" in text and "Probe = specimen" in text and "Charge =" not in text
+    p.data["recommendations"], p.data["glossary"] = "kaputt", None
+    assert profiles.recommendations_md(p) == ""
+    assert profiles.for_division(ws, "") is None and profiles.precedents(ws, "") == []
+    assert profiles.building_blocks(ws, None) == {"object_types": [], "vocabularies": []}
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -1741,7 +1781,11 @@ Expected: FAIL mit `ImportError: cannot import name 'profile'`
 - [ ] **Step 3: Implementieren**
 
 ```python
-"""Division profile (profiles/<fb>.yaml): recommendations, earlier projects, building blocks. Read only here."""
+"""Division profile (profiles/<fb>.yaml): recommendations, earlier projects, building blocks. Read only here.
+
+Profiles are edited by hand by the division's data steward, and projects by many people: nothing here trusts a file.
+A broken profile or project is skipped (problems() names broken profiles); it never breaks someone else's project.
+"""
 
 from __future__ import annotations
 
@@ -1751,7 +1795,7 @@ from pathlib import Path
 
 import yaml
 
-from .state import State
+from .state import State, StateError
 from .workspace import Workspace
 
 
@@ -1761,38 +1805,84 @@ class Profile:
     data: dict
 
 
-def _norm(division: str) -> str:
-    return "".join((division or "").casefold().split())
+def _norm(division) -> str:
+    return "".join(str(division or "").casefold().split())
+
+
+def _yaml(path: Path) -> dict | None:
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _json(path: Path) -> dict | None:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _files(ws: Workspace) -> list[Path]:
+    return sorted(ws.profiles_dir.glob("*.yaml")) if ws.profiles_dir.is_dir() else []
+
+
+def _part(profile: Profile | None, key: str, kind: type = dict):
+    """A section of the profile in the expected shape, else an empty one."""
+    value = profile.data.get(key) if profile else None
+    return value if isinstance(value, kind) else kind()
+
+
+def problems(ws: Workspace) -> list[str]:
+    """Profile files that cannot be used, for the person who maintains them."""
+    out = []
+    for path in _files(ws):
+        data = _yaml(path)
+        if data is None:
+            out.append(f"{path.name}: nicht lesbar (kein gültiges YAML oder kein Objekt)")
+        elif not _norm(data.get("division")):
+            out.append(f"{path.name}: „division“ fehlt")
+    return out
 
 
 def for_division(ws: Workspace, division: str) -> Profile | None:
-    if not ws.profiles_dir.is_dir():
+    if not _norm(division):
         return None
-    for path in sorted(ws.profiles_dir.glob("*.yaml")):
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        if _norm(data.get("division", "")) == _norm(division):
+    for path in _files(ws):
+        data = _yaml(path)
+        if data is not None and _norm(data.get("division")) == _norm(division):
             return Profile(path, data)
     return None
 
 
 def provider_allowed(profile: Profile | None, provider_id: str) -> bool:
-    llm = (profile.data.get("llm") or {}) if profile else {}
-    return not llm.get("binding") or provider_id in (llm.get("allowed") or [])
+    """Everything is allowed unless the profile makes its list binding. A binding list that cannot be read allows
+    nothing: the list exists for data protection, so a mistake in it must not open the door."""
+    llm = _part(profile, "llm")
+    if llm.get("binding") is not True:
+        return True
+    allowed = llm.get("allowed")
+    return isinstance(allowed, list) and provider_id in allowed
 
 
 def model_overrides(profile: Profile | None) -> dict:
-    return ((profile.data.get("llm") or {}).get("models") or {}) if profile else {}
+    models = _part(profile, "llm").get("models")
+    return {k: v for k, v in models.items() if isinstance(v, dict)} if isinstance(models, dict) else {}
 
 
 def recommendations_md(profile: Profile | None) -> str:
-    if not profile:
-        return ""
     lines = []
-    for r in profile.data.get("recommendations") or []:
-        value = ", ".join(map(str, r["value"])) if isinstance(r["value"], list) else str(r["value"])
+    for r in _part(profile, "recommendations", list):
+        if not isinstance(r, dict) or not r.get("key"):
+            continue
+        value = r.get("value")
+        value = ", ".join(map(str, value)) if isinstance(value, list) else str("" if value is None else value)
+        reason = f" Grund: {r['reason']}" if r.get("reason") else ""
         source = f" (aus Projekt {r['source']})" if r.get("source") else ""
-        lines.append(f"- {r['key']}: {value}. Grund: {r.get('reason', '')}{source}")
-    glossary = profile.data.get("glossary") or []
+        lines.append(f"- {r['key']}: {value}.{reason}{source}")
+    glossary = [g for g in _part(profile, "glossary", list) if isinstance(g, dict) and g.get("de") and g.get("en")]
     if glossary:
         lines += ["", "Feste Übersetzungen des Fachbereichs:"] + [f"- {g['de']} = {g['en']}" for g in glossary]
     if lines:
@@ -1801,39 +1891,49 @@ def recommendations_md(profile: Profile | None) -> str:
 
 
 def _division_projects(ws: Workspace, division: str, exclude: str | None) -> list[tuple[str, dict, State | None]]:
+    if not _norm(division):
+        return []
     out = []
     for name in ws.project_names():
         if name == exclude:
             continue
-        cfg = yaml.safe_load((ws.project_dir(name) / "project.yaml").read_text(encoding="utf-8")) or {}
-        if _norm(cfg.get("division", "")) == _norm(division):
-            out.append((name, cfg, State.load(ws.project_dir(name))))
+        cfg = _yaml(ws.project_dir(name) / "project.yaml")
+        if cfg is None or _norm(cfg.get("division")) != _norm(division):
+            continue
+        try:
+            state = State.load(ws.project_dir(name))
+        except StateError:
+            state = None        # a damaged project is no model for others
+        out.append((name, cfg, state))
     return out
 
 
 def precedents(ws: Workspace, division: str, profile: Profile | None = None, exclude: str | None = None) -> list[dict]:
     """Earlier projects of the division whose structure was approved (checkpoint B). Pinned ones first."""
-    prefs = (profile.data.get("precedents") or {}) if profile else {}
-    pin, hide = prefs.get("pin") or [], prefs.get("hide") or []
+    prefs = _part(profile, "precedents")
+    pin = prefs.get("pin") if isinstance(prefs.get("pin"), list) else []
+    hide = prefs.get("hide") if isinstance(prefs.get("hide"), list) else []
     found = []
     for name, cfg, state in _division_projects(ws, division, exclude):
-        design_file = ws.project_dir(name) / "design.json"
-        if name in hide or state is None or state.gate("B") != "freigegeben" or not design_file.is_file():
+        if name in hide or state is None or state.gate("B") != "freigegeben":
             continue
-        design = json.loads(design_file.read_text(encoding="utf-8"))
-        chosen = next((v for v in design.get("variants", []) if v.get("id") == design.get("variant")), {})
-        found.append({"project": name, "title": cfg.get("title", name), "variant": design.get("variant"),
-                      "name_de": chosen.get("name_de", ""), "summary_de": chosen.get("summary_de", ""),
-                      "shape": chosen.get("shape", ""), "pinned": name in pin})
+        design = _json(ws.project_dir(name) / "design.json")
+        if design is None:
+            continue
+        variants = design.get("variants") if isinstance(design.get("variants"), list) else []
+        chosen = next((v for v in variants if isinstance(v, dict) and v.get("id") == design.get("variant")), {})
+        found.append({"project": name, "title": str(cfg.get("title") or name), "variant": design.get("variant"),
+                      "name_de": str(chosen.get("name_de") or ""), "summary_de": str(chosen.get("summary_de") or ""),
+                      "shape": str(chosen.get("shape") or ""), "pinned": name in pin})
     return sorted(found, key=lambda x: (not x["pinned"], x["project"]))
 
 
 def building_blocks(ws: Workspace, division: str, exclude: str | None = None) -> dict:
     """Types and vocabularies the division already drafted, requested or received (from the projects' spec.json)."""
-    blocks = {"object_types": [], "vocabularies": []}
+    blocks: dict[str, list[dict]] = {"object_types": [], "vocabularies": []}
     for name, _cfg, state in _division_projects(ws, division, exclude):
-        spec_file = ws.project_dir(name) / "spec.json"
-        if not spec_file.is_file():
+        spec = _json(ws.project_dir(name) / "spec.json")
+        if spec is None:
             continue
         if state and state.data["steps"].get("7", {}).get("state") == "done":
             status = "geliefert"
@@ -1841,17 +1941,17 @@ def building_blocks(ws: Workspace, division: str, exclude: str | None = None) ->
             status = "beantragt"
         else:
             status = "entwurf"
-        spec = json.loads(spec_file.read_text(encoding="utf-8"))
         for kind in blocks:
-            blocks[kind] += [{"code": x["code"], "description": x.get("description", ""), "project": name, "status": status}
-                             for x in spec.get(kind, [])]
+            items = spec.get(kind) if isinstance(spec.get(kind), list) else []
+            blocks[kind] += [{"code": x["code"], "description": str(x.get("description") or ""), "project": name, "status": status}
+                             for x in items if isinstance(x, dict) and x.get("code")]
     return blocks
 ```
 
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_profile.py -q`
-Expected: `5 passed`
+Expected: `8 passed`
 
 - [ ] **Step 5: Commit**
 
