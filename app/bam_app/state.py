@@ -91,9 +91,10 @@ def _blank() -> dict:
 
 
 class State:
-    def __init__(self, pdir: Path, data: dict):
+    def __init__(self, pdir: Path, data: dict, recovered: bool = False):
         self.pdir = Path(pdir)
         self.data = data
+        self.recovered = recovered
 
     @classmethod
     def new(cls, pdir: Path) -> "State":
@@ -101,26 +102,33 @@ class State:
 
     @classmethod
     def load(cls, pdir: Path) -> "State | None":
-        """The state of a project, or None when it has none yet. A damaged file falls back to the last good copy."""
+        """The state of a project, or None when it has none yet. A damaged file falls back to the last good copy;
+        the caller tells the person when `recovered` is true."""
         path = Path(pdir) / FILE
         if not path.exists():
             return None
-        data = None
+        data, from_backup = None, False
         for candidate in (path, Path(pdir) / (FILE + ".bak")):
             try:
                 loaded = json.loads(candidate.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
             if isinstance(loaded, dict):
-                data = loaded
+                data, from_backup = loaded, candidate != path
                 break
         if data is None:
             raise StateError(f"Der Stand des Projekts ({path}) ist beschädigt, und es gibt keine lesbare Sicherung.")
-        if data.get("version", 1) > VERSION:
+        version = data.get("version", 1)
+        if not isinstance(version, int) or isinstance(version, bool):
+            raise StateError(f"Der Stand des Projekts ({path}) ist beschädigt (Version nicht lesbar).")
+        if version > VERSION:
             raise StateError("Dieses Projekt wurde mit einer neueren Version der App bearbeitet. Bitte die App aktualisieren.")
         for key, value in _blank().items():
             data.setdefault(key, value)
-        return cls(pdir, data)
+        if from_backup:
+            data["log"].append({"date": _today(),
+                                "text": "Stand aus der Sicherung wiederhergestellt; die letzte Änderung ging verloren"})
+        return cls(pdir, data, recovered=from_backup)
 
     def save(self) -> None:
         """Write status.json (replaced in one step, the previous one kept as .bak) and STATUS.md.
@@ -164,12 +172,15 @@ class State:
         """
         if not is_approval(gate, text):
             raise NotApproval(text)
+        named = approval_variant(gate, text)
+        if variant and named and variant != named:
+            raise NotApproval(f"{text} (genannt ist Variante {named}, ausgearbeitet ist {variant})")
         files = {rel: (sha(self.pdir / rel) if (self.pdir / rel).is_file() else None) for rel in GATE_FILES[gate]}
         missing = [rel for rel, h in files.items() if h is None]
         if missing and not allow_missing:
             raise NothingToApprove(f"Prüfpunkt {gate} lässt sich nicht freigeben: {', '.join(missing)} fehlt.")
         self.data["gates"][gate] = {"state": "approved", "date": _today(), "by": by, "text": text.strip(),
-                                    "variant": variant or approval_variant(gate, text), "note": note, "files": files}
+                                    "variant": variant or named, "note": note, "files": files}
 
     def skip_gate(self, gate: str, reason: str) -> None:
         self.data["gates"][gate] = {"state": "skipped", "date": _today(), "reason": reason}

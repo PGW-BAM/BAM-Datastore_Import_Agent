@@ -35,3 +35,29 @@ def test_scrub_env_always_removes_the_openbis_token():
     assert scrub_env(env, personal_account=False, key_vars=("ANTHROPIC_API_KEY",)) == {"ANTHROPIC_API_KEY": "k", "PATH": "p"}
     assert scrub_env(env, personal_account=True, key_vars=("ANTHROPIC_API_KEY",)) == {"PATH": "p"}
     assert env["OPENBIS_TOKEN"] == "t"  # the caller's dict is untouched
+
+
+import pytest
+
+
+def test_scrub_env_ignores_case_and_missing_keys():
+    env = {"openbis_token": "t", "OpenBIS_Token": "t2", "anthropic_api_key": "k", "Path": "p"}
+    assert scrub_env(env, personal_account=True, key_vars=("ANTHROPIC_API_KEY", "MISTRAL_API_KEY")) == {"Path": "p"}
+    assert scrub_env(env, personal_account=False, key_vars=("ANTHROPIC_API_KEY",)) == {"anthropic_api_key": "k", "Path": "p"}
+
+
+def test_error_reads_the_same_on_every_python():
+    assert f"{ProviderError.LIMIT}" == "limit" and ProviderError.LIMIT == "limit"
+
+
+@pytest.mark.parametrize("bad", ["../x.md", "/etc/x", "C:/x", "a\\b.md", "", "a/../../x"])
+def test_task_refuses_write_targets_outside_out(tmp_path, bad):
+    with pytest.raises(ValueError):
+        make_task(tmp_path, writable=("ok.md", bad))
+
+
+def test_replay_skips_what_the_source_does_not_have_and_cost_is_unknown(tmp_path):
+    (tmp_path / "src").mkdir()
+    task = make_task(tmp_path)
+    r = FakeProvider(replay(tmp_path / "src")).run(task)
+    assert r.ok and r.cost is None and list(task.out.iterdir()) == []

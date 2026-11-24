@@ -19,10 +19,10 @@ class FakeProvider:
     def probe(self) -> Probe:
         return Probe(ready=True, state="bereit")
 
-    def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
+    def run(self, task: Task, on_event: Callable[[str], None] | None = None) -> RunResult:
         self.calls.append(task)
         result = self.handler(task)
-        return result if isinstance(result, RunResult) else RunResult(ok=True, cost=0.0)
+        return result if isinstance(result, RunResult) else RunResult(ok=True)
 
 
 def replay(source: Path) -> Callable[[Task], None]:

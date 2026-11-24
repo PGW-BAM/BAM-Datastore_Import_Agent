@@ -148,3 +148,15 @@ def test_lock_names_host_and_process_and_needs_the_project(root, name):
     with pytest.raises(FileNotFoundError):
         with ws.lock("gibt_es_nicht", "anna"):
             pass
+
+
+def test_failed_lock_write_leaves_no_lock(root, name, monkeypatch):
+    ws = Workspace(root)
+    monkeypatch.setattr("bam_app.workspace.os.fsync", lambda fd: (_ for _ in ()).throw(OSError("Laufwerk weg")))
+    with pytest.raises(OSError):
+        with ws.lock(name, "anna"):
+            pass
+    monkeypatch.undo()
+    assert ws.locked_by(name) is None
+    with ws.lock(name, "ben"):
+        assert ws.locked_by(name)["user"] == "ben"

@@ -103,9 +103,13 @@ def test_hash_ignores_line_endings_bom_and_json_layout(tmp_path):
 def test_approval_survives_a_line_ending_change(pdir):
     s = State.new(pdir)
     s.approve("A", by="anna", text="A freigegeben")
-    text = (pdir / "prd.md").read_bytes().replace(b"\r\n", b"\n")
-    (pdir / "prd.md").write_bytes(text.replace(b"\n", b"\r\n"))
-    assert s.gate("A") == "freigegeben"
+    lf = (pdir / "prd.md").read_bytes().replace(b"\r\n", b"\n")
+    (pdir / "prd.md").write_bytes(lf)
+    assert b"\r\n" not in (pdir / "prd.md").read_bytes() and s.gate("A") == "freigegeben"
+    (pdir / "prd.md").write_bytes(lf.replace(b"\n", b"\r\n"))
+    assert b"\r\n" in (pdir / "prd.md").read_bytes() and s.gate("A") == "freigegeben"
+    (pdir / "prd.md").write_bytes(lf + b"Nachtrag\n")
+    assert s.gate("A") == "veraltet"
 
 
 @pytest.mark.parametrize("text,ok", [
@@ -153,10 +157,12 @@ def test_save_keeps_a_backup_and_load_falls_back_to_it(pdir):
     s.save()
     s.log("zweiter Stand")
     s.save()
+    assert State.load(pdir).recovered is False
     assert (pdir / (FILE + ".bak")).is_file() and not (pdir / (FILE + ".tmp")).exists()
     (pdir / FILE).write_text('{"version": 1, "st', encoding="utf-8")       # cut off while writing
     again = State.load(pdir)
-    assert [e["text"] for e in again.data["log"]] == ["erster Stand"]
+    assert again.recovered and [e["text"] for e in again.data["log"]][0] == "erster Stand"
+    assert "Sicherung wiederhergestellt" in again.data["log"][-1]["text"]
     (pdir / (FILE + ".bak")).write_text("", encoding="utf-8")
     with pytest.raises(StateError, match="beschädigt"):
         State.load(pdir)
@@ -193,3 +199,19 @@ def test_status_table_survives_pipes_and_line_breaks(pdir):
     assert "- " + s.data["log"][0]["date"] + ": eins \\| zwei drei" in s.status_md()
     md = s.status_md()
     assert md.index("| ◆ E |") < md.index("| 8 |")              # the dry-run approval comes before "anlegen"
+
+
+def test_version_that_is_not_a_number_is_a_damaged_file(pdir):
+    for bad in ('"eins"', "null", "true"):
+        (pdir / FILE).write_text('{"version": ' + bad + "}", encoding="utf-8")
+        with pytest.raises(StateError, match="beschädigt"):
+            State.load(pdir)
+
+
+def test_variant_in_text_and_argument_must_agree(pdir):
+    s = State.new(pdir)
+    with pytest.raises(NotApproval):
+        s.approve("B", by="anna", text="B freigegeben (Variante C)", variant="A")
+    assert s.gate("B") == "offen"
+    s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
+    assert s.data["gates"]["B"]["variant"] == "A"

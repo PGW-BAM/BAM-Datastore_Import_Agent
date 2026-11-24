@@ -138,8 +138,11 @@ class Workspace:
         try:
             os.write(fd, body.encode("utf-8"))
             os.fsync(fd)
-        finally:
+        except BaseException:
             os.close(fd)
+            path.unlink(missing_ok=True)     # do not leave an empty lock behind
+            raise
+        os.close(fd)
         try:
             yield
         finally:
