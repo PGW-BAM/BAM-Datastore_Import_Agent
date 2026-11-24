@@ -27,3 +27,7 @@ Thumbs.db
 # poster: large inputs (BAM template, source deck) and render scratch
 presentation/poster/input/
 presentation/poster/render/
+
+# app: work folders of AI tasks and project locks
+.work/
+.lock

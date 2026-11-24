@@ -1,0 +1,33 @@
+"""Shared test setup: import paths and a throwaway workspace with the synthesis test project."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+APP = Path(__file__).resolve().parents[1]
+REPO = APP.parent
+for p in (APP, REPO / "tools", REPO / "tools" / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from test_second_project import NAME, fake_instance, make_repo  # noqa: E402
+
+
+@pytest.fixture
+def root(tmp_path) -> Path:
+    """Workspace root with projects/synthese, generated/catalog.json and schemas/."""
+    return make_repo(tmp_path / "ws")
+
+
+@pytest.fixture
+def name() -> str:
+    return NAME
+
+
+@pytest.fixture
+def openbis(root):
+    """A fake openBIS that already has the requested types and the inventory objects."""
+    return fake_instance(root)
