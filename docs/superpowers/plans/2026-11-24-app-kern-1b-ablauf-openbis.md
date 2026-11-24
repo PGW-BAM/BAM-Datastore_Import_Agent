@@ -409,6 +409,21 @@ Neue Schnittstelle für Task 5: `standard.RETRY_AFTER`; `standard.age("")` ist u
 
 ---
 
+Die Nachprüfung hat das Modul freigegeben und weitere Punkte benannt; `9dfe664` und `7c63ee5` schließen sie: Die Sperre
+der App ist jetzt eine Sperre des Betriebssystems auf der geöffneten Datei (ein Absturz hinterlässt keine); liegen
+gebliebene Sperrdateien von Git werden entfernt; ein Ordner ohne die Markierung `.git/bam_app` gilt nicht als Klon der App
+und wird beiseitegelegt statt überschrieben; ein Fehlschlag von Git gilt nur dann als fehlende Verbindung, wenn seine
+Meldung danach aussieht. Ein `checker`, der nicht lief oder abgestürzt ist, zählt nicht mehr als bestanden, und ein
+Importfehler innerhalb von bam-masterdata gilt als Einrichtungsproblem, nicht als Fehler der KI. Die Tests benutzen nie
+den echten Klon unter `~/.bam_app`.
+
+Von Hand im BAM-Netz zu prüfen (Task 8): Erreicht Git mit der eingeschränkten Umgebung GitHub durch den Proxy? Braucht
+der Proxy Zugangsdaten aus dem Git Credential Manager, scheitert der Abruf jetzt immer; dann muss `http.proxy` in der
+Git-Konfiguration der Person stehen. Ein Python mit `._pth`-Datei (eingebettete Verteilung) beachtet `PYTHONPATH` nicht;
+dort lädt der checker die installierte Fassung statt des Klons.
+
+---
+
 ### Task 3: `openbis.py`, Anmeldung, Rollen, Aktionen
 
 **Files:**
@@ -825,9 +840,11 @@ def make_flow(root: Path, script: Script | None = None, **kw) -> steps.Flow:
 
 
 def spec_stub(monkeypatch, root: Path) -> None:
-    """The import test needs bam-masterdata installed. Tests take the finished spec.json instead."""
+    """Import test and checker need bam-masterdata installed. Tests take the finished spec.json and a checker
+    that found nothing instead (a checker that did not run is no pass: validators.datamodel)."""
     spec = json.loads((Path(root) / "projects" / "synthese" / "spec.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(backend, "export_spec", lambda datamodel: (spec, ""))
+    monkeypatch.setattr(backend, "checker", lambda datamodel, scratch: {"ran": True, "errors": 0, "warnings": 0, "warning_texts": []})
 
 
 def drive(flow: steps.Flow, stop_at: str | None = None, limit: int = 40) -> steps.Stop:
@@ -1144,7 +1161,12 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
     up = f.refresh_standard()
     catalog = f.ctx.ws.root / "generated" / "catalog.json"
     if not up.fresh:
-        s.data["standard"] = {**last, "tried_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        s.data["standard"] = {**last, "tried_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                              "problem": up.reason}
+        if up.rebuilt:        # no connection, but the catalog was built from the copy that is there: say which state
+            s.log(f"Katalog aus der vorhandenen Kopie von bam-masterdata gebaut (Stand {up.sha[:7]} vom {up.date}), "
+                  "nicht frisch von GitHub geprüft")
+            _write_ref(p, f"{up.ref}@{up.sha[:7]} (nicht frisch geprüft)")
         if not catalog.is_file():
             return Stop("fehler", f"Der Standard (bam-masterdata) liegt noch nicht vor. {up.reason}",
                         data={"standard": up.kind, "detail": up.detail})
@@ -1582,7 +1604,8 @@ def sent(f: Flow, link: str) -> None:
         st = s.data.get("standard") or {}
         if stop or not st.get("checked_at") or standard.age(st["checked_at"]) > standard.MAX_AGE_SEND:
             raise NotReady("Vor dem Senden muss der Standard frisch von GitHub geprüft sein (höchstens 24 Stunden alt), "
-                           "damit Sie nichts beantragen, das es inzwischen gibt. Bitte Verbindung prüfen und erneut versuchen.")
+                           "damit Sie nichts beantragen, das es inzwischen gibt. "
+                           + (st.get("problem") or "Bitte Verbindung prüfen und erneut versuchen."))
         if not _done(s, 5):
             s.save()
             raise NotReady("Der Standard hat sich inzwischen geändert und berührt Ihren Antrag. Der Abgleich läuft neu; "
@@ -1855,12 +1878,23 @@ def test_after_a_failed_check_the_app_waits_before_it_tries_again(root):
     st["tried_at"] = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat(timespec="seconds")
     steps.advance(flow)
     assert std.calls == 3
+
+def test_sending_names_the_real_reason_when_it_is_not_the_connection(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    std = Standard(root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis), refresh_standard=std)
+    kit.drive(flow, stop_at="senden")
+    age_check(flow, 30)
+    reason = "Der neue Stand von bam-masterdata lässt sich nicht auswerten. Die App arbeitet mit dem bisherigen Katalog weiter."
+    flow.refresh_standard = lambda: standard.Update(fresh=False, ref="main", sha=std.sha, kind="build", reason=reason)
+    with pytest.raises(steps.NotReady, match="lässt sich nicht auswerten"):
+        steps.sent(flow, steps.ISSUES + "7")
 ```
 
 - [ ] **Step 2: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps_cases.py -q`
-Expected: `16 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
+Expected: `17 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
 
 - [ ] **Step 3: Commit**
 
