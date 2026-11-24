@@ -75,6 +75,7 @@ def _misnamed(ws: Workspace) -> list[str]:
     if not ws.profiles_dir.is_dir():
         return []
     return sorted(p.name for p in ws.profiles_dir.iterdir() if p.is_file() and p.suffix.casefold() not in ENDINGS
+                  and not p.name.endswith(("~", ".bak", ".orig"))
                   and any(e in p.name.casefold() for e in ENDINGS))
 
 
@@ -206,7 +207,7 @@ def provider_rule(ws: Workspace, division: str) -> ProviderRule:
                                     + ". Solange ist unklar, welche KI-Anbieter erlaubt sind. Bitte die Datei korrigieren lassen.")
     mine = [p for p in profiles if _norm(division) and _norm(p.data.get("division")) == _norm(division)]
     if not mine:
-        if any(_binding(p) for p in profiles):
+        if any(_binding(p) or _unknown_keys(p.data) for p in profiles):
             return ProviderRule(problem=f"Für den Fachbereich „{division}“ gibt es kein Profil, im Arbeitsordner gelten aber "
                                         "verbindliche Vorgaben für KI-Anbieter. Bitte die Schreibweise des Fachbereichs im "
                                         "Projekt prüfen.")

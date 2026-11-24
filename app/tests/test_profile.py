@@ -283,3 +283,16 @@ def test_notes_and_all_documented_keys_are_accepted(root):
             "llm: {binding: false, allowed: [], default: api_openai, models: {}}\n")
     ws, rule = rule_for(root, text)
     assert rule == profiles.ProviderRule() and profiles.problems(ws) == []
+
+
+def test_typo_plus_division_mismatch_still_fails_closed(root):
+    text = "division: FB 7.2\nllm:\n  bindend: true\n  allowed: [api_openai]\n"
+    _ws, rule = rule_for(root, text, division="Fachbereich 7.2")
+    assert rule.problem and not rule.permits("claude_cli")
+
+
+def test_editor_backups_are_not_profiles(root):
+    ws, _ = rule_for(root, RAW)
+    for backup in ("fb72.yaml~", "fb72.yaml.bak", "fb72.yaml.orig"):
+        (ws.profiles_dir / backup).write_text("kaputt: [", encoding="utf-8")
+    assert profiles.provider_rule(ws, "FB 7.2").allowed == frozenset({"api_openai"}) and profiles.problems(ws) == []
