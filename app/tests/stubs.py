@@ -32,6 +32,13 @@ if "--output-dir" in args and "export" in sc:
     d = pathlib.Path(args[args.index("--output-dir") + 1]); d.mkdir(parents=True, exist_ok=True)
     (d / "export.json").write_text(sc["export"] if isinstance(sc["export"], str) else json.dumps(sc["export"]),
                                    encoding="utf-8")
+if "vibe_link_to" in sc and "--output-dir" in args:      # the model replaced the report folder by a link
+    import shutil
+    d = pathlib.Path(args[args.index("--output-dir") + 1]); shutil.rmtree(d, ignore_errors=True)
+    if os.name == "nt":
+        import _winapi; _winapi.CreateJunction(sc["vibe_link_to"], str(d))
+    else:
+        os.symlink(sc["vibe_link_to"], d)
 time.sleep(sc.get("sleep", 0))
 sys.stderr.write(sc.get("stderr", ""))
 print(sc["stdout"] if "stdout" in sc else json.dumps(sc.get("result", {})))
