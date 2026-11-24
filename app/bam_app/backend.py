@@ -25,6 +25,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import bruecke as _bruecke  # noqa: E402
+import build_catalog as _build_catalog  # noqa: E402
 import build_request as _build_request  # noqa: E402
 import check_files as _check_files  # noqa: E402
 import openbis_bridge as bridge  # noqa: E402,F401  (re-exported: read_inventory, check, apply, ...)
@@ -189,3 +190,13 @@ def bridge_run(project: dict, action: str, call, yes: bool = False, ask=None) ->
     """lesen | pruefen | trockenlauf | anlegen, same files as tools/bruecke.py. Returns (exit code, output).
     Creating needs yes=True or an own ask; without either it declines (never prompts on the console)."""
     return _quiet(_bruecke.run, project, action, call, yes=yes, ask=ask or (lambda _question: "nein"))
+
+
+def build_catalog(clone: Path, root: Path) -> dict:
+    """Catalog of the standard from a bam-masterdata checkout, written to <root>/generated/. Only datamodel/v0."""
+    cat = _build_catalog.build(Path(clone))
+    out = Path(root) / "generated"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "catalog.json").write_text(json.dumps(cat, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    (out / "CATALOG.md").write_text(_build_catalog.render_md(cat), encoding="utf-8")
+    return cat
