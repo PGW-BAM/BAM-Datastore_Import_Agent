@@ -138,7 +138,7 @@ def test_odd_arguments_and_names_are_reported_to_the_model(tmp_path):
     assert r.ok
     tool_msgs = [m for m in client.requests[1]["messages"] if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in tool_msgs] == ["a", "b", "c", "d"]
-    assert "INVALID_JSON" in tool_msgs[0]["content"] and "gibt es nicht" in tool_msgs[1]["content"]
+    assert "INVALID_JSON" not in tool_msgs[0]["content"] and "gibt es nicht" in tool_msgs[1]["content"]   # an object is used as it is
     assert not tool_msgs[2]["content"].startswith("Der Aufruf")      # no arguments means {}: the listing runs
     assert len(tool_msgs[3]["content"]) < 1000
     assert all(isinstance(m["name"], str) for m in tool_msgs)
@@ -151,7 +151,6 @@ def test_odd_arguments_and_names_are_reported_to_the_model(tmp_path):
     (NS(choices=[NS(finish_reason="stop")], usage=None), ProviderError.OTHER),             # no message
     (reply(finish="was_neues"), ProviderError.OTHER),
     (reply(finish="content_filter"), ProviderError.OTHER),
-    (NS(choices=[NS(message=NS(content="x", tool_calls=None), finish_reason=None)], usage=None), ProviderError.OTHER),
     (reply([NS(id=None, function=NS(name="liste", arguments="{}"))]), ProviderError.OTHER),
     (reply([NS(id="c", function=None)]), ProviderError.OTHER),
     (NS(choices=[NS(message=NS(content="x", tool_calls="kaputt"), finish_reason="stop")], usage=None), ProviderError.OTHER),

@@ -6,6 +6,9 @@ model names in the division profile.
 Whatever the server sends or the SDK raises must not escape: every path ends in a RunResult or a Probe. The text of
 an SDK exception is never passed on (it can hold the request, headers or the key); only its class name and, for an
 HTTP error, the status code. Only scheme, host and port of the base URL are ever written down.
+
+The adapter sends only a key of its own. The openai package would otherwise fall back to OPENAI_API_KEY from the
+environment and send a person's OpenAI key to Mistral or an internal host.
 """
 
 from __future__ import annotations
@@ -30,6 +33,11 @@ INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 SHOWN_ARGUMENTS = 300       # how much of unreadable arguments goes back to the model
+ALLOWED_EXTRA = ("temperature", "top_p", "max_tokens", "seed", "extra_body")   # what a setting may add to a request
+MAX_TURN_RESULT = 400_000   # characters of tool results that go back to the model in one turn
+NAME_CHARS = 100            # tool names are cut to this length in the log
+TOO_LONG = ("too long", "context length", "context window", "too many tokens", "maximum context", "context_length")
+TOO_LONG_TEXT = "Die Unterhaltung mit dem Modell ist zu lang geworden."
 
 
 def _count(value) -> int:
@@ -58,23 +66,51 @@ def _is(exc: BaseException, *names: str) -> bool:
     return bool(kinds) and isinstance(exc, kinds)
 
 
-def _status(exc: BaseException) -> str:
+def _field(obj, name: str):
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _code(exc: BaseException) -> int | None:
     code = getattr(exc, "status_code", None)
-    return f" (HTTP {code})" if isinstance(code, int) and not isinstance(code, bool) else ""
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def _status(exc: BaseException) -> str:
+    code = _code(exc)
+    return f" (HTTP {code})" if code is not None else ""
+
+
+def _too_long(exc: BaseException) -> bool:
+    """HTTP 413, or a 400 whose error says the prompt is too long. Only looked at, never passed on."""
+    code = _code(exc)
+    if code == 413:
+        return True
+    if code != 400:
+        return False
+    body = getattr(exc, "body", None)
+    inner = _field(body, "error")
+    source = inner if inner is not None else body
+    parts = [_field(source, k) for k in ("type", "message", "code")] + [getattr(exc, "code", None), getattr(exc, "message", None)]
+    return any(isinstance(p, str) and any(w in p.lower() for w in TOO_LONG) for p in parts)
 
 
 class ApiOpenAI:
     id = "api_openai"
 
     def __init__(self, overrides: dict | None = None, client=None, api_key: str | None = None, base_url: str = MISTRAL,
-                 extra: dict | None = None):
-        self.overrides, self.client, self.base_url = overrides, client, base_url
+                 extra: dict | None = None, key_env: str | None = None):
+        self.overrides, self.client, self.base_url, self.key_env = overrides, client, base_url, key_env
         self._api_key = api_key        # never logged, never shown (see __repr__)
-        self.extra = extra or {}       # {tier: additional request fields}, e.g. {"schwer": {"extra_body": {...}}}
+        self.extra = extra if isinstance(extra, dict) else {}   # {tier: additional request fields}, see ALLOWED_EXTRA
         self._table = None
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {_origin(self.base_url)}>"
+
+    @property
+    def has_key(self) -> bool:
+        """Whether the adapter has a key of its own."""
+        return bool(self._api_key)
 
     @property
     def table(self) -> dict:
@@ -82,8 +118,18 @@ class ApiOpenAI:
             self._table = models.load()      # ValueError (German) when the table is broken: run and probe report it
         return self._table
 
+    def _missing_key(self) -> bool:
+        """Without a key of its own the adapter builds no client: the SDK would use OPENAI_API_KEY from the environment
+        and send it to this endpoint. A client that was handed in brings its own key."""
+        return self.client is None and not self._api_key
+
+    def _key_text(self) -> str:
+        return f"Der API-Schlüssel für {_origin(self.base_url)} fehlt (erwartet in {self.key_env or 'MISTRAL_API_KEY'})."
+
     def _client(self):
         if self.client is None:
+            # Not passed: organization and project. The SDK takes None as "look in OPENAI_ORG_ID / OPENAI_PROJECT_ID";
+            # whether an explicit value can switch that off is not known without the SDK.
             self.client = openai.OpenAI(api_key=self._api_key, base_url=self.base_url)
         return self.client
 
@@ -98,12 +144,16 @@ class ApiOpenAI:
         if _is(exc, "APIConnectionError"):
             return ProviderError.OTHER, f"Keine Verbindung zu {_origin(self.base_url)} ({type(exc).__name__})."
         if _is(exc, "APIStatusError"):
+            if _too_long(exc):
+                return ProviderError.LIMIT, TOO_LONG_TEXT
             return ProviderError.OTHER, f"Die API meldet einen Fehler{_status(exc)} ({type(exc).__name__})."
         return ProviderError.OTHER, f"Unerwarteter Fehler bei der Anfrage an die API ({type(exc).__name__})."
 
     def probe(self) -> Probe:
         if openai is None:
             return Probe(False, "nicht installiert", "python -m pip install openai")
+        if self._missing_key():
+            return Probe(False, "nicht angemeldet", self._key_text())
         try:
             return self._probe()
         except ValueError as e:      # models: broken table or invalid model name (its text is ours, in German)
@@ -130,6 +180,8 @@ class ApiOpenAI:
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
         if openai is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, INSTALL)
+        if self._missing_key():
+            return RunResult(False, ProviderError.NOT_LOGGED_IN, self._key_text())
         try:
             model = models.model_for(self.id, task.tier, self.overrides, self.table)
         except ValueError as e:
@@ -138,15 +190,22 @@ class ApiOpenAI:
             return RunResult(False, ProviderError.OTHER, f"Die Modelltabelle ließ sich nicht verwenden ({type(e).__name__}).")
         if model is None:
             return RunResult(False, ProviderError.OTHER, "Für diese Stufe ist kein Modell festgelegt.")
-        state = {"in": 0, "out": 0, "calls": []}
+        state = {"in": 0, "out": 0, "calls": [], "ignored": []}
         log = task.workdir / "anbieter.json"
+
+        def bound() -> float:
+            """The cost for the limit: without a price of the model, the highest price of the table."""
+            return models.cost_bound(model, state["in"], state["out"], self.table)
 
         def done(ok: bool, error: ProviderError | None = None, message: str = "") -> RunResult:
             cost = models.cost(model, state["in"], state["out"], self.table)
             entry = {"model": model, "base_url": _origin(self.base_url), "input_tokens": state["in"],
                      "output_tokens": state["out"], "cost_usd": cost, "calls": state["calls"], "message": message}
-            if cost is None and (state["in"] or state["out"]):
-                entry["hinweis"] = "Der Preis des Modells ist unbekannt: die Kostengrenze wird nicht geprüft (nur Runden und Zeit)."
+            if cost is None:
+                entry["hinweis"] = (f"Kein Preis für {model}. Für die Kostengrenze gilt der höchste Preis der Tabelle; "
+                                    "die Kosten selbst sind unbekannt.")
+            if state["ignored"]:
+                entry["einstellung"] = "nicht erlaubte Einstellung: " + ", ".join(state["ignored"])
             try:
                 path = write_log(task, json.dumps(entry, ensure_ascii=False, indent=1))
             except Exception:       # noqa: BLE001 - the log is a convenience; its failure must not hide the result
@@ -154,23 +213,34 @@ class ApiOpenAI:
             return RunResult(ok, error, message, cost, path or (log if log.is_file() else None))
 
         try:
-            return self._loop(task, model, state, done)
+            return self._loop(task, model, state, bound, done)
         except Exception as e:      # noqa: BLE001 - nothing escapes run(); the text of an exception is not passed on
             kind, text = self._classify(e)
             return done(False, kind, text)
 
-    def _loop(self, task: Task, model: str, state: dict, done) -> RunResult:
+    def _tier_extra(self, tier: str, state: dict) -> dict:
+        """The additional request fields the settings name for this tier: only ALLOWED_EXTRA, the rest is named in the log."""
+        wanted = self.extra.get(tier)
+        wanted = wanted if isinstance(wanted, dict) else {}
+        state["ignored"] = sorted({str(k)[:40] for k in wanted if k not in ALLOWED_EXTRA})
+        return {k: v for k, v in wanted.items() if k in ALLOWED_EXTRA}
+
+    def _loop(self, task: Task, model: str, state: dict, bound, done) -> RunResult:
         tools = [{"type": "function", "function": {"name": s["name"], "description": s["description"], "parameters": s["parameters"]}}
                  for s in file_tools.SCHEMAS]
         messages: list = [{"role": "system", "content": file_tools.SYSTEM}, {"role": "user", "content": file_tools.kickoff(task)}]
+        extra = self._tier_extra(task.tier, state)
         deadline = time.monotonic() + task.time_limit
+        timeout_text = f"Die Zeitgrenze von {task.time_limit} Sekunden ist erreicht."
         for _turn in range(task.max_turns):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return done(False, ProviderError.TIMEOUT, f"Die Zeitgrenze von {task.time_limit} Sekunden ist erreicht.")
+                return done(False, ProviderError.TIMEOUT, timeout_text)
+            if task.max_cost and bound() > task.max_cost:
+                return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten.")
             try:
-                resp = self._client().with_options(timeout=remaining).chat.completions.create(
-                    model=model, messages=messages, tools=tools, tool_choice="auto", **self.extra.get(task.tier, {}))
+                resp = self._client().with_options(timeout=remaining, max_retries=0).chat.completions.create(
+                    model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
             except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
                 kind, text = self._classify(e)
                 return done(False, kind, text)
@@ -184,6 +254,8 @@ class ApiOpenAI:
             raw_calls = getattr(msg, "tool_calls", None) or []
             if msg is None or not isinstance(raw_calls, (list, tuple)):
                 return done(False, ProviderError.OTHER, "Die Antwort der API enthielt keine Nachricht.")
+            if finish is None:      # some servers send none: the calls say what it was
+                finish = "tool_calls" if raw_calls else "stop"
             if finish == "length":
                 return done(False, ProviderError.LIMIT, "Die Antwort wurde abgeschnitten, bevor eine Datei fertig war.")
             if finish not in KNOWN_FINISH:
@@ -199,27 +271,47 @@ class ApiOpenAI:
                 calls.append((call_id, getattr(fn, "name", None), getattr(fn, "arguments", None)))
             content = getattr(msg, "content", None)
             messages.append({"role": "assistant", "content": content if isinstance(content, str) else "", "tool_calls": [
-                {"id": i, "type": "function", "function": {"name": n if isinstance(n, str) else "",
-                                                           "arguments": a if isinstance(a, str) else "{}"}}
+                {"id": i, "type": "function", "function": {"name": n if isinstance(n, str) else "", "arguments": self._wire(a)}}
                 for i, n, a in calls]})
+            size, out_of_time = 0, False
             for call_id, name, arguments in calls:
-                if arguments is None or arguments == "":
-                    arguments = "{}"
-                try:
-                    if not isinstance(arguments, str):
-                        raise ValueError
-                    args = json.loads(arguments)
-                except (ValueError, RecursionError):
-                    shown = arguments if isinstance(arguments, str) else type(arguments).__name__
-                    text, is_error, args = json.dumps({"INVALID_JSON": shown[:SHOWN_ARGUMENTS]}), True, None
+                args = None
+                if out_of_time or time.monotonic() >= deadline:      # no further call once the time is up
+                    out_of_time, text, is_error = True, "Die Zeitgrenze der Aufgabe ist erreicht.", True
                 else:
-                    text, is_error = file_tools.execute(task, name, args)     # unchanged: execute says what is wrong
+                    text, is_error, args = self._run_call(task, name, arguments)
+                    if size + len(text) > MAX_TURN_RESULT:
+                        text, is_error = "Zu viele Ausgaben in einer Runde; bitte weniger Dateien auf einmal lesen.", True
+                    size += len(text)
                 path = args.get("pfad") if isinstance(args, dict) else None
-                state["calls"].append({"tool": name if isinstance(name, str) else None,
+                state["calls"].append({"tool": name[:NAME_CHARS] if isinstance(name, str) else None,
                                        "pfad": path[:300] if isinstance(path, str) else None, "fehler": is_error})
                 messages.append({"role": "tool", "tool_call_id": call_id, "name": name if isinstance(name, str) else "",
                                  "content": text})
-            cost = models.cost(model, state["in"], state["out"], self.table)
-            if task.max_cost and cost is not None and cost > task.max_cost:
-                return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten.")
+            if out_of_time:
+                return done(False, ProviderError.TIMEOUT, timeout_text)
         return done(False, ProviderError.LIMIT, f"Die Grenze von {task.max_turns} Runden ist erreicht.")
+
+    @staticmethod
+    def _wire(arguments) -> str:
+        """The arguments of a call as the string that goes back to the server."""
+        if isinstance(arguments, str):
+            return arguments
+        try:
+            return json.dumps(arguments, ensure_ascii=False) if arguments is not None else "{}"
+        except (TypeError, ValueError, RecursionError):
+            return "{}"
+
+    @staticmethod
+    def _run_call(task: Task, name, arguments) -> tuple[str, bool, object]:
+        """(text, is_error, parsed arguments). A string is parsed as JSON; an object that some servers send instead of
+        a string is handed to execute as it is. Whatever it is, execute reports what is wrong."""
+        if arguments is None or arguments == "":
+            arguments = "{}"
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except (ValueError, RecursionError):
+                return json.dumps({"INVALID_JSON": arguments[:SHOWN_ARGUMENTS]}), True, None
+        text, is_error = file_tools.execute(task, name, arguments)
+        return text, is_error, arguments

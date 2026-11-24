@@ -88,6 +88,7 @@ class TaskResult:
     setup_problem: bool = False     # the task could not run or be checked or taken over: not the AI's fault
     runs: int = 0
     cost: float = 0.0
+    cost_unknown: bool = False      # a run reported no cost: `cost` is only the known part
     workdirs: list[Path] = field(default_factory=list)
 
 
@@ -360,6 +361,7 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
     res.runs += 1
     res.workdirs.append(work)
     res.cost += r.cost or 0.0
+    res.cost_unknown = res.cost_unknown or r.cost is None
     if _is_link(work) or not work.is_dir():      # the work folder itself was replaced or removed: nothing in it counts
         if _is_link(work):
             _remove_link(work)
