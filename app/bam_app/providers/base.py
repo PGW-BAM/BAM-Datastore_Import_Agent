@@ -185,6 +185,13 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def as_cost(value) -> float | None:
+    """A cost a CLI reported: a number of at least 0, or None (unknown). Anything else is a claim not to be believed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value >= 0 and value == value and value != float("inf") else None
+
+
 def write_log(task: Task, text: str, name: str = "anbieter.json") -> Path:
     """Write an adapter's log into the work folder of the task.
 
