@@ -287,7 +287,7 @@ def test_backslash_spellings_of_other_files_are_refused(task, tmp_path):
 # ---- the reworked module: replace instead of write through, limits, never raise ---------------------------------
 
 def _leftovers(root):
-    return [p for p in root.rglob("*.schreibt")]
+    return [p for p in root.rglob(".~*")]
 
 
 def test_write_over_a_hard_link_replaces_the_entry_and_leaves_the_outside_file_alone(task, outside):
@@ -390,3 +390,133 @@ def test_file_symlink_in_in_pointing_outside_is_not_listed_searched_or_read(task
     assert all(SECRET not in text for text, _ in texts)
     assert "sym.txt" not in texts[0][0]
     assert run(task, "lies", pfad="in/sym.txt")[1]
+
+
+# ---- follow-up pass: a search cannot freeze the app, caps, one idea of what a file is ---------------------------
+
+def test_a_backtracking_search_is_stopped(task, monkeypatch):
+    import multiprocessing
+    import time
+    monkeypatch.setattr(file_tools, "SEARCH_SECONDS", 2, raising=False)
+    (task.inp / "boese.txt").write_text("a" * 40 + "!\n", encoding="utf-8")
+    start = time.monotonic()
+    text, err = run(task, "suche", muster="(a+)+$", pfad="in/boese.txt")
+    assert time.monotonic() - start < 15
+    assert err and "Die Suche dauert zu lange" in text
+    assert multiprocessing.active_children() == []
+
+
+def test_a_normal_search_still_returns_its_hits_through_the_child(task):
+    text, err = run(task, "suche", muster=r"SAMPLE\.\w+")
+    assert not err and text == 'in/sub/catalog.json:2:  "code": "SAMPLE.BATCH",'
+    text, err = run(task, "suche", muster="Zeile 99")
+    assert not err and text.splitlines()[0] == "in/prd.md:99: Zeile 99" and len(text.splitlines()) == 11
+
+
+def test_write_over_a_read_only_hard_link_does_not_touch_the_outside_file(task, outside):
+    import stat
+    target = task.out / "prd.md"
+    try:
+        os.link(outside / "secret.txt", target)
+    except OSError:
+        pytest.skip("hard links are not available here")
+    os.chmod(target, stat.S_IREAD)
+    try:
+        text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="neu")
+        assert err and "mit einer anderen Datei verbunden" in text
+        assert not (os.stat(outside / "secret.txt").st_mode & stat.S_IWRITE)
+        assert (outside / "secret.txt").read_text(encoding="utf-8") == SECRET + "\n"
+        assert not list(task.workdir.parent.rglob(".~*"))
+    finally:
+        os.chmod(outside / "secret.txt", stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_long_line_is_cut_with_a_word_and_can_be_read_on(task):
+    (task.inp / "lang.json").write_text("x" * 5000 + "\n", encoding="utf-8")
+    text, err = run(task, "lies", pfad="in/lang.json")
+    assert not err and "(Zeile gekürzt: 5000 Zeichen, weiter mit spalte=2001)" in text
+    text, err = run(task, "lies", pfad="in/lang.json", spalte=2001)
+    assert not err and "(Zeile gekürzt: 5000 Zeichen, weiter mit spalte=4001)" in text
+    text, err = run(task, "lies", pfad="in/lang.json", spalte=4001)
+    assert not err and "gekürzt" not in text and text.startswith("1: " + "x" * 1000 + "\n")
+    text, err = run(task, "suche", muster="x", pfad="in/lang.json")
+    assert text.endswith(" … (gekürzt)")
+    assert any(s["name"] == "lies" and "spalte" in s["parameters"]["properties"] for s in file_tools.SCHEMAS)
+
+
+@pytest.mark.parametrize("name", [["lies"], None, 5, {"a": 1}])
+def test_execute_with_a_name_that_is_no_string(task, name):
+    text, err = file_tools.execute(task, name, {})
+    assert err and text
+
+
+def test_a_lone_surrogate_is_refused_and_leaves_nothing(task, tmp_path):
+    text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="a\ud800b")
+    assert err and "Surrogat" in text
+    assert not (task.out / "prd.md").exists() and not list(tmp_path.rglob(".~*"))
+
+
+def test_an_output_and_its_old_temporary_name_can_both_be_written(task, tmp_path):
+    two = Task(id="x", part="", workdir=task.workdir, instructions=task.instructions, writable=("a", "a.schreibt"),
+               tier="mittel", max_turns=3, max_cost=None, time_limit=60)
+    for order in (("a", "a.schreibt"), ("a.schreibt", "a")):
+        for n in order:
+            assert not run(two, "schreibe", pfad=f"out/{n}", inhalt=f"inhalt {n}")[1]
+        assert (two.out / "a").read_text(encoding="utf-8") == "inhalt a"
+        assert (two.out / "a.schreibt").read_text(encoding="utf-8") == "inhalt a.schreibt"
+        assert not list(tmp_path.rglob(".~*"))
+        (two.out / "a").unlink()
+        (two.out / "a.schreibt").unlink()
+
+
+def test_whole_number_floats_are_taken_as_integers(task):
+    text, err = run(task, "lies", pfad="in/prd.md", ab=1.0, zeilen=2.0)
+    assert not err and text.splitlines()[:2] == ["1: Zeile 1", "2: Zeile 2"] and "Zeilen 1 bis 2 von 1000" in text
+
+
+def test_what_one_call_returns_is_capped(task):
+    (task.inp / "breit.txt").write_text("\n".join("y" * 2000 for _ in range(400)) + "\n", encoding="utf-8")
+    text, err = run(task, "lies", pfad="in/breit.txt")
+    assert not err and len(text) <= file_tools.MAX_RESULT_CHARS and "Ausgabe gekürzt" in text
+    assert "(Zeilen 1 bis " in text and "von 400)" in text
+    many = task.inp / "viele"
+    many.mkdir()
+    for i in range(600):
+        (many / f"d{i:03}.txt").write_text("x\n", encoding="utf-8")
+    text, err = run(task, "liste")
+    assert not err and text.count("\n") <= 502 and "weitere Dateien" in text
+    assert len(text) <= file_tools.MAX_RESULT_CHARS
+
+
+def test_the_tools_agree_on_what_a_file_is(task):
+    try:
+        (task.inp / "aux.md").write_text("GEHEIM-AUX\n", encoding="utf-8")
+    except OSError:
+        pytest.skip("the file system refuses the name")
+    assert "aux.md" not in run(task, "liste")[0]
+    assert "GEHEIM-AUX" not in run(task, "suche", muster="GEHEIM")[0]
+    assert run(task, "lies", pfad="in/aux.md")[1]
+
+
+def test_a_bom_is_dropped_and_lines_split_only_at_newlines(task):
+    (task.inp / "bom.md").write_bytes(b"\xef\xbb\xbf# Titel\r\nzwei\r\n")
+    assert run(task, "suche", muster="^# Titel", pfad="in/bom.md")[0] == "in/bom.md:1: # Titel"
+    (task.inp / "ff.txt").write_text("a\x0cb c\nzweite\n", encoding="utf-8", newline="")
+    text, err = run(task, "lies", pfad="in/ff.txt")
+    assert text.splitlines()[-1] == "(Zeilen 1 bis 2 von 2)" and "2: zweite" in text
+    assert "in/ff.txt (2 Zeilen)" in run(task, "liste")[0]
+
+
+def test_a_path_that_cannot_be_examined_is_refused_but_a_missing_one_passes(task, monkeypatch):
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        if str(path).endswith("prd.md"):
+            raise PermissionError("nein")
+        return real(path, *a, **k)
+
+    assert file_tools._inside(task, "out/prd.md")          # not written yet: not a link
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(file_tools.ToolError):
+        file_tools._inside(task, "out/prd.md")
+    monkeypatch.undo()

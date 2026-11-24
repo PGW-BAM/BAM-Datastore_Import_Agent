@@ -13,9 +13,12 @@ So they hold the boundary themselves:
 
 from __future__ import annotations
 
+import multiprocessing
+import multiprocessing.connection
 import os
 import re
 import stat
+import tempfile
 from pathlib import Path
 
 import jsonschema
@@ -25,6 +28,10 @@ from .base import Task
 READ_LINES = 400       # default and maximum per call
 LINE_CHARS = 2000
 MAX_HITS = 100
+SEARCH_SECONDS = 10                  # a search that takes longer is stopped
+MAX_RESULT_CHARS = 100_000           # what one call returns at most
+MAX_LISTED = 500
+CAP_NOTE = "(Ausgabe gekürzt; bitte gezielter lesen oder suchen)"
 MAX_FILE_BYTES = 5 * 1024 * 1024     # a larger file is not read into memory
 MAX_WRITE_CHARS = 2_000_000
 MAX_PATTERN = 500
@@ -46,7 +53,10 @@ SCHEMAS = [
     {"name": "lies", "description": f"Zeilen einer Datei mit Zeilennummern, höchstens {READ_LINES} je Aufruf.",
      "parameters": _schema({"pfad": {"type": "string", "description": "z. B. in/prd.md"},
                             "ab": {"type": "integer", "minimum": 1, "description": "erste Zeile, Standard 1"},
-                            "zeilen": {"type": "integer", "minimum": 1, "maximum": READ_LINES}}, ["pfad"])},
+                            "zeilen": {"type": "integer", "minimum": 1, "maximum": READ_LINES},
+                            "spalte": {"type": "integer", "minimum": 1,
+                                       "description": f"erstes Zeichen jeder Zeile, Standard 1; Zeilen werden nach {LINE_CHARS} Zeichen gekürzt"}},
+                           ["pfad"])},
     {"name": "suche", "description": f"Regulären Ausdruck in einer Datei oder einem Ordner suchen, höchstens {MAX_HITS} Treffer.",
      "parameters": _schema({"muster": {"type": "string"},
                             "pfad": {"type": "string", "description": "Datei oder Ordner, Standard: in"}}, ["muster"])},
@@ -70,8 +80,10 @@ def _is_link(path) -> bool:
     """A symbolic link, a Windows junction or any other reparse point."""
     try:
         st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False                   # nothing there (yet): a declared output that is not written is no link
     except OSError:
-        return False
+        return True                    # cannot be examined: refuse rather than follow
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
 
 
@@ -90,12 +102,17 @@ def _parts(rel) -> list[str]:
     if not isinstance(rel, str) or not rel or ":" in rel or rel.startswith(("/", "\\")) or any(ord(c) < 32 for c in rel):
         raise bad
     parts = [p for p in rel.replace("\\", "/").split("/") if p not in ("", ".")]
-    for p in parts:
-        # "..": out of the folder. A device name opens a device. A trailing dot or space is dropped by Windows,
-        # so the name would mean another file than the one that was checked.
-        if p == ".." or DEVICE.fullmatch(p) or p != p.rstrip(". "):
-            raise bad
+    if not all(_name_ok(p) for p in parts):
+        raise bad
     return parts
+
+
+def _name_ok(part: str) -> bool:
+    """One part of a path. ".." leads out of the folder. A device name opens a device. A trailing dot or space is
+    dropped by Windows, so the name would mean another file than the one that was checked. ":" opens a data stream.
+    _parts and _files both use this, so that liste, suche and lies agree on what a file is."""
+    return not (part == ".." or DEVICE.fullmatch(part) or part != part.rstrip(". ") or ":" in part
+                or any(ord(c) < 32 for c in part))
 
 
 def _inside(task: Task, rel: str) -> Path:
@@ -113,14 +130,15 @@ def _inside(task: Task, rel: str) -> Path:
 
 
 def _files(folder: Path) -> list[Path]:
-    """The plain files below a folder, sorted. Links are neither listed nor followed."""
+    """The plain files below a folder, sorted. Links are neither listed nor followed, and neither is a name that
+    the path check would refuse (so that liste and suche do not show what lies refuses)."""
     found: list[Path] = []
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name)
     except OSError:
         return found
     for entry in entries:
-        if _is_link(entry.path):
+        if not _name_ok(entry.name) or _is_link(entry.path):
             continue
         if entry.is_dir(follow_symlinks=False):
             found += _files(Path(entry.path))
@@ -129,23 +147,53 @@ def _files(folder: Path) -> list[Path]:
     return found
 
 
+def _text_lines(data: bytes) -> list[str]:
+    """Lines as the validators count them: split at \\n only, after \\r\\n and \\r became \\n; a BOM is dropped."""
+    text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _lines(path: Path) -> list[str] | None:
     """The lines of a file; None when it is too large to read."""
     if os.lstat(path).st_size > MAX_FILE_BYTES:
         return None
-    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return _text_lines(Path(path).read_bytes())
+
+
+def _fit(rows: list[str]) -> tuple[list[str], bool]:
+    """The rows that fit into one result, cut at a line boundary; and whether some were left out."""
+    budget, used, kept = MAX_RESULT_CHARS - 300, 0, []
+    for row in rows:
+        if used + len(row) + 1 > budget:
+            return kept, True
+        kept.append(row)
+        used += len(row) + 1
+    return kept, False
+
+
+def _count_lines(path: Path) -> str:
+    if os.lstat(path).st_size > MAX_FILE_BYTES:
+        return "zu groß zum Lesen"
+    data = Path(path).read_bytes()
+    count = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    return f"{count} Zeilen"
 
 
 def _liste(task: Task) -> str:
     root = task.workdir.resolve()
-    rows = []
-    for p in _files(root):
-        lines = _lines(p)
-        rows.append(f"{p.relative_to(root).as_posix()} ({'zu groß zum Lesen' if lines is None else f'{len(lines)} Zeilen'})")
-    return "\n".join(rows) or "Der Ordner ist leer."
+    files = _files(root)
+    rows = [f"{p.relative_to(root).as_posix()} ({_count_lines(p)})" for p in files[:MAX_LISTED]]
+    if len(files) > MAX_LISTED:
+        rows.append(f"(… und {len(files) - MAX_LISTED} weitere Dateien)")
+    rows, cut = _fit(rows)
+    return "\n".join(rows + ([CAP_NOTE] if cut else [])) or "Der Ordner ist leer."
 
 
-def _lies(task: Task, pfad: str, ab: int = 1, zeilen: int = READ_LINES) -> str:
+def _lies(task: Task, pfad: str, ab: int = 1, zeilen: int = READ_LINES, spalte: int = 1) -> str:
+    ab, zeilen, spalte = int(ab), int(zeilen), int(spalte)      # the schema lets 1.0 pass
     path = _inside(task, pfad)
     if not _plain(path):
         raise ToolError(f"Datei „{pfad}“ gibt es nicht. Vorhandene Dateien zeigt das Werkzeug liste.")
@@ -154,16 +202,53 @@ def _lies(task: Task, pfad: str, ab: int = 1, zeilen: int = READ_LINES) -> str:
         raise ToolError(f"Datei „{pfad}“ ist zu groß zum Lesen (mehr als {MAX_FILE_BYTES // (1024 * 1024)} MB).")
     if ab > max(len(lines), 1):
         raise ToolError(f"Datei „{pfad}“ hat nur {len(lines)} Zeilen.")
-    end = min(ab - 1 + min(zeilen, READ_LINES), len(lines))
-    body = [f"{i}: {lines[i - 1][:LINE_CHARS]}" for i in range(ab, end + 1)]
-    return "\n".join(body + [f"(Zeilen {ab} bis {end} von {len(lines)})"])
+    last = min(ab - 1 + min(zeilen, READ_LINES), len(lines))
+    rows = []
+    for i in range(ab, last + 1):
+        part = lines[i - 1][spalte - 1:]
+        if len(part) > LINE_CHARS:
+            part = (part[:LINE_CHARS] + f" … (Zeile gekürzt: {len(lines[i - 1])} Zeichen, "
+                                        f"weiter mit spalte={spalte + LINE_CHARS})")
+        rows.append(f"{i}: {part}")
+    rows, cut = _fit(rows)
+    end = ab - 1 + len(rows)
+    return "\n".join(rows + [f"(Zeilen {ab} bis {end} von {len(lines)})"] + ([CAP_NOTE] if cut else []))
+
+
+def _search(pattern: str, paths: list[str], root: str, limits: tuple[int, int], conn) -> None:
+    """Runs in a child process (started with "spawn", so this must be importable): a pattern that backtracks
+    for minutes holds the GIL and cannot be interrupted in the process of the app, but a child can be killed.
+    Sends (hit lines, whether the hit limit was reached)."""
+    max_hits, line_chars = limits
+    hits: list[str] = []
+    reached = False
+    try:
+        rx = re.compile(pattern)
+        for name in paths:
+            path = Path(name)
+            try:
+                lines = _lines(path) or []
+            except OSError:
+                continue
+            for n, line in enumerate(lines, 1):
+                if rx.search(line):
+                    shown = line[:line_chars] + (" … (gekürzt)" if len(line) > line_chars else "")
+                    hits.append(f"{path.relative_to(root).as_posix()}:{n}: {shown}")
+                    if len(hits) == max_hits:
+                        reached = True
+                        break
+            if reached:
+                break
+        conn.send((hits, reached))
+    finally:
+        conn.close()
 
 
 def _suche(task: Task, muster: str, pfad: str = "in") -> str:
     if len(muster) > MAX_PATTERN:
         raise ToolError(f"Das Muster ist zu lang (höchstens {MAX_PATTERN} Zeichen).")
     try:
-        rx = re.compile(muster)
+        re.compile(muster)
     except re.error as e:
         raise ToolError(f"„{muster}“ ist kein gültiger regulärer Ausdruck: {e}") from None
     start, root = _inside(task, pfad), task.workdir.resolve()
@@ -173,14 +258,39 @@ def _suche(task: Task, muster: str, pfad: str = "in") -> str:
         paths = _files(start)
     else:
         raise ToolError(f"„{pfad}“ gibt es nicht.")
-    hits = []
-    for path in paths:
-        for n, line in enumerate(_lines(path) or [], 1):
-            if rx.search(line):
-                hits.append(f"{path.relative_to(root).as_posix()}:{n}: {line[:LINE_CHARS]}")
-                if len(hits) == MAX_HITS:
-                    return "\n".join(hits + [f"(nur die ersten {MAX_HITS} Treffer; Muster enger fassen)"])
-    return "\n".join(hits) or "Keine Treffer."
+    ctx = multiprocessing.get_context("spawn")
+    mine, theirs = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_search, args=(muster, [str(p) for p in paths], str(root), (MAX_HITS, LINE_CHARS), theirs),
+                        daemon=True)
+    result = None
+    try:
+        child.start()
+        theirs.close()                 # so that the end of the child shows as end of file
+        try:
+            # wait for the answer or for the end of the child, whichever comes first (a child that dies at its
+            # start must not make the model wait the whole time)
+            multiprocessing.connection.wait([mine, child.sentinel], SEARCH_SECONDS)
+            if mine.poll(0.5):
+                result = mine.recv()
+        except (EOFError, OSError):
+            result = None
+        if result is None and child.is_alive():
+            raise ToolError("Die Suche dauert zu lange. Bitte ein einfacheres Muster verwenden "
+                            "(keine verschachtelten Wiederholungen).")
+    finally:
+        mine.close()
+        theirs.close()
+        if child.is_alive():
+            child.kill()
+        if child.pid is not None:
+            child.join()
+    if result is None:
+        raise ToolError("Die Suche ist fehlgeschlagen.")
+    hits, reached = result
+    if reached:
+        hits = hits + [f"(nur die ersten {MAX_HITS} Treffer; Muster enger fassen)"]
+    hits, cut = _fit(hits)
+    return "\n".join(hits + ([CAP_NOTE] if cut else [])) or "Keine Treffer."
 
 
 def _schreibe(task: Task, pfad: str, inhalt: str) -> str:
@@ -195,16 +305,30 @@ def _schreibe(task: Task, pfad: str, inhalt: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Written next to the target and then put in its place: that replaces the entry in the folder. Writing into
     # the file that is there would write through a hard link to wherever its other name lies.
-    tmp = path.with_name(path.name + ".schreibt")
-    if os.path.lexists(tmp):
-        os.unlink(tmp)
-    with open(tmp, "x", encoding="utf-8", newline="") as fh:
-        fh.write(inhalt)
+    # Between the check above and the write only another process could swap a parent folder for a link; a model
+    # cannot: its calls run one after another and no tool creates links. mkstemp creates the file exclusively and
+    # os.replace acts on the entry itself, so neither follows a link that sits at the name.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".~", suffix=".tmp")
     try:
-        os.replace(tmp, path)
-    except PermissionError:            # Windows does not replace a read-only file
-        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-        os.replace(tmp, path)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(inhalt)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:        # Windows does not replace a read-only file
+            if os.lstat(path).st_nlink != 1:       # the read-only bit would be cleared on the other name, too
+                raise ToolError(f"„{pfad}“ lässt sich nicht ersetzen (schreibgeschützt und mit einer anderen "
+                                f"Datei verbunden).") from None
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            os.replace(tmp, path)
+    except UnicodeEncodeError:
+        raise ToolError("Der Inhalt enthält ein ungültiges Zeichen (einzelnes Surrogat) und lässt sich "
+                        "nicht speichern.") from None
+    finally:
+        if os.path.lexists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     return f"{pfad} geschrieben ({len(inhalt.splitlines())} Zeilen)."
 
 
@@ -213,9 +337,9 @@ _RUN = {"liste": _liste, "lies": _lies, "suche": _suche, "schreibe": _schreibe}
 
 def execute(task: Task, name: str, args: dict) -> tuple[str, bool]:
     """Run one tool call. Returns (text for the model, is_error). Never raises: the model gets the reason."""
-    if name not in _RUN:
-        return f"Das Werkzeug „{name}“ gibt es nicht. Vorhanden: {', '.join(_RUN)}", True
     try:
+        if not isinstance(name, str) or name not in _RUN:
+            return f"Das Werkzeug „{name}“ gibt es nicht. Vorhanden: {', '.join(_RUN)}", True
         problems = sorted(e.message for e in jsonschema.Draft202012Validator(_BY_NAME[name]["parameters"]).iter_errors(args))
         if problems:      # also catches an input that was cut off while streaming
             return "Der Aufruf passt nicht zum Werkzeug: " + "; ".join(problems), True
