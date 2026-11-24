@@ -199,6 +199,30 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
     return work / "out"
 
 
+REVIEW = TaskSpec(id="gegenpruefung", inputs=(), outputs=("befunde.json",), check=validators.findings)
+
+
+def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: TaskResult) -> tuple[list[str], list[dict]] | None:
+    """A second run with a fresh context reads inputs and result and writes findings only.
+
+    Returns (errors, hints), or None when the provider failed.
+    """
+    last_in = final.parent / "in"
+    files: dict = {f.relative_to(last_in).as_posix(): f for f in last_in.rglob("*")
+                   if f.is_file() and f.name not in ("pruefung.md", "feedback.md")}
+    files.update({f"ergebnis/{f.relative_to(final).as_posix()}": f for f in final.rglob("*") if f.is_file()})
+    files["aufgabe_geprueft.md"] = PROMPTS / f"{spec.id}.md"
+    out = _run_once(ctx, REVIEW, Part(f"zu {spec.id}"), tier, size, res, extra=files)
+    if out is None:
+        return None
+    if not (out / "befunde.json").is_file() or REVIEW.check(RunDirs(pdir=ctx.pdir, work=out.parent, out=out)):
+        return [], [{"art": "hinweis", "stelle": "", "regel": "",
+                     "text": "Die Gegenprüfung lieferte kein gültiges Ergebnis und wurde nicht berücksichtigt."}]
+    found = json.loads((out / "befunde.json").read_text(encoding="utf-8"))["befunde"]
+    errors = [f"Gegenprüfung: {b['stelle']}: {b['text']} (Regel: {b['regel']})" for b in found if b["art"] == "fehler"]
+    return errors, [b for b in found if b["art"] == "hinweis"]
+
+
 def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None) -> TaskResult:
     res = TaskResult()
     if ctx.rule is not None and ctx.rule.problem:      # the rule cannot be determined: fail closed, and say why
@@ -219,7 +243,7 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
             return res
         outs.append(out)
         part = spec.next_part(ctx.pdir, outs) if split else None
-    fixes = 0
+    fixes, reviewed = 0, False
     while True:
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
@@ -229,6 +253,12 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
             except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
                 res.errors, res.setup_problem = [str(e)], True
                 return res
+        if not errors and not reviewed and tiers.needs_review(spec.id, size):
+            reviewed = True   # once per task: after a correction only the deterministic checks run again
+            verdict = _review(ctx, spec, final, tier, size, res)
+            if verdict is None:
+                return res
+            errors, res.hints = verdict
         if not errors:
             break
         if fixes == MAX_FIXES:
@@ -245,6 +275,8 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
             (ctx.pdir / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(final / rel, ctx.pdir / rel)
     res.ok = True
+    if res.hints:
+        ctx.state.data["notes"][spec.id] = res.hints
     ctx.state.log(f"{spec.id}: übernommen nach {res.runs} {'Lauf' if res.runs == 1 else 'Läufen'}")
     ctx.state.save()
     return res
