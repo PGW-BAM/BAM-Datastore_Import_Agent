@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -226,17 +227,157 @@ def test_a_ref_that_is_no_name_is_refused_before_git_is_asked(origin, tmp_path, 
     assert not up.fresh and up.kind == "ref" and not clone.exists()
 
 
-def test_a_fresh_lock_means_busy_and_a_stale_one_is_taken_over(origin, tmp_path, monkeypatch):
+HOLDER = """
+import os, sys, time
+h = open(sys.argv[1], "a+b")
+if os.name == "nt":
+    import msvcrt
+    h.seek(0)
+    msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+    fcntl.flock(h.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("ok", flush=True)
+time.sleep(120)
+"""
+
+
+def test_a_lock_held_by_another_handle_means_busy(origin, tmp_path, monkeypatch):
     ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
-    lock = tmp_path / "clone.lock"
-    lock.write_text("1", encoding="utf-8")
     monkeypatch.setattr(standard, "LOCK_WAIT", 0.5)
+    handle = open(tmp_path / "clone.lock", "a+b")
+    assert standard._try_lock(handle)
+    try:
+        up = standard.update(ws, clone=clone, url=str(origin))
+        assert not up.fresh and up.kind == "busy" and up.reason
+    finally:
+        standard._unlock(handle)
+        handle.close()
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh
+
+
+def test_a_lock_of_another_process_ends_with_that_process(origin, tmp_path, monkeypatch):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    monkeypatch.setattr(standard, "LOCK_WAIT", 0.5)
+    proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(tmp_path / "clone.lock")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "ok"
+        up = standard.update(ws, clone=clone, url=str(origin))
+        assert not up.fresh and up.kind == "busy"
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh      # no waiting period after a crash
+
+
+def test_a_lock_file_left_by_a_crash_blocks_nothing(origin, tmp_path):
+    (tmp_path / "clone.lock").write_text("12345", encoding="utf-8")
+    assert standard.update(tmp_path / "arbeitsordner", clone=tmp_path / "clone", url=str(origin)).fresh
+
+
+@pytest.mark.parametrize("leftover", [".git/index.lock", ".git/refs/remotes/origin/main.lock"])
+def test_git_locks_left_by_a_killed_git_are_removed(origin, tmp_path, leftover):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    (clone / leftover).write_text("", encoding="utf-8")
+    commit_change(origin)
     up = standard.update(ws, clone=clone, url=str(origin))
-    assert not up.fresh and up.kind == "busy" and up.reason and lock.exists()
-    old = time.time() - 7200
-    os.utime(lock, (old, old))
+    assert up.fresh and up.sha == head(origin)
+
+
+def test_a_fetch_that_fails_for_a_local_reason_is_not_a_network_problem(origin, tmp_path, monkeypatch):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    real = standard._git
+
+    def wrapper(*args, **kwargs):
+        if args and args[0] == "fetch":
+            return 1, "", "error: unable to write file .git/objects/ab/cd: Permission denied"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(standard, "_git", wrapper)
     up = standard.update(ws, clone=clone, url=str(origin))
-    assert up.fresh and not lock.exists()
+    assert not up.fresh and up.kind == "clone"
+
+
+def test_a_repository_that_is_not_the_apps_own_is_set_aside_with_its_contents(origin, tmp_path):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    (clone / "meins.txt").write_text("wichtig", encoding="utf-8")
+    up = standard.update(ws, clone=clone, url=str(origin))
+    assert up.fresh and up.sha == head(origin)
+    aside = list(tmp_path.glob("clone.kaputt-*"))
+    assert len(aside) == 1 and (aside[0] / "meins.txt").read_text(encoding="utf-8") == "wichtig"
+
+
+def test_only_one_set_aside_folder_is_kept(origin, tmp_path):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    clone.write_text("x", encoding="utf-8")
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh
+    (clone / ".git" / "bam_app").unlink()      # now the clone is not the app's own any more
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh
+    assert len(list(tmp_path.glob("clone.kaputt-*"))) == 1
+
+
+def test_dubious_ownership_is_reported_and_the_folder_stays(origin, tmp_path, monkeypatch):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    real = standard._git
+
+    def wrapper(*args, **kwargs):
+        if args[:2] == ("rev-parse", "--git-dir"):
+            return 128, "", "fatal: detected dubious ownership in repository at 'x'"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(standard, "_git", wrapper)
+    up = standard.update(ws, clone=clone, url=str(origin))
+    assert not up.fresh and up.kind == "clone" and "dubious ownership" in up.detail
+    assert (clone / ".git").exists() and not list(tmp_path.glob("clone.kaputt-*"))
+
+
+def test_a_clone_without_the_remote_gets_it_back(origin, tmp_path):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    git(clone, "remote", "remove", "origin")
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh
+
+
+def test_an_unusable_temp_folder_is_a_reason_not_an_exception(origin, tmp_path, monkeypatch):
+    def broken():
+        raise OSError("kein Temp")
+
+    monkeypatch.setattr(standard.tempfile, "TemporaryFile", broken)
+    up = standard.update(tmp_path / "arbeitsordner", clone=tmp_path / "clone", url=str(origin))
+    assert not up.fresh and up.kind == "clone"
+
+
+def test_a_failed_build_never_claims_a_commit_that_is_not_in_the_clone(origin, tmp_path):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    path = ws / "generated" / "catalog.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["sha"] = "d7a871be8c6aa934af2bf77357d30d8a5d689d92"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    commit_change(origin)
+
+    def build(c, r):
+        raise SyntaxError("x")
+
+    up = standard.update(ws, clone=clone, url=str(origin), build=build)
+    assert not up.fresh and up.kind == "build" and up.sha == data["sha"] and up.date == ""
+
+
+def test_inherited_properties_are_compared_by_what_the_parent_says():
+    parent = {"class": "Parent", "code": "PARENT", "properties": [{"code": "A", "data_type": "VARCHAR", "mandatory": False}], "terms": []}
+    child = {"class": "Child", "code": "CHILD", "properties": [], "terms": [],
+             "inherited_properties": [{"code": "A", "data_type": "VARCHAR", "from": "Parent"}]}
+    strict = {**parent, "properties": [{"code": "A", "data_type": "VARCHAR", "mandatory": True}]}
+    changes = standard.diff(standard.index(cat(parent, child)), standard.index(cat(strict, child)))
+    assert {c["code"] for c in changes["changed"]} == {"PARENT", "CHILD"}
+    own = {**child, "properties": [{"code": "A", "data_type": "VARCHAR", "mandatory": False}], "inherited_properties": []}
+    changes = standard.diff(standard.index(cat(parent, child)), standard.index(cat(parent, own)))
+    assert changes["changed"] == []
 
 
 def test_git_gets_no_secrets_and_never_asks(origin, tmp_path, monkeypatch):

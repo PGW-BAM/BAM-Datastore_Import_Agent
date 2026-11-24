@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -26,7 +28,6 @@ MAX_AGE_CHECK = 3600        # seconds: do not ask GitHub again within the hour
 MAX_AGE_SEND = 24 * 3600    # seconds: checkpoint D needs a check at most this old
 RETRY_AFTER = 600           # seconds: after a failed check, wait this long before the next automatic one
 LOCK_WAIT = 120             # seconds to wait for another window of the app that is updating the clone
-LOCK_STALE = 1800           # seconds after which a lock file counts as left behind by a crash
 
 # what the app's git may see of the person's environment: enough to reach GitHub through the institute's proxy,
 # nothing that is a key or a token
@@ -40,6 +41,12 @@ ENV_KEEP = frozenset({
 GIT = ["git", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.fsmonitor=false",
        "-c", f"core.hooksPath={os.devnull}", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
        "-c", "advice.detachedHead=false"]
+
+# what git says when GitHub cannot be reached; anything else that fails in clone or fetch is a problem of the folder
+NETWORK = re.compile(r"could not resolve|failed to connect|couldn.t connect|timed out|timeout|proxy|ssl|tls|certificate|"
+                     r"unable to access|connection|unreachable|could not read from remote|does not appear to be a git "
+                     r"repository|not found|rpc failed|early eof|http", re.I)
+MARKER = "bam_app"     # file in .git: this clone was made by the app and may be reset at will
 
 REASONS = {
     "git": "Git ist auf diesem Rechner nicht installiert oder nicht im Suchpfad. Ohne Git kann die App den Standard "
@@ -83,7 +90,11 @@ def _git(*args: str, clone: Path | None = None, timeout: int = 180) -> tuple[int
     """Run git. (exit code, stdout, stderr). Output goes to files, not pipes: on Windows a helper process that
     survives the timeout would otherwise keep the pipe open and the app waiting."""
     cmd = GIT + (["-C", str(clone)] if clone is not None else []) + list(args)
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    try:
+        out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    except OSError as e:
+        raise _Stop("clone", f"Ordner für temporäre Dateien nicht benutzbar: {e}") from None
+    with out, err:
         try:
             code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, env=_env()).returncode
         except FileNotFoundError:
@@ -99,8 +110,12 @@ def _git(*args: str, clone: Path | None = None, timeout: int = 180) -> tuple[int
     return code, texts[0], texts[1]
 
 
-def _usable(clone: Path) -> bool:
-    return (clone / ".git").exists() and _git("rev-parse", "--git-dir", clone=clone)[0] == 0
+def _usable(clone: Path) -> tuple[bool, str]:
+    """(git can read the folder, what git said when not)"""
+    if not (clone / ".git").exists():
+        return False, ""
+    code, _, err = _git("rev-parse", "--git-dir", clone=clone)
+    return code == 0, err
 
 
 def _head(clone: Path) -> tuple[str, str]:
@@ -112,41 +127,107 @@ def _head(clone: Path) -> tuple[str, str]:
         if code != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
             return "", ""
         return sha, _git("log", "-1", "--format=%cs", clone=clone)[1]
-    except _Stop:
+    except Exception:  # noqa: BLE001 - only used to describe a failure
         return "", ""
+
+
+def _try_lock(handle) -> bool:
+    """Take the lock on an open file without waiting. The operating system drops it when the process ends."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(handle) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
 
 
 @contextmanager
 def _locked(clone: Path):
-    """One update of the clone at a time, across all windows and workspaces of the person."""
-    clone.parent.mkdir(parents=True, exist_ok=True)
-    path, waited = clone.parent / (clone.name + ".lock"), 0.0
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
-            try:
-                if time.time() - path.stat().st_mtime > LOCK_STALE:
-                    path.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
-            if waited >= LOCK_WAIT:
-                raise _Stop("busy") from None
-            time.sleep(0.5)
-            waited += 0.5
-        except OSError as e:
-            raise _Stop("clone", f"Sperrdatei {path}: {e}") from None
+    """One update of the clone at a time, across all windows and workspaces of the person. The lock file stays;
+    what counts is the lock on it, which cannot be left behind by a crash."""
     try:
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
-        yield
-    finally:
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(clone.parent / (clone.name + ".lock"), "a+b")
+    except OSError as e:
+        raise _Stop("clone", f"Sperrdatei neben {clone}: {e}") from None
+    try:
+        deadline = time.monotonic() + LOCK_WAIT
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise _Stop("busy")
+            time.sleep(0.5)
         try:
-            path.unlink(missing_ok=True)
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        handle.close()
+
+
+def _drop_git_locks(clone: Path) -> None:
+    """A git that was killed leaves *.lock files behind and every later call fails. Safe here: the app's own lock is
+    held and the clone belongs to the app."""
+    for here, _dirs, names in os.walk(clone / ".git"):
+        for n in names:
+            if n.endswith(".lock"):
+                try:
+                    path = Path(here) / n
+                    if path.is_file() and not path.is_symlink():
+                        path.unlink()
+                except OSError:
+                    pass
+
+
+def _remove_tree(path: Path) -> None:
+    """Best effort. Git's object files are read-only, which Windows does not let rmtree delete."""
+    link = os.path.islink(path) or bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x400)      # symlink, junction
+    if link or not os.path.isdir(path):
+        try:
+            os.rmdir(path) if link and os.path.isdir(path) else os.unlink(path)      # the link, never what it points to
         except OSError:
             pass
+        return
+    for here, _dirs, names in os.walk(path):
+        for n in names:
+            try:
+                os.chmod(os.path.join(here, n), stat.S_IREAD | stat.S_IWRITE)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _set_aside(clone: Path) -> None:
+    """A folder at the clone path that the app did not make: move it away with its contents, keep only the newest."""
+    stamp = f"{clone.name}.kaputt-{datetime.now():%Y%m%d-%H%M%S}"
+    aside, n = clone.with_name(stamp), 1
+    while os.path.lexists(aside):
+        n += 1
+        aside = clone.with_name(f"{stamp}-{n}")
+    try:
+        os.replace(clone, aside)
+    except OSError as e:
+        raise _Stop("clone", f"{clone} ist keine brauchbare Kopie und lässt sich nicht beiseitelegen: {e}") from None
+    for old in clone.parent.glob(clone.name + ".kaputt-*"):
+        if old != aside:
+            _remove_tree(old)
 
 
 def fetch(clone: Path, ref: str, url: str = URL) -> str:
@@ -158,24 +239,31 @@ def fetch(clone: Path, ref: str, url: str = URL) -> str:
     clone = Path(clone)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", ref or ""):
         raise _Stop("ref", f"unzulässiger Name: {ref!r}")
-    if os.path.lexists(clone) and not _usable(clone):
-        aside = clone.with_name(f"{clone.name}.kaputt-{datetime.now():%Y%m%d-%H%M%S}")
-        try:
-            os.replace(clone, aside)
-        except OSError as e:
-            raise _Stop("clone", f"{clone} ist keine brauchbare Kopie und lässt sich nicht beiseitelegen: {e}") from None
+    if os.path.lexists(clone):
+        ok, err = _usable(clone)
+        if "dubious ownership" in err:
+            raise _Stop("clone", err)        # setting it aside would only make the next clone fail the same way
+        if not (ok and (clone / ".git" / MARKER).is_file()):
+            _set_aside(clone)
     if not os.path.lexists(clone):
         clone.parent.mkdir(parents=True, exist_ok=True)
         code, _, err = _git("clone", "--quiet", "--no-checkout", "--", url, str(clone), timeout=600)
         if code:
-            raise _Stop("network", err)
+            raise _Stop("network" if NETWORK.search(err) else "clone", err)
+        try:
+            (clone / ".git" / MARKER).write_text(url, encoding="utf-8")
+        except OSError as e:
+            raise _Stop("clone", f"{clone}: {e}") from None
     else:
+        _drop_git_locks(clone)
         code, _, err = _git("remote", "set-url", "origin", "--", url, clone=clone)
+        if code:
+            code, _, err = _git("remote", "add", "origin", "--", url, clone=clone)
         if code:
             raise _Stop("clone", err)
         code, _, err = _git("fetch", "--prune", "--prune-tags", "--force", "--tags", "origin", clone=clone)
         if code:
-            raise _Stop("network", err)
+            raise _Stop("network" if NETWORK.search(err) else "clone", err)
     sha = ""
     for name in (f"refs/remotes/origin/{ref}", f"refs/tags/{ref}"):
         code, out, _ = _git("rev-parse", "--verify", "--quiet", name + "^{commit}", clone=clone)
@@ -219,8 +307,8 @@ def update(ws_root: Path, clone: Path = CLONE, ref: str = backend.STANDARD_REF, 
     clone, cat_file = Path(clone), Path(ws_root) / "generated" / "catalog.json"
     build = build or backend.build_catalog
 
-    def failed(kind: str, detail: str = "", rebuilt: bool = False) -> Update:
-        sha, date = _head(clone)
+    def failed(kind: str, detail: str = "", rebuilt: bool = False, sha: str | None = None) -> Update:
+        sha, date = _head(clone) if sha is None else (sha, "")
         return Update(fresh=False, ref=ref, sha=sha, date=date, rebuilt=rebuilt, kind=kind, detail=detail,
                       reason=REASONS[kind].format(ref=ref, clone=clone))
 
@@ -245,12 +333,15 @@ def update(ws_root: Path, clone: Path = CLONE, ref: str = backend.STANDARD_REF, 
                 try:
                     build(clone, ws_root)
                 except Exception as e:  # noqa: BLE001 - the newest state of a living project may be broken
+                    detail = f"{type(e).__name__}: {e}"
                     if have:
                         try:
                             _checkout(clone, have)      # clone and catalog agree again
                         except _Stop:
-                            pass
-                    return failed("build", f"{type(e).__name__}: {e}")
+                            # the catalog's commit is not in the clone: the broken commit is not the standard either
+                            return failed("build", detail + " (Die Kopie ließ sich nicht auf den Stand des Katalogs "
+                                                            "zurücksetzen.)", sha=have)
+                    return failed("build", detail)
             date = _head(clone)[1]
             return Update(fresh=True, ref=ref, sha=sha, date=date, rebuilt=have != sha,
                           checked_at=(now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
@@ -270,15 +361,22 @@ def index(catalog: dict) -> dict[str, list[str]]:
     "prop CODE|data type|vocabulary|mandatory" for every property, own and inherited, and "term CODE" for every term:
     a property that changes its type or becomes mandatory, and a property added to a parent type, show as a change.
     """
+    types = [t for t in catalog.get("types") or [] if isinstance(t, dict)]
+    own = {(t["class"], p["code"]): p for t in types if t.get("class")
+           for p in t.get("properties") or [] if isinstance(p, dict) and p.get("code")}
+
+    def item(p: dict) -> str:
+        target = p.get("vocabulary_code") or p.get("object_code") or ""
+        return f"prop {p['code']}|{p.get('data_type') or ''}|{target}|{int(bool(p.get('mandatory')))}"
+
     out: dict[str, list[str]] = {}
-    for t in catalog.get("types") or []:
-        if not isinstance(t, dict) or not t.get("code"):
+    for t in types:
+        if not t.get("code"):
             continue
-        items = set()
-        for p in list(t.get("properties") or []) + list(t.get("inherited_properties") or []):
+        items = {item(p) for p in t.get("properties") or [] if isinstance(p, dict) and p.get("code")}
+        for p in t.get("inherited_properties") or []:
             if isinstance(p, dict) and p.get("code"):
-                target = p.get("vocabulary_code") or p.get("object_code") or ""
-                items.add(f"prop {p['code']}|{p.get('data_type') or ''}|{target}|{int(bool(p.get('mandatory')))}")
+                items.add(item(own.get((p.get("from"), p["code"]), p)))      # what the class it comes from says
         items |= {f"term {x['code']}" for x in t.get("terms") or [] if isinstance(x, dict) and x.get("code")}
         out[t["code"]] = sorted(items)
     return out
