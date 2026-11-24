@@ -217,7 +217,7 @@ def test_path_settings_of_a_variant_2_project_do_not_break_the_check(d):
 def test_structure_uses_the_export_of_the_projects_instance(d, root, name, openbis):
     prj = backend.load_project(root, name)
     backend.bridge.write_json(prj["inventory"], backend.bridge.read_inventory(openbis, prj["instance"], prj["read_projects"]))
-    (d.pdir / "inventory_zzz_andere_instanz.json").write_text('{"objectTypes": []}', encoding="utf-8")   # sorts last, must be ignored
+    (d.pdir / "inventory_zzz_andere_instanz.json").write_text('{kaputt', encoding="utf-8")   # sorts last, must be ignored
     shutil.copy(d.pdir / "structure.json", d.out / "structure.json")
     assert validators.structure(d) == []
     prj["inventory"].write_text("{kaputt", encoding="utf-8")
@@ -247,11 +247,13 @@ def test_followup_matches_codes_not_the_literal_report_text(d):
     backend.bridge.save_report(d.pdir, "check", {"ready": False, "warnings": [], "info": [], "missing": [
         {"kind": "term", "what": "NANO.SHAPE: ROD", "who": "admin"},
         {"kind": "assignment", "what": "SAMPLE.NANOPARTICLE_BATCH: NANO.YIELD (used by AG-01)", "who": "admin"},
-        {"kind": "type", "what": "EXPERIMENTAL_STEP.TEM", "who": "admin"}]})
+        {"kind": "type", "what": "EXPERIMENTAL_STEP.TEM", "who": "admin"},
+        {"kind": "term", "what": "NANO.GRADE: A", "who": "admin"}]})
     (d.out / "request").mkdir()
     (d.out / "request" / "nachfrage.md").write_text(
         "| Art | Code | Was fehlt |\n|---|---|---|\n| term | `NANO.SHAPE` | Begriff `ROD` |\n"
-        "| assignment | `SAMPLE.NANOPARTICLE_BATCH` | Feld `NANO.YIELD` |\n", encoding="utf-8")
+        "| assignment | `SAMPLE.NANOPARTICLE_BATCH` | Feld `NANO.YIELD` |\n"
+        "| term | `NANO.GRADE` | Begriff `A` |\n", encoding="utf-8")
     assert validators.followup(d) == ["nachfrage.md: EXPERIMENTAL_STEP.TEM wird nicht genannt"]
 
 
@@ -260,3 +262,44 @@ def test_followup_without_a_report_is_not_the_ais_fault(d):
     (d.out / "request" / "nachfrage.md").write_text("x", encoding="utf-8")
     with pytest.raises(validators.NotCheckable):
         validators.followup(d)
+
+
+@pytest.mark.parametrize("hidden", ["# NEU", "#### NEU", "**NEU**", "NEU\n---", "__Neu__", "Create"])
+def test_a_class_heading_in_any_form_ends_the_section_before_it(d, hidden):
+    rows = "".join(f"| `{c}` | Typ | – | fehlt | |\n" for c in codes_of(d))
+    text = ("# Abgleich\n\n## ALTBESTAND\n\n" + HEAD + "| `OLD.TYPE` | Typ | – | nur Instanz | |\n\n"
+            + hidden + "\n\n" + HEAD + rows + "\n## Zusammenfassung\n\nALTBESTAND 1, NEU\n")
+    counts = validators.gap_classes(text)
+    assert counts["ALTBESTAND"] == 1 and counts["NEU"] == len(codes_of(d))
+    assert validators.needs_request(text)
+    (d.out / "gap-report.md").write_text(text, encoding="utf-8")
+    assert validators.gap_report(d) == []
+
+
+@pytest.mark.parametrize("hidden", ["Neue Typen:", "#### Neue Typen", "*Die folgenden Typen sind neu.*", ""])
+def test_a_second_table_under_one_class_is_never_read_as_nothing_to_request(d, hidden):
+    rows = "".join(f"| `{c}` | Typ | – | fehlt | |\n" for c in codes_of(d))
+    text = ("## GERÄT FEHLT\n\n" + HEAD + "| `/A/B/C` | Gerät | – | fehlt | |\n\n"
+            + hidden + "\n\n" + HEAD + rows + "\n## Zusammenfassung\n\nx\n")
+    assert validators.needs_request(text)
+    (d.out / "gap-report.md").write_text(text, encoding="utf-8")
+    problems = validators.gap_report(d)
+    assert problems and (any("mehrere Tabellen" in p for p in problems) or any("in keiner Tabelle" in p for p in problems))
+
+
+def test_title_and_deeper_headings_do_not_count_as_unknown():
+    text = "# Abgleich für FB 0.0\n\n## NUTZEN\n\n" + HEAD + "| `X` | Typ | a.py:1 | da | |\n\n## Zusammenfassung\n\n#### Hinweis\n\nText\n"
+    assert validators.gap_classes(text)["NUTZEN"] == 1 and not validators.needs_request(text)
+
+
+def test_project_without_required_settings_is_not_the_ais_fault(d):
+    cfg = yaml.safe_load((d.pdir / "project.yaml").read_text(encoding="utf-8"))
+    cfg.pop("instance")
+    (d.pdir / "project.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    shutil.copy(d.pdir / "structure.json", d.out / "structure.json")
+    with pytest.raises(validators.NotCheckable, match="instance"):
+        validators.structure(d)
+
+
+def test_one_letter_codes_and_more_html():
+    assert validators._placeholders("<p>Text</p><br/> <img src='x'> <a href='y'>z</a> <Fachbereich>") == ["<Fachbereich>"]

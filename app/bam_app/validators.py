@@ -169,7 +169,7 @@ ALIASES = {"REUSE": "NUTZEN", "EXTEND": "ERWEITERN", "CREATE": "NEU", "INSTANCE 
            "EQUIPMENT MISSING": "GERÄT FEHLT", "GERAET FEHLT": "GERÄT FEHLT", "LIVE-ONLY": "ALTBESTAND", "LIVE ONLY": "ALTBESTAND"}
 OTHER_HEADINGS = ("ZUSAMMENFASSUNG", "SUMMARY")
 OVERRIDES = ("prd", "design", "structure", "spec", "datamodel")   # path settings of projects from variant 2
-HTML_TAGS = {"code", "br", "sub", "sup", "details", "summary", "b", "i", "em", "strong", "kbd"}
+HTML_TAGS = {"code", "br", "sub", "sup", "details", "summary", "b", "i", "em", "strong", "kbd", "p", "img", "a", "ul", "ol", "li", "table", "tr", "td", "th", "div", "span", "hr"}
 CODE = r"[A-Z0-9_$][A-Z0-9_.$]+"
 
 
@@ -180,6 +180,9 @@ def _cfg(d: RunDirs) -> dict:
         raise NotCheckable(f"Die Einstellungen des Projekts (project.yaml) sind nicht lesbar: {e}") from e
     if not isinstance(cfg, dict):
         raise NotCheckable("Die Einstellungen des Projekts (project.yaml) sind beschädigt.")
+    missing = [k for k in ("instance", "space", "project") if not cfg.get(k)]
+    if missing:
+        raise NotCheckable(f"In den Einstellungen des Projekts (project.yaml) fehlt: {', '.join(missing)}.")
     return cfg
 
 
@@ -240,57 +243,78 @@ def structure(d: RunDirs) -> Errors:
     return [f"structure: {m['what']} ({m['kind']})" for m in rep["missing"] if m["who"] == "agent"]
 
 
-def _heading(line: str) -> str | None:
-    """Normalised text of a level 2 or 3 Markdown heading, else None. "## **NEU** (3)" and "### Create" give "NEU"."""
-    m = re.match(r"^\s{0,3}#{2,3}(?!#)\s*(.*?)\s*#*\s*$", line)
-    if not m:
-        return None
-    text = re.sub(r"[*_`]", "", m.group(1).replace(" ", " "))
-    text = re.sub(r"^\d+[.)]\s*", "", text)                 # "3. NEU"
-    text = re.split(r"[(:–—]| - ", text)[0]                 # "NEU (3)", "NEU: neue Typen"
+def _norm(text: str) -> str:
+    """Heading text without markup, counts and remarks, upper case, English class names mapped to the German ones.
+    "**NEU** (3)", "3. Neu: neue Typen" and "Create" all give "NEU"."""
+    text = re.sub(r"[*_`#]", "", text.replace("\u00a0", " "))
+    text = re.sub(r"^\s*\d+[.)]\s*", "", text)
+    text = re.split(r"[(:–—]| - ", text)[0]
     text = " ".join(text.split()).upper()
     return ALIASES.get(text, text)
 
 
-def _gap_rows(text: str) -> tuple[dict[str, list[list[str]]], list[str]]:
-    """Data rows (as cells) per class, and headings that are neither a class nor the summary.
-    The first row of every table is its header; alignment rows are skipped."""
-    rows: dict[str, list[list[str]]] = {c: [] for c in CLASSES}
-    unknown: list[str] = []
-    cur, in_table = None, False
+def _heading(line: str) -> tuple[int, str] | None:
+    """(level, normalised text) of a Markdown heading line of any level, else None."""
+    m = re.match(r"^\s{0,3}(#{1,6})(?!#)\s*(.*?)\s*$", line)
+    return (len(m.group(1)), _norm(m.group(2))) if m else None
+
+
+@dataclass
+class _Gap:
+    rows: dict[str, list[list[str]]]    # data rows (as cells) per class
+    unknown: list[str]                  # level 2/3 headings that are neither a class nor the summary
+    doubled: list[str]                  # classes with more than one table in a section
+
+
+def _gap(text: str) -> _Gap:
+    """Read a gap report. A section runs from a class heading to the next heading of ANY level; a line that consists
+    only of a class name (bold or plain, e.g. a setext heading) also starts that class. The first row of a table is
+    its header; alignment rows are skipped."""
+    g = _Gap({c: [] for c in CLASSES}, [], [])
+    cur, in_table, tables, deeper = None, False, 0, None     # deeper: unknown level 4+ heading, only an issue if a table follows
     for line in text.splitlines():
+        is_row = bool(re.match(r"^\s*\|", line))
         h = _heading(line)
-        if h is not None:
-            cur, in_table = (h if h in rows else None), False
-            if cur is None and h not in OTHER_HEADINGS:
-                unknown.append(h)
+        name = h[1] if h else (None if is_row else (_norm(line) if _norm(line) in g.rows else None))
+        if name is not None:
+            cur, in_table, tables = (name if name in g.rows else None), False, 0
+            deeper = name if cur is None and h and h[0] >= 4 and name not in OTHER_HEADINGS else None
+            if cur is None and h and h[0] in (2, 3) and name not in OTHER_HEADINGS:
+                g.unknown.append(name)
             continue
+        if cur is None and deeper and is_row:
+            g.unknown.append(deeper)
+            deeper = None
         if cur is None or re.match(r"^\s*\|[\s:|-]+\|?\s*$", line):
             continue
-        if re.match(r"^\s*\|", line):
+        if is_row:
             if in_table:
-                rows[cur].append([c.strip() for c in line.strip().strip("|").split("|")])
+                g.rows[cur].append([c.strip() for c in line.strip().strip("|").split("|")])
+            else:
+                tables += 1
+                if tables == 2:
+                    g.doubled.append(cur)
             in_table = True
         else:
             in_table = False
-    return rows, unknown
+    return g
 
 
 def gap_classes(text: str) -> dict[str, int]:
     """Number of table rows per class."""
-    return {c: len(r) for c, r in _gap_rows(text)[0].items()}
+    return {c: len(r) for c, r in _gap(text).rows.items()}
 
 
 def needs_request(text: str) -> bool:
     """Does the Data Store team have to add or extend anything?
 
-    Fails safe: a report the app cannot read with certainty (unknown headings, no table rows at all) never counts
-    as "nothing to request".
+    Fails safe: a report the app cannot read with certainty (unknown headings, a second table under one class,
+    no table rows at all) never counts as "nothing to request".
     """
-    rows, unknown = _gap_rows(text)
-    if any(rows[c] for c in REQUEST_CLASSES):
+    g = _gap(text)
+    if any(g.rows[c] for c in REQUEST_CLASSES):
         return True
-    return bool(unknown) or not any(rows.values())
+    return bool(g.unknown or g.doubled) or not any(g.rows.values())
 
 
 @_validator
@@ -299,21 +323,23 @@ def gap_report(d: RunDirs) -> Errors:
     if errors:
         return errors
     wanted = _project_json(d, "design", "design.json")
-    rows, unknown = _gap_rows(text)
+    g = _gap(text)
     errors = [f"gap-report.md: Überschrift „{h}“ ist keine Klasse. Erlaubt sind je einmal: {', '.join(CLASSES)}, "
-              "dazu „Zusammenfassung“. Je Klasse genau eine Tabelle." for h in unknown]
-    placed = {code for cells in (c for rs in rows.values() for c in rs) for code in re.findall(CODE, cells[0] if cells else "")}
+              "dazu „Zusammenfassung“. Je Klasse genau eine Tabelle." for h in g.unknown]
+    errors += [f"gap-report.md: unter „{c}“ stehen mehrere Tabellen. Je Klasse genau eine Tabelle; beginnt darunter eine "
+               "andere Klasse, braucht sie eine eigene Überschrift „## KLASSE“." for c in g.doubled]
+    placed = {code for cells in (c for rs in g.rows.values() for c in rs) for code in re.findall(CODE, cells[0] if cells else "")}
     for kind in ("object_types", "vocabularies"):
         for item in wanted.get(kind) or []:
             code = item.get("code") if isinstance(item, dict) else None
             if code and code not in placed:
                 errors.append(f"gap-report.md: {code} aus design.json steht in keiner Tabelle einer Klasse (erste Spalte)")
     for cls in ("NUTZEN", "ERWEITERN"):
-        for cells in rows[cls]:
+        for cells in g.rows[cls]:
             cite = cells[2] if len(cells) > 2 else ""
             if not (re.search(r"\.py:\d+", cite) or "UNCONFIRMED" in cite.upper()):
                 errors.append(f"gap-report.md: {cells[0]} ({cls}) braucht in der dritten Spalte einen Beleg datei.py:zeile oder UNCONFIRMED")
-    if not any(_heading(line) in OTHER_HEADINGS for line in text.splitlines()):
+    if not any((h := _heading(line)) and h[1] in OTHER_HEADINGS for line in text.splitlines()):
         errors.append("gap-report.md: Abschnitt „Zusammenfassung“ fehlt")
     return errors
 
@@ -340,7 +366,7 @@ def _placeholders(text: str) -> list[str]:
     found = re.findall(r"<([A-Za-zÄÖÜäöü][^<>\n]{0,40})>", text)
     return sorted({f"<{f}>" for f in found
                    if f != "Issue-Link" and "@" not in f and not f.lower().startswith(("http", "mailto"))
-                   and f.split()[0].lower() not in HTML_TAGS})
+                   and f.split()[0].lower().strip("/") not in HTML_TAGS})
 
 
 @_validator
@@ -368,7 +394,7 @@ def followup(d: RunDirs) -> Errors:
         if not isinstance(m, dict) or m.get("who") != "admin":
             continue
         what = re.sub(r"\s*\(.*\)\s*$", "", str(m.get("what", "")))      # drop "(used by S1-01)"
-        absent = [c for c in (re.findall(CODE, what) or [what]) if c not in text]
+        absent = [c for c in (re.findall(r"[A-Z0-9_$][A-Z0-9_.$]*", what) or [what]) if c not in text]
         if absent:
             out.append(f"nachfrage.md: {', '.join(absent)} wird nicht genannt")
     return out
