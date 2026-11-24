@@ -22,7 +22,7 @@ STEP_TITLES = {1: "Standard laden", 2: "Interview → PRD", 3: "Ist-Stand der In
                5: "Abgleich", 6: "Antrag gebaut", 7: "Lieferung geprüft", 8: "Struktur anlegen"}
 GATE_TITLES = {"A": "PRD freigegeben", "B": "Struktur bestätigt", "C": "NEU geprüft", "D": "Antrag gesendet",
                "E": "Trockenlauf freigegeben"}
-GATE_FILES = {"A": ["prd.md"], "B": ["design.json"], "C": ["gap-report.md", "spec.json"],
+GATE_FILES = {"A": ["prd.md", "ablauf.md"], "B": ["design.json"], "C": ["gap-report.md", "spec.json"],
               "D": ["request/issue.md"], "E": ["structure.json"]}
 # a result file that exists was produced by this step; for projects from variant 2, and only a suggestion
 STEP_OF_FILE = (("prd.md", 2), ("design.json", 4), ("gap-report.md", 5), ("spec.json", 6))

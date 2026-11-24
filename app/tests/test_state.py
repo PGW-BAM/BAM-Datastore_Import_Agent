@@ -7,7 +7,10 @@ from bam_app.state import FILE, NotApproval, NothingToApprove, State, StateError
 
 @pytest.fixture
 def pdir(root, name):
-    return root / "projects" / name
+    folder = root / "projects" / name
+    if not (folder / "ablauf.md").exists():       # the test project predates the app; projects it creates start with this file
+        (folder / "ablauf.md").write_text("| Nr. | Schritt |\n|---|---|\n| 01 | Einwaage |\n", encoding="utf-8")
+    return folder
 
 
 def test_roundtrip_writes_status_md(pdir):
@@ -223,3 +226,12 @@ def test_wrong_shape_is_a_damaged_file(pdir, bad):
     (pdir / FILE).write_text(bad, encoding="utf-8")
     with pytest.raises(StateError, match="beschädigt"):
         State.load(pdir)
+
+
+def test_approval_of_a_goes_stale_when_ablauf_md_changes(pdir):
+    (pdir / "ablauf.md").write_text("| Nr. | Schritt |\n|---|---|\n| 01 | Einwaage |\n", encoding="utf-8")
+    s = State.new(pdir)
+    s.approve("A", by="anna", text="A freigegeben")
+    assert s.gate("A") == "freigegeben"
+    (pdir / "ablauf.md").write_text("| Nr. | Schritt |\n|---|---|\n| 01 | Anderes |\n", encoding="utf-8")
+    assert s.gate("A") == "veraltet" and s.stale_files("A") == ["ablauf.md"]
