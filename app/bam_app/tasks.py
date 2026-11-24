@@ -205,6 +205,7 @@ def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
         with open(path, "rb") as f:
             data = f.read()
         if data.startswith(b"\xef\xbb\xbf"):
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)       # a read-only file must not make the rewrite fail
             with open(path, "wb") as f:
                 f.write(data[3:])
 

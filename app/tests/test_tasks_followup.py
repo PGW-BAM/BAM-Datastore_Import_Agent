@@ -1,6 +1,8 @@
 """Follow-ups of the final review: byte order marks, the part note, the review inputs, the cap on parts."""
 
 import json
+import os
+import stat
 
 import pytest
 
@@ -83,3 +85,15 @@ def test_the_stop_on_too_many_parts_blames_the_size_not_the_input(root, name):
     text = " ".join(res.errors)
     assert "So große Projekte teilt die App noch nicht weiter auf; an Ihren Eingaben liegt es nicht." in text
     assert "Das ist ein Fehler der App" not in text
+
+
+def test_a_read_only_file_with_a_byte_order_mark_is_cleaned(root, name):
+    def handler(task):
+        path = task.out / "note.md"
+        path.write_text("Text", encoding="utf-8-sig")
+        os.chmod(path, stat.S_IREAD)
+
+    ctx = make_ctx(root, name, handler)
+    res = run_task(ctx, TaskSpec(id="struktur", inputs=(), outputs=("note.md",)))
+    assert res.ok, res.errors
+    assert (ctx.pdir / "note.md").read_bytes() == b"Text"

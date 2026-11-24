@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 from pathlib import Path
@@ -5,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from bam_app import backend, validators
-from bam_app.validators import RunDirs, declarative
+from bam_app.validators import RunDirs, declarative, declarative_folder
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tools" / "tests" / "fixtures" / "synthese" / "datamodel"
 
@@ -142,3 +143,100 @@ def test_checker_hides_secrets_and_puts_them_back(monkeypatch, tmp_path):
     assert res["ran"] is False
     assert seen["visible"] is False
     assert os.environ["OPENBIS_TOKEN"] == "geheim"
+
+
+UTF7 = b'# -*- coding: utf-7 -*-\n"""doc"""\n# +AAo-import os+ADs-print(+ACI-PAYLOAD RAN+ACI-)\n'
+
+
+def write_bytes(tmp_path, raw):
+    path = tmp_path / "m.py"
+    path.write_bytes(raw)
+    return path
+
+
+def test_the_utf7_bypass_is_rejected_and_names_the_encoding(tmp_path):
+    errors = declarative(write_bytes(tmp_path, UTF7))
+    assert errors and "utf-7" in errors[0] and "Kodierung" in errors[0]
+
+
+@pytest.mark.parametrize("line, enc", [(b"# coding: latin-1\n", "iso-8859-1"), (b"# vim: set fileencoding=utf-16 :\n", "utf-16")])
+def test_other_declared_encodings_are_rejected(tmp_path, line, enc):
+    errors = declarative(write_bytes(tmp_path, line + b'"""doc"""\n'))
+    assert errors and "Kodierung" in errors[0], errors
+
+
+def test_the_old_text_based_check_was_blind_to_the_payload():
+    compile(UTF7, "x.py", "exec")       # the importer decodes with the declared encoding
+    assert any(isinstance(n, ast.Import) for n in ast.walk(ast.parse(UTF7)))
+
+
+def test_utf8_with_a_byte_order_mark_or_an_explicit_line_passes(tmp_path):
+    body = (HEAD + GOOD_CLASS).encode("utf-8")
+    assert declarative(write_bytes(tmp_path, b"\xef\xbb\xbf" + body)) == []
+    assert declarative(write_bytes(tmp_path, b"# -*- coding: utf-8 -*-\n" + body)) == []
+
+
+def test_a_null_byte_is_rejected_without_an_exception(tmp_path):
+    errors = declarative(write_bytes(tmp_path, b'"""doc"""\n\x00\n'))
+    assert errors and "kein gültiges Python" in errors[0]
+
+
+def test_a_huge_file_is_rejected(tmp_path):
+    raw = ('"""' + "x" * (600 * 1024) + '"""\n').encode("utf-8")
+    errors = declarative(write_bytes(tmp_path, raw))
+    assert errors and "zu groß" in errors[0] and "512 KB" in errors[0]
+
+
+DEFS = "from bam_masterdata.metadata.definitions import "
+
+
+@pytest.mark.parametrize("text", [
+    DEFS + "UnitRegistry\n",
+    DEFS + "UnitRegistry as PropertyTypeAssignment\n",
+    DEFS + "PropertyTypeAssignment as P\n",
+    "from bam_masterdata.datamodel.v0.object_types import Sample as S\n",
+    HEAD + "class PropertyTypeAssignment(Sample):\n    pass\n",
+], ids=["foreign name", "foreign name aliased", "alias", "alias of a base", "reserved class name"])
+def test_only_the_four_definitions_and_no_aliases(tmp_path, text):
+    errors = declarative(write(tmp_path, text))
+    assert errors and any("Zeile" in e for e in errors), errors
+
+
+def test_a_nested_file_in_a_folder_is_found(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "ok.py").write_text('"""doc"""\n', encoding="utf-8")
+    (tmp_path / "sub" / "extra.py").write_text("import os\n", encoding="utf-8")
+    errors = declarative_folder(tmp_path)
+    assert len(errors) == 1 and "extra.py Zeile 1" in errors[0]
+
+
+def test_an_empty_or_missing_folder_has_no_problems(tmp_path):
+    assert declarative_folder(tmp_path) == [] and declarative_folder(tmp_path / "gibt-es-nicht") == []
+
+
+def test_the_folder_check_includes_extend_json(tmp_path):
+    (tmp_path / "extend.json").write_text('{"vokabular": 1}', encoding="utf-8")
+    assert declarative_folder(tmp_path) and "extend.json" in declarative_folder(tmp_path)[0]
+
+
+def test_build_request_hides_secrets_and_puts_them_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENBIS_TOKEN", "geheim")
+    seen = []
+
+    def fake(argv):
+        seen.append(os.environ.get("OPENBIS_TOKEN"))
+        return 0
+
+    monkeypatch.setattr(backend._build_request, "main", fake)
+    with pytest.raises(Exception):      # the request.json the fake did not write
+        backend.build_request(tmp_path, "x")
+    assert seen == [None] and os.environ["OPENBIS_TOKEN"] == "geheim"
+
+    def boom(argv):
+        seen.append(os.environ.get("OPENBIS_TOKEN"))
+        raise RuntimeError("kaputt")
+
+    monkeypatch.setattr(backend._build_request, "main", boom)
+    with pytest.raises(backend.ToolError):
+        backend.build_request(tmp_path, "x")
+    assert seen == [None, None] and os.environ["OPENBIS_TOKEN"] == "geheim"

@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import ast
 import functools
+import io
 import json
+import os
 import re
 import shutil
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -245,7 +248,7 @@ def structure(d: RunDirs) -> Errors:
     project = data.get("project")
     for label, want, value in (("space", cfg["space"], data.get("space")),
                                ("project.code", cfg["project"], project.get("code") if isinstance(project, dict) else None)):
-        if value != want:
+        if str(value).upper() != str(want).upper():      # the bridge upper-cases both anyway
             errors.append(f"structure: „{label}“ muss „{want}“ sein (nur der Code, ohne Schrägstrich), dort steht „{value}“")
     for ref in sorted(set(_file_refs(data))):
         name_ = ref[len("@file:"):]
@@ -372,6 +375,8 @@ def gap_report(d: RunDirs) -> Errors:
 
 DEFINITIONS = "bam_masterdata.metadata.definitions"
 BASE_MODULES = ("bam_masterdata.datamodel.", "bam_masterdata.metadata.entities")
+ALLOWED_DEFINITIONS = frozenset({"ObjectTypeDef", "PropertyTypeAssignment", "VocabularyTypeDef", "VocabularyTerm"})
+MAX_MODULE_BYTES = 512 * 1024
 
 
 def _literal(node: ast.AST) -> bool:
@@ -389,13 +394,24 @@ def declarative(path: Path) -> Errors:
 
     The app loads these modules to test them. This check comes first, so that loading cannot run anything of the
     provider's: no functions, no calls other than the definition classes, no expressions, no other imports."""
-    text, errors = _text(path)
-    if errors:
-        return errors
     try:
-        tree = ast.parse(text)
+        raw = Path(path).read_bytes()      # the importer reads bytes and obeys a coding line: judge exactly that
+    except OSError as e:
+        return [f"{path.name}: nicht lesbar ({e})"]
+    if len(raw) > MAX_MODULE_BYTES:
+        return [f"{path.name}: Datei ist zu groß ({len(raw)} Bytes; erlaubt sind höchstens 512 KB)"]
+    try:
+        encoding = tokenize.detect_encoding(io.BytesIO(raw).readline)[0]
+    except (SyntaxError, LookupError) as e:
+        return [f"{path.name}: Die Kodierungszeile ist ungültig ({e})"]
+    if encoding not in ("utf-8", "utf-8-sig"):
+        return [f"{path.name}: Die Datei erklärt die Kodierung „{encoding}“. Erlaubt ist nur UTF-8 ohne Kodierungszeile."]
+    try:
+        tree = ast.parse(raw)              # bytes: the compiler decodes them like the importer
     except SyntaxError as e:
         return [f"{path.name}: kein gültiges Python (Zeile {e.lineno}: {e.msg})"]
+    except ValueError as e:                # null bytes
+        return [f"{path.name}: kein gültiges Python ({e})"]
     defs: set[str] = set()
     bases: set[str] = set()
     out: Errors = []
@@ -411,14 +427,18 @@ def declarative(path: Path) -> Errors:
         if docstring(node):
             continue
         if isinstance(node, ast.ImportFrom):
-            module, names = node.module or "", {a.asname or a.name for a in node.names}
-            if node.level == 0 and module == DEFINITIONS and "*" not in names:
+            module, names = node.module or "", {a.name for a in node.names}
+            if any(a.asname is not None for a in node.names):
+                bad(node, "Import mit „as“")
+            elif node.level == 0 and module == DEFINITIONS and names <= ALLOWED_DEFINITIONS:
                 defs |= names
             elif node.level == 0 and module.startswith(BASE_MODULES) and "*" not in names:
                 bases |= names
             else:
-                bad(node, f"Import aus „{module or '.'}“")
+                bad(node, f"Import aus „{module or '.'}“ ({', '.join(sorted(names))})")
         elif isinstance(node, ast.ClassDef):
+            if node.name in ALLOWED_DEFINITIONS:
+                bad(node, f"Klasse {node.name}: Der Name ist einer Definition vorbehalten")
             if node.decorator_list or node.keywords or not all(isinstance(b, ast.Name) and b.id in bases for b in node.bases):
                 bad(node, f"Klasse {node.name}: Die Basisklasse ist nicht aus bam_masterdata importiert")
             for item in node.body:
@@ -469,14 +489,30 @@ def _extend_shape(path: Path) -> Errors:
     return out
 
 
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _p: False)(path)
+
+
+def declarative_folder(folder: Path) -> Errors:
+    """`declarative` for every *.py below a folder (links are never followed) and the shape of its extend.json.
+    Takes a plain path: it serves candidate results as well as the datamodel folder of a project."""
+    folder = Path(folder)
+    found: list[Path] = []
+    for here, dirs, files in os.walk(folder, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if not _is_link(os.path.join(here, x)))
+        found += [Path(here) / f for f in files if f.endswith(".py") and not _is_link(os.path.join(here, f))]
+    errors: Errors = []
+    for path in sorted(found):
+        errors += declarative(path)
+    extend = folder / "extend.json"
+    if extend.is_file() and not _is_link(str(extend)):
+        errors += _extend_shape(extend)
+    return errors
+
+
 @_validator
 def datamodel(d: RunDirs) -> Errors:
-    folder = d.out / "datamodel"
-    errors: Errors = []
-    for path in sorted(folder.rglob("*.py")):
-        errors += declarative(path)
-    if (folder / "extend.json").exists():
-        errors += _extend_shape(folder / "extend.json")
+    errors = declarative_folder(d.out / "datamodel")
     if errors:
         return errors
     spec, err = backend.export_spec(d.out / "datamodel")

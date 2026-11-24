@@ -82,10 +82,11 @@ def render_review(root: Path, name: str, view: str) -> Path:
 
 def build_request(root: Path, name: str, with_tools: bool = True) -> dict:
     argv = [_safe(name), "--repo", str(root)] + ([] if with_tools else ["--ohne-werkzeuge"])
-    code, text = _quiet(_build_request.main, argv)
-    if code != 0:
-        raise ToolError(text)
-    return json.loads((Path(root) / "projects" / name / "request" / "request.json").read_text(encoding="utf-8"))
+    with _no_secrets():      # the tools load the project's Python files
+        code, text = _quiet(_build_request.main, argv)
+        if code != 0:
+            raise ToolError(text)
+        return json.loads((Path(root) / "projects" / name / "request" / "request.json").read_text(encoding="utf-8"))
 
 
 SECRET_MARKS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD")
@@ -100,6 +101,17 @@ def _tool_env() -> dict:
     return {k: v for k, v in os.environ.items() if not _is_secret(k)}
 
 
+@contextlib.contextmanager
+def _no_secrets():
+    """Tools that start processes inherit os.environ and take no env: hide the secrets while they run."""
+    with _LOCK:
+        hidden = {k: os.environ.pop(k) for k in [k for k in os.environ if _is_secret(k)]}
+        try:
+            yield
+        finally:
+            os.environ.update(hidden)
+
+
 def checker(datamodel: Path, scratch: Path) -> dict:
     """bam-masterdata checker. {"ran": True, "errors": int, "warnings": int, "warning_texts": [...]} or
     {"ran": False, "reason": str} when the command is not installed or failed to start."""
@@ -108,21 +120,20 @@ def checker(datamodel: Path, scratch: Path) -> dict:
         if str(folder) not in os.environ.get("PATH", "").split(os.pathsep):
             os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
     Path(scratch).mkdir(parents=True, exist_ok=True)
-    with _LOCK:      # run_tools starts processes that inherit os.environ and takes no env: hide the secrets meanwhile
-        hidden = {k: os.environ.pop(k) for k in [k for k in os.environ if _is_secret(k)]}
+    with _no_secrets():
         try:
             return _build_request.run_tools(Path(datamodel), Path(scratch))
         except Exception as e:  # noqa: BLE001
             return {"ran": False, "reason": f"{type(e).__name__}: {e}"}
-        finally:
-            os.environ.update(hidden)
 
 
 def export_spec(datamodel: Path) -> tuple[dict | None, str]:
     """Import test and target state of the masterdata. Runs in its own process: generated code is imported."""
+    with _LOCK:      # a concurrent _no_secrets must not be half-way through changing os.environ while it is copied
+        env = {**_tool_env(), "PYTHONUTF8": "1"}
     try:
         r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env={**_tool_env(), "PYTHONUTF8": "1"}, timeout=120)
+                           encoding="utf-8", errors="replace", env=env, timeout=120)
     except subprocess.TimeoutExpired:
         return None, "Zeitüberschreitung beim Laden der Klassen (120 Sekunden)"
     if r.returncode != 0:

@@ -357,3 +357,10 @@ def test_the_name_of_the_signature_may_stay_but_other_placeholders_not(d):
     assert validators.request_texts(d) == ["mail.txt: Platzhalter <Fachbereich> ist noch nicht ersetzt"]
     assert validators._placeholders("<Name> <Issue-Link>") == ["<Name>"]
     assert validators._placeholders("<Name> <Issue-Link>", keep=("Issue-Link", "Name")) == []
+
+
+def test_space_and_project_are_compared_without_regard_to_case(d):
+    cfg = yaml.safe_load((d.pdir / "project.yaml").read_text(encoding="utf-8"))
+    cfg["space"], cfg["project"] = cfg["space"].lower(), cfg["project"].lower()
+    (d.pdir / "project.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert structure_with(d, lambda s: None) == []
