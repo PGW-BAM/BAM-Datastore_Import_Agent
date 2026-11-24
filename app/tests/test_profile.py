@@ -1,3 +1,4 @@
+import json
 import shutil
 
 import pytest
@@ -20,18 +21,19 @@ PROFILE = {
 @pytest.fixture
 def ws(root, name):
     ws = Workspace(root)
+    variant = json.loads((ws.project_dir(name) / "design.json").read_text(encoding="utf-8"))["variant"]
     ws.profiles_dir.mkdir()
     (ws.profiles_dir / "fb00.yaml").write_text(yaml.safe_dump(PROFILE, allow_unicode=True), encoding="utf-8")
     for copy, gate_b in (("zweites", True), ("versteckt", True), ("unfertig", False)):
         shutil.copytree(ws.project_dir(name), ws.project_dir(copy))
         s = State.new(ws.project_dir(copy))
         if gate_b:
-            s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
+            s.approve("B", by="anna", text=f"B freigegeben (Variante {variant})", variant=variant)
         s.save()
     (ws.project_dir(name) / "request").mkdir()
     (ws.project_dir(name) / "request" / "issue.md").write_text("# Issue\n", encoding="utf-8")   # checkpoint D covers it
     s = State.new(ws.project_dir(name))
-    s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
+    s.approve("B", by="anna", text=f"B freigegeben (Variante {variant})", variant=variant)
     s.approve("D", by="anna", text="D freigegeben", note="gesendet: https://example.org/1")
     s.save()
     return ws
@@ -93,15 +95,25 @@ def test_broken_files_of_others_are_skipped_not_fatal(ws, name):
     assert {b["status"] for b in blocks["object_types"]} == {"entwurf"}
 
 
-def test_binding_list_that_cannot_be_read_allows_nothing(ws):
+@pytest.mark.parametrize("binding", [True, "ja", "true", 1, "y", "yes"])
+def test_anything_but_false_makes_the_list_binding(ws, binding):
+    p = profiles.for_division(ws, "FB 0.0")
+    p.data["llm"] = {"binding": binding, "allowed": ["api_openai"]}
+    assert not profiles.provider_allowed(p, "claude_cli") and profiles.provider_allowed(p, "API_OpenAI")
+
+
+def test_unreadable_binding_list_allows_nothing_and_no_list_allows_everything(ws):
     p = profiles.for_division(ws, "FB 0.0")
     for broken in ("fake", None, {"fake": True}):
         p.data["llm"] = {"binding": True, "allowed": broken}
         assert not profiles.provider_allowed(p, "fake"), broken
     p.data["llm"] = "kaputt"
-    assert profiles.provider_allowed(p, "fake") and profiles.model_overrides(p) == {}
-    p.data["llm"] = {"binding": "ja", "allowed": []}                # only a real true makes the list binding
-    assert profiles.provider_allowed(p, "fake")
+    assert not profiles.provider_allowed(p, "fake") and profiles.model_overrides(p) == {}
+    for open_ in ({"binding": False, "allowed": []}, {"allowed": ["x"]}, {}):
+        p.data["llm"] = open_
+        assert profiles.provider_allowed(p, "fake"), open_
+    p.data.pop("llm")
+    assert profiles.provider_allowed(p, "fake") and profiles.provider_allowed(None, "fake")
 
 
 def test_malformed_recommendations_and_no_division(ws):
@@ -114,3 +126,96 @@ def test_malformed_recommendations_and_no_division(ws):
     assert profiles.recommendations_md(p) == ""
     assert profiles.for_division(ws, "") is None and profiles.precedents(ws, "") == []
     assert profiles.building_blocks(ws, None) == {"object_types": [], "vocabularies": []}
+
+
+def write_profile(ws, filename, **changes):
+    (ws.profiles_dir / filename).write_text(yaml.safe_dump({**PROFILE, **changes}, allow_unicode=True), encoding="utf-8")
+
+
+def test_rule_for_a_project_follows_the_profile(ws):
+    rule = profiles.provider_rule(ws, "fb 0.0")
+    assert rule.allowed == frozenset({"fake"}) and rule.permits("fake") and not rule.permits("claude_cli") and not rule.problem
+    write_profile(ws, "fb00.yaml", llm={"binding": False, "allowed": ["fake"]})
+    assert profiles.provider_rule(ws, "FB 0.0") == profiles.ProviderRule() and profiles.provider_rule(ws, "FB 0.0").permits("claude_cli")
+
+
+def test_rule_fails_closed_on_an_unreadable_profile(ws):
+    (ws.profiles_dir / "zzz.yaml").write_text("division: FB 9.9\n\tllm: x\n", encoding="utf-8")     # a tab: not YAML
+    rule = profiles.provider_rule(ws, "FB 0.0")
+    assert rule.problem and "zzz.yaml" in rule.problem and not rule.permits("fake")
+
+
+def test_rule_fails_closed_when_the_division_matches_no_profile_but_binding_rules_exist(ws):
+    for spelling in ("Fachbereich 0.0", "0.0", "FB-0.0", ""):
+        rule = profiles.provider_rule(ws, spelling)
+        assert rule.problem and not rule.permits("fake"), spelling
+    write_profile(ws, "fb00.yaml", llm={"binding": False})
+    assert profiles.provider_rule(ws, "Fachbereich 0.0") == profiles.ProviderRule()
+
+
+def test_a_forgotten_copy_cannot_lift_the_rule(ws):
+    write_profile(ws, "a_kopie.yaml", llm={})                                   # sorts first, has no rule
+    assert profiles.provider_rule(ws, "FB 0.0").allowed == frozenset({"fake"})
+    write_profile(ws, "b_zweite.yml", llm={"binding": True, "allowed": ["fake", "api_openai"]})
+    assert profiles.provider_rule(ws, "FB 0.0").allowed == frozenset({"fake"})
+    write_profile(ws, "c_dritte.yaml", llm={"binding": True, "allowed": ["api_openai"]})
+    assert profiles.provider_rule(ws, "FB 0.0").allowed == frozenset() and not profiles.provider_rule(ws, "FB 0.0").permits("fake")
+
+
+def test_no_profiles_at_all_means_no_rule(root):
+    assert profiles.provider_rule(Workspace(root), "FB 0.0") == profiles.ProviderRule()
+
+
+def test_problems_tell_the_steward_what_is_wrong(ws):
+    write_profile(ws, "fb00.yaml", llm={"binding": "ja", "allowed": ["fake", "Claude-CLI", 3]})
+    write_profile(ws, "kopie.yaml")
+    write_profile(ws, "x.yaml", division="FB 1.1", llm="kaputt")
+    write_profile(ws, "y.yaml", division="FB 2.2", llm={"binding": True, "allowed": "fake"})
+    found = "\n".join(profiles.problems(ws))
+    assert "fb00.yaml: „llm.binding“ sollte true oder false sein; 'ja' zählt als verbindlich" in found
+    assert "unbekannten Anbieter 'Claude-CLI'" in found and "unbekannten Anbieter 3" in found
+    assert "fb00.yaml, kopie.yaml: mehrere Profile" in found
+    assert "x.yaml: „llm“ ist nicht lesbar" in found and "y.yaml: „llm.allowed“ ist keine Liste" in found
+
+
+def test_bad_date_or_wrong_shapes_in_one_project_do_not_break_the_lists(ws, name):
+    (ws.profiles_dir / "datum.yaml").write_text("division: FB 8.8\nupdated: 2026-13-01\n", encoding="utf-8")
+    assert "datum.yaml: nicht lesbar" in "\n".join(profiles.problems(ws))
+    (ws.project_dir("zweites") / "project.yaml").write_text("division: FB 0.0\nstart: 2026-02-30\n", encoding="utf-8")
+    (ws.project_dir("versteckt") / "status.json").write_text('{"version": 1, "gates": {"B": "approved"}}', encoding="utf-8")
+    (ws.project_dir("unfertig") / "status.json").write_text('{"version": 1, "steps": []}', encoding="utf-8")
+    (ws.projects_dir / "-alt").mkdir()
+    (ws.projects_dir / "-alt" / "project.yaml").write_text("division: FB 0.0\n", encoding="utf-8")
+    assert [x["project"] for x in profiles.precedents(ws, "FB 0.0")] == [name]
+    assert {b["project"] for b in profiles.building_blocks(ws, "FB 0.0")["object_types"]} == {name, "versteckt", "unfertig"}
+
+
+def test_precedent_must_still_show_the_variant_that_was_approved(ws, name):
+    design_file = ws.project_dir(name) / "design.json"
+    design = json.loads(design_file.read_text(encoding="utf-8"))
+    assert [x["project"] for x in profiles.precedents(ws, "FB 0.0", exclude="zweites")][0] == name
+    s = State.load(ws.project_dir(name))
+    s.data["gates"]["B"]["variant"] = "ZZ"                      # approved another variant than the design now names
+    s.save()
+    assert name not in [x["project"] for x in profiles.precedents(ws, "FB 0.0")]
+    s.data["gates"]["B"]["variant"] = design["variant"]
+    s.save()
+    design_file.write_text(json.dumps({**design, "variant": "gibt_es_nicht"}), encoding="utf-8")
+    s.approve("B", by="anna", text="B freigegeben")             # re-approved, but the design names no existing variant
+    s.save()
+    assert name not in [x["project"] for x in profiles.precedents(ws, "FB 0.0")]
+
+
+def test_statuses_of_building_blocks(ws, name):
+    def status():
+        return {b["status"] for b in profiles.building_blocks(ws, "FB 0.0")["object_types"] if b["project"] == name}
+
+    assert status() == {"beantragt"}
+    (ws.project_dir(name) / "request" / "issue.md").write_text("# Issue, nachträglich geändert\n", encoding="utf-8")
+    assert status() == {"beantragt"}                            # sent, then edited: still requested
+    s = State.load(ws.project_dir(name))
+    s.step_done(7, "bereit")
+    s.save()
+    assert status() == {"geliefert"}
+    (ws.project_dir(name) / "spec.json").write_text(json.dumps({"object_types": [{"code": ["X"]}, {"code": " A.B "}, {"code": 7}], "vocabularies": "x"}), encoding="utf-8")
+    assert [b["code"] for b in profiles.building_blocks(ws, "FB 0.0")["object_types"] if b["project"] == name] == ["A.B"]

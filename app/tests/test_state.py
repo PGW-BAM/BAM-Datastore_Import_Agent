@@ -215,3 +215,11 @@ def test_variant_in_text_and_argument_must_agree(pdir):
     assert s.gate("B") == "offen"
     s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
     assert s.data["gates"]["B"]["variant"] == "A"
+
+
+@pytest.mark.parametrize("bad", ['{"version": 1, "steps": []}', '{"version": 1, "gates": {"B": "approved"}}',
+                                 '{"version": 1, "gates": null}', '{"version": 1, "log": "x"}', '{"version": 1, "steps": {"1": 3}}'])
+def test_wrong_shape_is_a_damaged_file(pdir, bad):
+    (pdir / FILE).write_text(bad, encoding="utf-8")
+    with pytest.raises(StateError, match="beschädigt"):
+        State.load(pdir)

@@ -113,6 +113,8 @@ def test_project_names_skips_what_is_not_a_project(root):
     (ws.projects_dir / "notiz.txt").write_text("x", encoding="utf-8")
     (ws.projects_dir / ".neu-x-12345678").mkdir()
     (ws.projects_dir / ".neu-x-12345678" / "project.yaml").write_text("name: x\n", encoding="utf-8")
+    (ws.projects_dir / "-alt").mkdir()
+    (ws.projects_dir / "-alt" / "project.yaml").write_text("name: x\n", encoding="utf-8")
     assert ws.project_names() == ["synthese"]
 
 

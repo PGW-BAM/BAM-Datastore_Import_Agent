@@ -29,7 +29,7 @@ def _norm(division) -> str:
 def _yaml(path: Path) -> dict | None:
     try:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError, TypeError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -37,13 +37,15 @@ def _yaml(path: Path) -> dict | None:
 def _json(path: Path) -> dict | None:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
 
 def _files(ws: Workspace) -> list[Path]:
-    return sorted(ws.profiles_dir.glob("*.yaml")) if ws.profiles_dir.is_dir() else []
+    if not ws.profiles_dir.is_dir():
+        return []
+    return sorted([*ws.profiles_dir.glob("*.yaml"), *ws.profiles_dir.glob("*.yml")])
 
 
 def _part(profile: Profile | None, key: str, kind: type = dict):
@@ -53,14 +55,33 @@ def _part(profile: Profile | None, key: str, kind: type = dict):
 
 
 def problems(ws: Workspace) -> list[str]:
-    """Profile files that cannot be used, for the person who maintains them."""
-    out = []
+    """What is wrong with the profile files, for the person who maintains them."""
+    out, seen = [], {}
     for path in _files(ws):
         data = _yaml(path)
         if data is None:
             out.append(f"{path.name}: nicht lesbar (kein gültiges YAML oder kein Objekt)")
-        elif not _norm(data.get("division")):
+            continue
+        if not _norm(data.get("division")):
             out.append(f"{path.name}: „division“ fehlt")
+        else:
+            seen.setdefault(_norm(data.get("division")), []).append(path.name)
+        llm = data.get("llm")
+        if llm is None:
+            continue
+        if not isinstance(llm, dict):
+            out.append(f"{path.name}: „llm“ ist nicht lesbar; bis zur Korrektur ist kein KI-Anbieter erlaubt")
+            continue
+        if llm.get("binding") is not None and not isinstance(llm.get("binding"), bool):
+            out.append(f"{path.name}: „llm.binding“ sollte true oder false sein; {llm.get('binding')!r} zählt als verbindlich")
+        allowed = llm.get("allowed")
+        if _binding(Profile(path, data)) and not isinstance(allowed, list):
+            out.append(f"{path.name}: „llm.allowed“ ist keine Liste; bis zur Korrektur ist kein KI-Anbieter erlaubt")
+        for a in allowed if isinstance(allowed, list) else []:
+            if not isinstance(a, str) or a.strip().casefold() not in KNOWN_PROVIDERS:
+                out.append(f"{path.name}: „llm.allowed“ nennt den unbekannten Anbieter {a!r} (bekannt: {', '.join(KNOWN_PROVIDERS)})")
+    out += [f"{', '.join(names)}: mehrere Profile für denselben Fachbereich; für KI-Anbieter gilt die strengste Vorgabe"
+            for names in seen.values() if len(names) > 1]
     return out
 
 
@@ -74,14 +95,77 @@ def for_division(ws: Workspace, division: str) -> Profile | None:
     return None
 
 
-def provider_allowed(profile: Profile | None, provider_id: str) -> bool:
-    """Everything is allowed unless the profile makes its list binding. A binding list that cannot be read allows
-    nothing: the list exists for data protection, so a mistake in it must not open the door."""
-    llm = _part(profile, "llm")
-    if llm.get("binding") is not True:
+KNOWN_PROVIDERS = ("claude_cli", "vibe_cli", "api_anthropic", "api_openai", "fake")
+
+
+def _binding(profile: Profile) -> bool:
+    """Is the provider list binding? Only a missing entry or a plain false leaves it open. A steward who writes
+    "ja" or 1 means yes, and an llm section that is not readable as a mapping is treated as binding too."""
+    raw = profile.data.get("llm")
+    if raw is None:
+        return False
+    if not isinstance(raw, dict):
         return True
-    allowed = llm.get("allowed")
-    return isinstance(allowed, list) and provider_id in allowed
+    b = raw.get("binding")
+    return not (b is None or b is False)
+
+
+def _allowed(profile: Profile) -> frozenset[str] | None:
+    """The provider ids of a binding list; None when the list is not binding. A list that cannot be read allows nothing."""
+    if not _binding(profile):
+        return None
+    allowed = _part(profile, "llm").get("allowed")
+    if not isinstance(allowed, list):
+        return frozenset()
+    return frozenset(a.strip().casefold() for a in allowed if isinstance(a, str))
+
+
+def provider_allowed(profile: Profile | None, provider_id: str) -> bool:
+    """For one profile. The decision for a project is provider_rule(), which also sees broken and duplicate files."""
+    allowed = _allowed(profile) if profile else None
+    return allowed is None or provider_id.casefold() in allowed
+
+
+@dataclass(frozen=True)
+class ProviderRule:
+    allowed: frozenset[str] | None = None    # None: every provider may be used
+    problem: str = ""                        # set: the rule cannot be determined, so no AI task may run
+
+    def permits(self, provider_id: str) -> bool:
+        return not self.problem and (self.allowed is None or provider_id.casefold() in self.allowed)
+
+
+def provider_rule(ws: Workspace, division: str) -> ProviderRule:
+    """Which AI providers a project of this division may use.
+
+    Fails closed, because the list exists for data protection: an unreadable profile file, or binding rules in the
+    work folder that cannot be matched to the project's division, give a problem instead of "everything allowed".
+    Several profiles for one division are combined strictly (binding if any is; allowed = what all of them allow).
+    """
+    profiles, broken = [], []
+    for path in _files(ws):
+        data = _yaml(path)
+        if data is None:
+            broken.append(path.name)
+        else:
+            profiles.append(Profile(path, data))
+    if broken:
+        return ProviderRule(problem=f"Ein Fachbereichsprofil ist nicht lesbar ({', '.join(broken)}). Solange ist unklar, "
+                                    "welche KI-Anbieter erlaubt sind. Bitte die Datei korrigieren lassen.")
+    mine = [p for p in profiles if _norm(division) and _norm(p.data.get("division")) == _norm(division)]
+    if not mine:
+        if any(_binding(p) for p in profiles):
+            return ProviderRule(problem=f"Für den Fachbereich „{division}“ gibt es kein Profil, im Arbeitsordner gelten aber "
+                                        "verbindliche Vorgaben für KI-Anbieter. Bitte die Schreibweise des Fachbereichs im "
+                                        "Projekt prüfen.")
+        return ProviderRule()
+    lists = [a for a in (_allowed(p) for p in mine) if a is not None]
+    if not lists:
+        return ProviderRule()
+    allowed = lists[0]
+    for other in lists[1:]:
+        allowed = allowed & other
+    return ProviderRule(allowed=allowed)
 
 
 def model_overrides(profile: Profile | None) -> dict:
@@ -114,15 +198,36 @@ def _division_projects(ws: Workspace, division: str, exclude: str | None) -> lis
     for name in ws.project_names():
         if name == exclude:
             continue
-        cfg = _yaml(ws.project_dir(name) / "project.yaml")
-        if cfg is None or _norm(cfg.get("division")) != _norm(division):
-            continue
         try:
-            state = State.load(ws.project_dir(name))
-        except StateError:
-            state = None        # a damaged project is no model for others
+            cfg = _yaml(ws.project_dir(name) / "project.yaml")
+            if cfg is None or _norm(cfg.get("division")) != _norm(division):
+                continue
+            try:
+                state = State.load(ws.project_dir(name))
+            except StateError:
+                state = None        # a damaged project is no model for others
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
         out.append((name, cfg, state))
     return out
+
+
+def _precedent(ws: Workspace, name: str, cfg: dict, state: State | None, pin: list, hide: list) -> dict | None:
+    if name in hide or state is None or state.gate("B") != "freigegeben":
+        return None
+    design = _json(ws.project_dir(name) / "design.json")
+    if design is None:
+        return None
+    variants = design.get("variants") if isinstance(design.get("variants"), list) else []
+    chosen = next((v for v in variants if isinstance(v, dict) and v.get("id") == design.get("variant")), None)
+    if chosen is None:
+        return None
+    approved = state.data["gates"]["B"].get("variant")
+    if approved is not None and approved != design.get("variant"):
+        return None         # the design was changed after the approval
+    return {"project": name, "title": str(cfg.get("title") or name), "variant": design.get("variant"),
+            "name_de": str(chosen.get("name_de") or ""), "summary_de": str(chosen.get("summary_de") or ""),
+            "shape": str(chosen.get("shape") or ""), "pinned": name in pin}
 
 
 def precedents(ws: Workspace, division: str, profile: Profile | None = None, exclude: str | None = None) -> list[dict]:
@@ -132,34 +237,41 @@ def precedents(ws: Workspace, division: str, profile: Profile | None = None, exc
     hide = prefs.get("hide") if isinstance(prefs.get("hide"), list) else []
     found = []
     for name, cfg, state in _division_projects(ws, division, exclude):
-        if name in hide or state is None or state.gate("B") != "freigegeben":
-            continue
-        design = _json(ws.project_dir(name) / "design.json")
-        if design is None:
-            continue
-        variants = design.get("variants") if isinstance(design.get("variants"), list) else []
-        chosen = next((v for v in variants if isinstance(v, dict) and v.get("id") == design.get("variant")), {})
-        found.append({"project": name, "title": str(cfg.get("title") or name), "variant": design.get("variant"),
-                      "name_de": str(chosen.get("name_de") or ""), "summary_de": str(chosen.get("summary_de") or ""),
-                      "shape": str(chosen.get("shape") or ""), "pinned": name in pin})
+        try:
+            item = _precedent(ws, name, cfg, state, pin, hide)
+        except (StateError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue        # a damaged project is skipped, it is nobody else's problem
+        if item:
+            found.append(item)
     return sorted(found, key=lambda x: (not x["pinned"], x["project"]))
+
+
+def _blocks_of(ws: Workspace, name: str, state: State | None) -> dict[str, list[dict]] | None:
+    spec = _json(ws.project_dir(name) / "spec.json")
+    if spec is None:
+        return None
+    if state and state.data["steps"].get("7", {}).get("state") == "done":
+        status = "geliefert"
+    elif state and state.gate("D") in ("freigegeben", "veraltet"):
+        status = "beantragt"
+    else:
+        status = "entwurf"
+    out = {}
+    for kind in ("object_types", "vocabularies"):
+        items = spec.get(kind) if isinstance(spec.get(kind), list) else []
+        out[kind] = [{"code": x["code"].strip(), "description": str(x.get("description") or ""), "project": name, "status": status}
+                     for x in items if isinstance(x, dict) and isinstance(x.get("code"), str) and x["code"].strip()]
+    return out
 
 
 def building_blocks(ws: Workspace, division: str, exclude: str | None = None) -> dict:
     """Types and vocabularies the division already drafted, requested or received (from the projects' spec.json)."""
     blocks: dict[str, list[dict]] = {"object_types": [], "vocabularies": []}
     for name, _cfg, state in _division_projects(ws, division, exclude):
-        spec = _json(ws.project_dir(name) / "spec.json")
-        if spec is None:
-            continue
-        if state and state.data["steps"].get("7", {}).get("state") == "done":
-            status = "geliefert"
-        elif state and state.gate("D") in ("freigegeben", "veraltet"):
-            status = "beantragt"
-        else:
-            status = "entwurf"
+        try:
+            found = _blocks_of(ws, name, state)
+        except (StateError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue        # a damaged project is skipped, it is nobody else's problem
         for kind in blocks:
-            items = spec.get(kind) if isinstance(spec.get(kind), list) else []
-            blocks[kind] += [{"code": x["code"], "description": str(x.get("description") or ""), "project": name, "status": status}
-                             for x in items if isinstance(x, dict) and x.get("code")]
+            blocks[kind] += (found or {}).get(kind, [])
     return blocks

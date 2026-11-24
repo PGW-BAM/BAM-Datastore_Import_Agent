@@ -90,6 +90,15 @@ def _blank() -> dict:
             "precedent": None, "deviations": [], "notes": {}, "log": []}
 
 
+def _shape_ok(data: dict) -> bool:
+    """Only the shapes the app relies on; missing keys are filled in later."""
+    steps, gates = data.get("steps", {}), data.get("gates", {})
+    return (isinstance(steps, dict) and all(isinstance(v, dict) for v in steps.values())
+            and isinstance(gates, dict) and all(isinstance(v, dict) and "state" in v for v in gates.values())
+            and isinstance(data.get("deviations", []), list) and isinstance(data.get("log", []), list)
+            and isinstance(data.get("notes", {}), dict))
+
+
 class State:
     def __init__(self, pdir: Path, data: dict, recovered: bool = False):
         self.pdir = Path(pdir)
@@ -113,7 +122,7 @@ class State:
                 loaded = json.loads(candidate.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if isinstance(loaded, dict):
+            if isinstance(loaded, dict) and _shape_ok(loaded):
                 data, from_backup = loaded, candidate != path
                 break
         if data is None:

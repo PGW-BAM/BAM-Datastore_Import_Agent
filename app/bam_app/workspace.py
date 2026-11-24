@@ -54,7 +54,7 @@ class Workspace:
         if not self.projects_dir.is_dir():
             return []
         return sorted(p.name for p in self.projects_dir.iterdir()
-                      if p.is_dir() and not p.name.startswith(".") and (p / "project.yaml").is_file())
+                      if p.is_dir() and not p.name.startswith((".", "-")) and (p / "project.yaml").is_file())
 
     def load(self, name: str) -> dict:
         """Paths and settings of one project (tools/openbis_bridge.load_project)."""
