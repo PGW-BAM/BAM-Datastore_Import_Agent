@@ -1893,7 +1893,7 @@ def test_run_with_an_unknown_provider_is_refused(root):
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_registry.py app/tests/test_cli.py -q`
-Expected: `11 passed`
+Expected: `12 passed`
 
 - [ ] **Step 5: Commit**
 

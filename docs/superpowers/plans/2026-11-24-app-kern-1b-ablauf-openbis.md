@@ -942,7 +942,7 @@ def test_steps_done_without_a_record_are_followed_from_now_on(root, openbis, mon
     flow.ctx.state.data["made_from"] = {}                     # as in a project taken over from variant 2
     flow.ctx.state.save()
     again = kit.make_flow(root, session=kit.session(root, openbis))
-    assert sorted(again.ctx.state.data["made_from"]) == ["4", "5", "6"]
+    assert sorted(again.ctx.state.data["made_from"]) == ["4", "5", "6", "8"]     # 8: the list of objects exists
 
 
 def test_no_request_left_means_no_request_is_rebuilt(root, openbis, monkeypatch):
@@ -1057,7 +1057,8 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
     s.data.setdefault("build", {"structure": (pdir / "structure.json").is_file(), "dryrun": False})
     made = s.data.setdefault("made_from", {})        # see steps.SOURCES
     for step, sources in SOURCES.items():     # done without a record (taken over from variant 2): followed from now on
-        if s.data["steps"].get(str(step), {}).get("state") == "done" and str(step) not in made:
+        done = s.data["steps"].get(str(step), {}).get("state") == "done" or (step == 8 and s.data["build"]["structure"])
+        if done and str(step) not in made:
             made[str(step)] = {rel: sha(pdir / rel) for rel in sources if (pdir / rel).is_file()}
     s.data["provider"] = {"id": provider.id}
     return Flow(ctx=ctx, user=user, session=session, refresh_standard=refresh_standard)
@@ -1919,6 +1920,12 @@ def test_a_workspace_gets_an_ignore_file_once(tmp_path):
     (tmp_path / ".gitignore").write_text("eigene Regeln\n", encoding="utf-8")
     ensure_ignore(tmp_path)
     assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == "eigene Regeln\n"
+
+def test_a_project_that_does_not_exist_is_named_not_a_traceback(root, capsys):
+    assert main(["--workspace", str(root), "run", "gibt_es_nicht", "--offline"]) == 2
+    assert main(["--workspace", str(root), "size", "gibt_es_nicht", "größer", "--reason", "x"]) == 2
+    out = capsys.readouterr().out
+    assert out.count("gibt_es_nicht") == 2 and "synthese" in out
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -2099,14 +2106,15 @@ def main(argv=None) -> int:
         print(f"Projekt angelegt: {pdir}\nWeiter mit: python -m bam_app --workspace {a.workspace} run {a.name}")
         return 0
 
+    if a.name not in ws.project_names():
+        print(f"Das Projekt „{a.name}“ gibt es in diesem Arbeitsordner nicht. Vorhanden: {', '.join(ws.project_names()) or 'keines'}.")
+        return 2
+
     if a.cmd == "size":
         try:
             return _size(ws, a.name, a.direction, a.reason)
         except Locked as e:
             return _busy(e)
-        except FileNotFoundError as e:
-            print(str(e))
-            return 2
 
     if a.replay is None:
         print("Echte KI-Anbieter kommen mit Plan 1c. Bis dahin: --replay <Ordner mit fertigen Ergebnissen>.")
@@ -2125,9 +2133,6 @@ def main(argv=None) -> int:
             return cli.loop(flow, login=_login)
     except Locked as e:
         return _busy(e)
-    except FileNotFoundError as e:
-        print(str(e))
-        return 2
     finally:
         if flow is not None and flow.session is not None:
             flow.session.close()
@@ -2136,7 +2141,7 @@ def main(argv=None) -> int:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_cli.py -q`
-Expected: `6 passed`
+Expected: `7 passed`
 
 - [ ] **Step 5: Commit**
 

@@ -3281,9 +3281,23 @@ Die Nachprüfung dieser Nacharbeiten hat die neue Prüfung für erzeugtes Python
 | Projektordner `datamodel/` wird in Schritt 6 ohne diese Prüfung geladen | `validators.declarative_folder(ordner)`; Plan 1b ruft sie vor dem Laden auf |
 | Überarbeitung nach geändertem PRD lief als „Änderungswunsch der Person“ | `run_task(..., revision=…)`: Ausgangsstand aus dem Projekt, keine Zerlegung, eigene Formulierung; die Gegenprüfung bekommt `in/anlass_ueberarbeitung.md` |
 
+Die zweite Nachprüfung fand keinen Weg mehr, über den eine Datei des Anbieters beim Laden Code ausführt. Vier
+Härtungen rund um das, was die Werkzeuge außer den geprüften Dateien laden, kamen mit `6e4cad2` dazu: Verknüpfungen im
+Ordner `datamodel` sind Fehler; `__pycache__` wird vor jedem Laden entfernt; die Werkzeuge laufen in einem leeren
+Arbeitsverzeichnis (bam-masterdata nimmt sonst `./datamodel` als „aktuelles Modell“); Felder mit Skripten
+(`dynamic_script`, `validation_script`) sind in erzeugten Klassen nicht erlaubt.
+
 Offen und bewusst zurückgestellt: `sop_workflow_plan.txt` ist von Prüfpunkt E nicht abgedeckt (braucht „optionale Datei“
 in `State.approve`); die Obergrenze für Teilläufe greift erst nach den Läufen, nicht vorher; eine gescheiterte
 Gegenprüfung lässt die ganze Aufgabe scheitern; Zeile zu `app/` in `AGENTS.md` beschreibt den Zielzustand.
+
+Für Baustufe 2 (Oberfläche) zu beachten: `backend._tool_context()` wechselt für die Dauer eines Werkzeuglaufs das
+Arbeitsverzeichnis des ganzen Prozesses und blendet Umgebungsvariablen aus. Die Sperre schützt nur Code, der sie auch
+nimmt. Ein Server mit mehreren Threads darf währenddessen keine relativen Pfade benutzen und `os.environ` nicht
+ungeschützt lesen; am einfachsten laufen die Werkzeuge dort in einem eigenen Prozess. Die Liste der ausgeblendeten
+Variablen ist eine Verbotsliste nach Namensteilen (`TOKEN`, `API_KEY`, `SECRET`, `PASSWORD`), keine Erlaubnisliste.
+Die Tests für symbolische Links sind auf dem Entwicklungsrechner nie gelaufen (das Windows-Recht fehlt); sie brauchen
+einen Lauf unter Linux oder mit Entwicklermodus.
 
 ---
 
