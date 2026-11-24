@@ -1,13 +1,22 @@
 """Run one AI task: build the work folder, call the provider, check, let it correct, take the files over.
 
 The provider only ever sees projects/<name>/.work/<run>/ with in/ (copies), out/ (its result) and AUFGABE.md.
-Nothing reaches the project before the checks pass.
+Three rules hold on every path through this module:
+
+- Nothing reaches the project before the checks pass, and then all files of the result or none.
+- A run that fails for any reason leaves the project and its state as they were, so every task can be repeated.
+- What the provider leaves in the work folder is untrusted. The engine never follows a link there (symbolic link,
+  Windows junction), never trusts in/ after a run, and takes over only the file names the task declares.
 """
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import shutil
+import stat
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -21,9 +30,12 @@ from .validators import RunDirs
 from .workspace import Workspace
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
-MAX_FIXES = 2
+MAX_FIXES = 2      # correction runs per task
+MAX_PARTS = 12     # partial runs per task; more means a bug in a TaskSpec, and every part costs money
 FIX_NOTE = ("Der letzte Stand hat die Prüfung nicht bestanden. Lesen Sie in/pruefung.md und beheben Sie genau diese "
             "Punkte. Der letzte Stand liegt bereits unter out/; ändern Sie nur, was nötig ist.")
+REVIEW_FEEDBACK_NOTE = ("Die Person hat Änderungen verlangt: in/aenderungswunsch.md. Was dort verlangt ist, ist kein "
+                        "Fehler, auch wenn es vom PRD abweicht.")
 
 
 @dataclass(frozen=True)
@@ -67,10 +79,93 @@ class TaskResult:
     errors: list[str] = field(default_factory=list)
     provider_error: ProviderError | None = None
     hints: list[dict] = field(default_factory=list)
-    setup_problem: bool = False     # the check could not run at all: not the AI's fault, no correction run
+    setup_problem: bool = False     # the task could not run or be checked or taken over: not the AI's fault
     runs: int = 0
     cost: float = 0.0
     workdirs: list[Path] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------------------------
+# files in the work folder: never through a link
+
+
+def _is_link(path) -> bool:
+    """A symbolic link, a Windows junction or any other reparse point."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _remove_link(path) -> None:
+    """Remove the link itself, never what it points to."""
+    try:
+        os.rmdir(path)        # junctions and links to folders
+    except OSError:
+        os.unlink(path)
+
+
+def _files(folder: Path) -> list[Path]:
+    """The regular files below a folder, sorted. Links are neither listed nor followed."""
+    found: list[Path] = []
+    if not Path(folder).is_dir() or _is_link(folder):
+        return found
+    for entry in sorted(os.scandir(folder), key=lambda e: e.name):
+        if _is_link(entry.path):
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            found += _files(Path(entry.path))
+        elif entry.is_file(follow_symlinks=False):
+            found.append(Path(entry.path))
+    return found
+
+
+def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
+    """Leave under out/ only regular files the task asked for.
+
+    Links of any kind are removed unfollowed, foreign files and emptied folders are deleted, and a file whose name
+    differs from the expected one only in upper and lower case gets the expected spelling (Windows does not tell
+    them apart, the takeover does).
+    """
+    if _is_link(out):
+        _remove_link(out)
+    out.mkdir(exist_ok=True)       # a provider may have removed the folder
+    wanted = {w.casefold(): w for w in writable}
+
+    def clean(folder: Path, rel: str) -> None:
+        for entry in list(os.scandir(folder)):
+            name = rel + entry.name
+            if _is_link(entry.path):
+                _remove_link(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                clean(Path(entry.path), name + "/")
+                if not any(os.scandir(entry.path)):
+                    os.rmdir(entry.path)
+            elif name.casefold() not in wanted:
+                os.unlink(entry.path)
+            elif name != wanted[name.casefold()]:
+                target = out / wanted[name.casefold()]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(entry.path, target)
+
+    clean(out, "")
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """os.replace with a short retry: on Windows a virus scanner may hold a file for a moment."""
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1)
+
+
+# --------------------------------------------------------------------------------------------
+# the work folder of one run
 
 
 def _sources(ctx: Ctx, spec: TaskSpec) -> list[tuple[Path, str, bool]]:
@@ -100,10 +195,19 @@ def _sources(ctx: Ctx, spec: TaskSpec) -> list[tuple[Path, str, bool]]:
 
 
 def _workdir(pdir: Path, task_id: str) -> Path:
+    """A new folder .work/<number>-<task>. Short on purpose: a Windows path ends at 260 characters."""
     base = pdir / ".work"
     base.mkdir(exist_ok=True)
-    work = base / f"{len(list(base.iterdir())) + 1:03d}-{task_id}-{datetime.now():%Y%m%d-%H%M%S}"
-    (work / "in").mkdir(parents=True)
+    numbers = [int(p.name.split("-")[0]) for p in base.iterdir() if p.name.split("-")[0].isdigit()]
+    n = max(numbers, default=0) + 1
+    while True:
+        work = base / f"{n:03d}-{task_id[:12]}"
+        try:
+            work.mkdir()
+            break
+        except FileExistsError:
+            n += 1
+    (work / "in").mkdir()
     (work / "out").mkdir()
     return work
 
@@ -135,7 +239,7 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
     def read(n: str) -> str:
         return (PROMPTS / n).read_text(encoding="utf-8").strip()
 
-    files = sorted(p.relative_to(work).as_posix() for p in (work / "in").rglob("*") if p.is_file())
+    files = [p.relative_to(work).as_posix() for p in _files(work / "in")]
     lines = [f"# Aufgabe: {spec.id}" + (f" ({part.label})" if part.label else ""), "", read(f"{spec.id}.md"), ""]
     if part.note:
         lines += ["## Dieser Teil", "", part.note, ""]
@@ -153,19 +257,10 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
     return "\n".join(lines)
 
 
-def _drop_foreign(out: Path, writable: tuple[str, ...]) -> None:
-    allowed = set(writable)
-    for p in sorted(out.rglob("*"), reverse=True):   # children before their folders
-        if p.is_file() and p.relative_to(out).as_posix() not in allowed:
-            p.unlink()
-        elif p.is_dir() and not any(p.iterdir()):
-            p.rmdir()
-
-
 def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: TaskResult, *,
               extra: dict | None = None, feedback: str | None = None, seed: Path | None = None,
               seed_project: bool = False) -> Path | None:
-    """One provider run. Returns its out/ folder, or None when the provider failed (res says why)."""
+    """One provider run. Returns its cleaned out/ folder, or None when it could not run or failed (res says why)."""
     work = _workdir(ctx.pdir, spec.id)
     try:
         _fill(ctx, spec, work, extra, feedback)
@@ -173,7 +268,10 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
         res.errors, res.setup_problem = [str(e)], True
         return None
     if seed is not None:
-        shutil.copytree(seed, work / "out", dirs_exist_ok=True)
+        for src in _files(seed):        # the last result, so that a correction or a further part edits, not rewrites
+            dst = work / "out" / src.relative_to(seed)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(src, dst)
     elif seed_project:
         for rel in spec.writable:
             if (ctx.pdir / rel).is_file():
@@ -181,6 +279,8 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
                 shutil.copy(ctx.pdir / rel, work / "out" / rel)
     (work / "AUFGABE.md").write_text(_instructions(ctx, spec, part, work), encoding="utf-8")
     turns, cost, seconds = tiers.limits(tier, size)
+    (work / "lauf.json").write_text(json.dumps({"task": spec.id, "part": part.label, "tier": tier, "provider": ctx.provider.id,
+                                                "started": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
     task = Task(id=spec.id, part=part.label, workdir=work, instructions=work / "AUFGABE.md", writable=spec.writable,
                 tier=tier, max_turns=turns, max_cost=cost, time_limit=seconds)
     try:
@@ -195,54 +295,151 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
         res.provider_error = r.error or ProviderError.OTHER
         res.errors = [r.message or f"Der KI-Anbieter hat die Aufgabe nicht beendet ({res.provider_error.value})."]
         return None
-    _drop_foreign(work / "out", spec.writable)
+    _clean_out(work / "out", spec.writable)
     return work / "out"
 
 
-REVIEW = TaskSpec(id="gegenpruefung", inputs=(), outputs=("befunde.json",), check=validators.findings)
+# --------------------------------------------------------------------------------------------
+# review and takeover
 
 
-def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: TaskResult) -> tuple[list[str], list[dict]] | None:
+def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: TaskResult,
+            extra: dict | None, feedback: str | None) -> tuple[list[str], list[dict]] | None:
     """A second run with a fresh context reads inputs and result and writes findings only.
 
-    Returns (errors, hints), or None when the provider failed.
+    Its inputs are built again from the sources, not taken from the folder of the run it reviews: a provider can
+    edit its own in/. A change request of the person is passed on, so that the reviewer does not report what the
+    person asked for as a deviation. Returns (errors, hints), or None when the run failed.
     """
-    last_in = final.parent / "in"
-    files: dict = {f.relative_to(last_in).as_posix(): f for f in last_in.rglob("*")
-                   if f.is_file() and f.name not in ("pruefung.md", "feedback.md")}
-    files.update({f"ergebnis/{f.relative_to(final).as_posix()}": f for f in final.rglob("*") if f.is_file()})
+    files: dict = dict(extra or {})
+    files.update({f"ergebnis/{p.relative_to(final).as_posix()}": p for p in _files(final)})
     files["aufgabe_geprueft.md"] = PROMPTS / f"{spec.id}.md"
-    out = _run_once(ctx, REVIEW, Part(f"zu {spec.id}"), tier, size, res, extra=files)
+    if feedback:
+        files["aenderungswunsch.md"] = feedback
+    review = TaskSpec(id="gegenpruefung", inputs=spec.inputs, outputs=("befunde.json",), check=validators.findings)
+    part = Part(f"zu {spec.id}", REVIEW_FEEDBACK_NOTE if feedback else "")
+    out = _run_once(ctx, review, part, tier, size, res, extra=files)
     if out is None:
         return None
-    if not (out / "befunde.json").is_file() or REVIEW.check(RunDirs(pdir=ctx.pdir, work=out.parent, out=out)):
-        return [], [{"art": "hinweis", "stelle": "", "regel": "",
-                     "text": "Die Gegenprüfung lieferte kein gültiges Ergebnis und wurde nicht berücksichtigt."}]
-    found = json.loads((out / "befunde.json").read_text(encoding="utf-8"))["befunde"]
+    unusable = [{"art": "hinweis", "stelle": "", "regel": "",
+                 "text": "Die Gegenprüfung lieferte kein gültiges Ergebnis und wurde nicht berücksichtigt."}]
+    if not (out / "befunde.json").is_file() or review.check(RunDirs(pdir=ctx.pdir, work=out.parent, out=out)):
+        return [], unusable
+    try:
+        found = json.loads((out / "befunde.json").read_text(encoding="utf-8-sig"))["befunde"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], unusable
     errors = [f"Gegenprüfung: {b['stelle']}: {b['text']} (Regel: {b['regel']})" for b in found if b["art"] == "fehler"]
     return errors, [b for b in found if b["art"] == "hinweis"]
 
 
+class _Takeover:
+    """Copy a checked result into the project: all files or none.
+
+    apply() first stages every file next to its target (<name>.neu), then swaps them in and keeps what was there as
+    <name>.alt until finish(). Optional outputs that the new result does not contain are removed from the project,
+    so that no leftover of an older result stays next to files it was never checked with. rollback() undoes apply().
+    """
+
+    def __init__(self, final: Path, pdir: Path, spec: TaskSpec):
+        self.pairs = [(final / rel, pdir / rel) for rel in spec.writable if (final / rel).is_file()]
+        self.stale = [pdir / rel for rel in spec.optional_outputs if not (final / rel).is_file() and (pdir / rel).is_file()]
+        self.staged: list[Path] = []
+        self.done: list[tuple[Path, Path | None]] = []     # (target, what was there before, moved aside)
+
+    @staticmethod
+    def _aside(target: Path) -> Path | None:
+        if not target.exists():
+            return None
+        backup = target.with_name(target.name + ".alt")
+        _replace(target, backup)
+        return backup
+
+    def apply(self) -> None:
+        for src, target in self.pairs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".neu")
+            self.staged.append(tmp)
+            shutil.copyfile(src, tmp)
+        for (_src, target), tmp in zip(self.pairs, self.staged):
+            backup = self._aside(target)
+            self.done.append((target, backup))
+            _replace(tmp, target)
+        for target in self.stale:
+            backup = self._aside(target)
+            self.done.append((target, backup))
+
+    def rollback(self) -> None:
+        for target, backup in reversed(self.done):
+            try:
+                if backup is not None:
+                    os.replace(backup, target)      # the old file back over whatever is there now
+                elif target.exists():
+                    target.unlink()
+            except OSError:
+                pass
+        for tmp in self.staged:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.done.clear()
+
+    def finish(self) -> None:
+        for _target, backup in self.done:
+            if backup is not None:
+                try:
+                    backup.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+# --------------------------------------------------------------------------------------------
+# the engine
+
+
 def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None) -> TaskResult:
+    """Run a task to the end. The caller holds the project lock.
+
+    Never raises for what can go wrong with files, checks or the provider: the result says what happened.
+    """
     res = TaskResult()
+    try:
+        _run(ctx, spec, extra, feedback, res)
+    except OSError as e:
+        res.ok = False
+        res.errors, res.setup_problem = [f"Dateifehler im Arbeitsordner des Projekts: {e}"], True
+    return res
+
+
+def _stop(res: TaskResult, message: str) -> None:
+    res.errors, res.setup_problem = [message], True
+
+
+def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res: TaskResult) -> None:
     if ctx.rule is not None and ctx.rule.problem:      # the rule cannot be determined: fail closed, and say why
-        res.errors, res.setup_problem = [ctx.rule.problem], True
-        return res
+        return _stop(res, ctx.rule.problem)
     if ctx.rule is not None and not ctx.rule.permits(ctx.provider.id):
         res.errors = [f"Der Fachbereich lässt den KI-Anbieter „{ctx.provider.id}“ nicht zu."]
-        return res
+        return None
     size = (ctx.state.data.get("size") or {}).get("class", "klein")
     tier = tiers.tier(spec.id, size)
     split = spec.next_part is not None and tiers.is_split(spec.id, size) and not feedback
     outs: list[Path] = []
     part = spec.next_part(ctx.pdir, outs) if split else Part()
+    if part is None:                                   # nothing to split after all
+        part, split = Part(), False
     while part is not None:
+        if len(outs) == MAX_PARTS:
+            return _stop(res, f"Die Aufgabe „{spec.id}“ wurde in mehr als {MAX_PARTS} Teile zerlegt. Das ist ein Fehler "
+                              "der App, nicht Ihrer Eingaben.")
         out = _run_once(ctx, spec, part, tier, size, res, extra=extra, feedback=feedback,
                         seed=outs[-1] if outs else None, seed_project=bool(feedback))
         if out is None:
-            return res
+            return None
         outs.append(out)
         part = spec.next_part(ctx.pdir, outs) if split else None
+
     fixes, reviewed = 0, False
     while True:
         final = outs[-1]
@@ -251,32 +448,48 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
             try:
                 errors = spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
             except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
-                res.errors, res.setup_problem = [str(e)], True
-                return res
+                return _stop(res, str(e))
+            except Exception as e:  # noqa: BLE001 - a faulty check must not take the app down
+                return _stop(res, f"Interner Fehler in der Prüfung von „{spec.id}“ ({type(e).__name__}: {e}).")
         if not errors and not reviewed and tiers.needs_review(spec.id, size):
             reviewed = True   # once per task: after a correction only the deterministic checks run again
-            verdict = _review(ctx, spec, final, tier, size, res)
+            verdict = _review(ctx, spec, final, tier, size, res, extra, feedback)
             if verdict is None:
-                return res
+                return None
             errors, res.hints = verdict
         if not errors:
             break
         if fixes == MAX_FIXES:
             res.errors = errors
-            return res
+            return None
         fixes += 1
         out = _run_once(ctx, spec, Part("Korrektur", FIX_NOTE), tier, size, res, feedback=feedback, seed=final,
                         extra={**(extra or {}), "pruefung.md": "\n".join(f"- {e}" for e in errors)})
         if out is None:
-            return res
+            return None
         outs.append(out)
-    for rel in spec.writable:
-        if (final / rel).is_file():
-            (ctx.pdir / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(final / rel, ctx.pdir / rel)
+
+    snapshot = copy.deepcopy(ctx.state.data)
+    take = _Takeover(final, ctx.pdir, spec)
+    try:
+        take.apply()
+        if reviewed:                                   # hints belong to this result; older ones are gone with theirs
+            if res.hints:
+                ctx.state.data["notes"][spec.id] = res.hints
+            else:
+                ctx.state.data["notes"].pop(spec.id, None)
+        ctx.state.log(f"{spec.id}: übernommen nach {res.runs} {'Lauf' if res.runs == 1 else 'Läufen'}")
+        ctx.state.save()
+    except OSError as e:
+        take.rollback()
+        ctx.state.data.clear()
+        ctx.state.data.update(snapshot)
+        try:
+            ctx.state.save()       # bring the file on disk back in line with the restored state
+        except OSError:
+            pass
+        return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({e}). Ist eine der Dateien in einem anderen "
+                          "Programm geöffnet? Am Projekt wurde nichts geändert.")
+    take.finish()
     res.ok = True
-    if res.hints:
-        ctx.state.data["notes"][spec.id] = res.hints
-    ctx.state.log(f"{spec.id}: übernommen nach {res.runs} {'Lauf' if res.runs == 1 else 'Läufen'}")
-    ctx.state.save()
-    return res
+    return None
