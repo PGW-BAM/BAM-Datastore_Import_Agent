@@ -1,0 +1,25 @@
+# Model per provider family and tier (spec section 5.1). The division profile can override single entries
+# under llm.models.<provider id>.<tier>. Check the ids against the provider's model list: python -m bam_app doctor
+
+anthropic:                # api_anthropic and claude_cli
+  leicht: claude-haiku-5-5
+  mittel: claude-sonnet-5-5
+  schwer: claude-opus-5-5
+
+mistral:                  # api_openai (default base_url https://api.mistral.ai/v1)
+  leicht: mistral-small-latest
+  mittel: mistral-large-4-0
+  schwer: mistral-large-4-0
+
+vibe: {}                  # vibe_cli: the model configured in Vibe itself; an entry here is set as VIBE_ACTIVE_MODEL
+
+effort:                   # api_anthropic: output_config.effort
+  leicht: low
+  mittel: medium
+  schwer: high
+
+prices:                   # USD per million tokens [input, output]; only used for the cost limit of API providers
+  claude-haiku-5-5: [0.10, 0.50]
+  claude-sonnet-5-5: [2.00, 10.00]
+  claude-opus-5-5: [4.00, 20.00]
+  claude-fable-5-2: [8.00, 40.00]
