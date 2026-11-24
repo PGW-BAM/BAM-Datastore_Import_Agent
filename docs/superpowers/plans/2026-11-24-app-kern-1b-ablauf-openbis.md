@@ -1240,7 +1240,7 @@ def _s6(f: Flow) -> Stop | None:
                     gate="D", page=p / "review" / "antrag.html",
                     data={"issue": str(p / "request" / "issue.md"), "mail": str(p / "request" / "mail.txt"),
                           "url": ISSUES + "new"})
-    s.step_done(6, s.data["gates"]["D"]["text"])
+    s.step_done(6, s.data["gates"]["D"].get("note") or "gesendet")
     return None
 
 
@@ -1429,7 +1429,7 @@ def sent(f: Flow, link: str) -> None:
                            "bitte prüfen Sie danach erneut.")
     mail = p / "request" / "mail.txt"
     mail.write_text(mail.read_text(encoding="utf-8").replace("<Issue-Link>", link), encoding="utf-8")
-    s.approve("D", by=f.user, text=f"D freigegeben (gesendet: {link})")
+    s.approve("D", by=f.user, text="D freigegeben", note=f"gesendet: {link}")
     s.log(f"◆ D: Antrag gesendet, {link}")
     s.save()
 ```

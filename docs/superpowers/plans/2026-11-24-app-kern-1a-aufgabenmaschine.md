@@ -1684,9 +1684,12 @@ def ws(root, name):
         if gate_b:
             s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
         s.save()
+    (ws.project_dir(name) / "request").mkdir()
+    (ws.project_dir(name) / "request" / "issue.md").write_text("# Issue
+", encoding="utf-8")   # checkpoint D covers it
     s = State.new(ws.project_dir(name))
     s.approve("B", by="anna", text="B freigegeben (Variante A)", variant="A")
-    s.approve("D", by="anna", text="D freigegeben")
+    s.approve("D", by="anna", text="D freigegeben", note="gesendet: https://example.org/1")
     s.save()
     return ws
 
