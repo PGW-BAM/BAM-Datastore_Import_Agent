@@ -686,6 +686,29 @@ git commit -m "app: openBIS session, own roles and guarded bridge actions"
 
 ---
 
+### Nacharbeit zu Task 3 (nach der Qualitätsprüfung)
+
+Die Qualitätsprüfung hat `openbis.py` in der Fassung oben zurückgewiesen; das Modul wurde ersetzt (Commit `1d72ac8`).
+**Maßgeblich ist die Datei im Repository, nicht mehr der Codeblock von Task 3.**
+
+| Befund | Jetzt |
+|---|---|
+| Ein Fehlertext des Servers (abgelaufene Sitzung) trug das Token bis in den Text für die Person | `openbis.clean` streicht das Token aus jedem Text, der das Modul verlässt; Fehler werden ohne die ursprüngliche Ausnahme weitergegeben |
+| `login` nahm ein Token an, das nicht funktioniert | Die Anmeldung gilt erst, wenn die Instanz bestätigt, wer angemeldet ist |
+| Prüfpunkt E war nicht an den Trockenlauf gebunden, den die Person gesehen hat | `run` merkt sich nach dem Trockenlauf `build.dryrun_sha` (Objektliste und angehängte Dateien) und legt nur an, wenn es noch stimmt |
+| `anlegen` legte in dem Space an, den `structure.json` nennt | Nur im eigenen Space und Projekt laut `project.yaml`, nur aus `structure.json` des Projekts |
+| Abgelaufene Sitzung sah aus wie jeder andere Fehler | `openbis.SessionExpired`; der Ablauf bittet um neue Anmeldung |
+| Rechte auf einer Test-Instanz mit Instanz-Rolle | `can()` liefert `only_by_instance_role`; der Ablauf weist darauf hin |
+
+Neue Schnittstelle für Task 5 und 7: `openbis.SessionExpired`, `openbis.plan_sha(datei)`, `Session.secret`,
+`can()["only_by_instance_role"]`; `run` wirft `backend.ToolError` mit einem Text, der gezeigt werden darf.
+
+Weiterhin nur an einer echten Instanz zu klären (Step 5): Antwortform und Erlaubnis von `searchRoleAssignments` für
+Nicht-Admins, `getSessionInformation` mit einem Token, der Wortlaut des Fehlers bei abgelaufener Sitzung, welche Rolle
+`createProjects` braucht.
+
+---
+
 ### Task 4: Testhelfer `kit.py`
 
 **Files:**
@@ -1134,8 +1157,15 @@ def _openbis(f: Flow, action: str, confirmed: bool = False) -> tuple[int, str] |
         return openbis.run(f.ctx.ws, f.ctx.name, action, f.session, f.ctx.state, confirmed=confirmed)
     except openbis.NotAllowed as e:
         return Stop("fehler", str(e))
-    except Exception as e:  # noqa: BLE001 - network, expired session, server error
-        return Stop("fehler", f"openBIS ist nicht erreichbar oder hat den Aufruf abgelehnt ({e}). VPN an? Instanz richtig?")
+    except openbis.SessionExpired as e:
+        f.session.close()
+        f.session = None
+        return _need_session(f, action, str(e))
+    except backend.ToolError as e:      # openbis.run has struck the token out of this text
+        return Stop("fehler", f"openBIS hat die Aktion nicht ausgeführt. VPN an? Instanz richtig?\n{e}")
+    except Exception as e:  # noqa: BLE001 - anything else: only its kind, the text is not ours to show
+        return Stop("fehler", f"openBIS ist nicht erreichbar oder hat den Aufruf abgelehnt ({type(e).__name__}). "
+                              "VPN an? Instanz richtig?")
 
 
 # --------------------------------------------------------------------------------------------
@@ -1451,8 +1481,13 @@ def _s7(f: Flow) -> Stop | None:
 
 def _rights(f: Flow) -> Stop | None:
     """Before the dry run: may the person create this at all? Skipped when the roles cannot be read."""
+    def note(text: str) -> None:
+        if text not in f.notes:
+            f.notes.append(text)
+
     role_list = openbis.roles(f.session)
     if role_list is None:
+        note("Ihre Rechte auf der Instanz ließen sich nicht vorab prüfen. openBIS prüft sie beim Anlegen selbst.")
         return None
     structure = _read(f.ctx.pdir / "structure.json")
     space = structure["space"].upper()
@@ -1466,6 +1501,9 @@ def _rights(f: Flow) -> Stop | None:
     if not may["create_objects"]:
         return Stop("fehler", f"Sie haben in {project} kein Schreibrecht. Bitte wenden Sie sich an Ihren Data Store Steward.",
                     data={"rights": may})
+    if may["only_by_instance_role"]:
+        note("Auf dieser Instanz dürfen Sie das nur, weil Sie dort eine Rolle für die ganze Instanz haben (Test-Instanz). "
+             "Auf der Haupt-Instanz des Data Store gelten nur die Rechte in Ihrem eigenen Space.")
     return None
 
 
@@ -1480,6 +1518,9 @@ def _s8(f: Flow) -> Stop | None:
             return stop
         b.update(structure=True, dryrun=False)
         _made(f, 8)
+    if b["dryrun"] and b.get("dryrun_sha") != openbis.plan_sha(p / "structure.json"):
+        b["dryrun"] = False                      # the list changed after the dry run: the person must see the new plan
+        s.data["gates"].pop("E", None)
     if not b["dryrun"]:
         if f.session is None:
             return _need_session(f, "trockenlauf", "Bitte melden Sie sich an openBIS an. Der Trockenlauf zeigt, was angelegt würde, und ändert nichts.")
@@ -1496,11 +1537,16 @@ def _s8(f: Flow) -> Stop | None:
         return _page(f, "E", "Bitte prüfen Sie den Trockenlauf: richtige Instanz, richtiger Space, genau das Erwartete?")
     if f.session is None:
         return _need_session(f, "anlegen", "Bitte melden Sie sich an openBIS an, um die Struktur anzulegen.")
+    stop = _rights(f)                            # again: the person may have signed in anew, as someone else
+    if stop:
+        return stop
     if not f.confirm_apply:
         plan, prj = _newest(p, "dryrun") or {"created": []}, f.ctx.ws.load(f.ctx.name)
-        return Stop("openbis", f"{len(plan['created'])} Einträge auf {prj['instance']} anlegen? Angelegt wird nur, was fehlt; "
-                               "nichts wird geändert oder gelöscht.",
-                    data={"action": "anlegen", "confirm": True, "instance": prj["instance"], "count": len(plan["created"])})
+        where = f"/{prj['cfg']['space']}/{prj['cfg']['project']}".upper()
+        return Stop("openbis", f"{len(plan['created'])} Einträge auf {prj['instance']} in {where} anlegen? Angelegt wird "
+                               "nur, was fehlt; nichts wird geändert oder gelöscht.",
+                    data={"action": "anlegen", "confirm": True, "instance": prj["instance"], "space": prj["cfg"]["space"],
+                          "project": where, "count": len(plan["created"])})
     f.confirm_apply = False
     res = _openbis(f, "anlegen", confirmed=True)
     if isinstance(res, Stop):
@@ -2001,6 +2047,22 @@ def test_a_project_that_does_not_exist_is_named_not_a_traceback(root, capsys):
     assert main(["--workspace", str(root), "size", "gibt_es_nicht", "größer", "--reason", "x"]) == 2
     out = capsys.readouterr().out
     assert out.count("gibt_es_nicht") == 2 and "synthese" in out
+
+def test_a_failed_sign_in_is_a_message_not_a_traceback(root):
+    from bam_app import openbis
+
+    flow = kit.make_flow(root)
+    ask, _ = scripted([("", "Antwort")])
+
+    def answer(prompt):
+        return f"{prompt.split('„')[1][0]} freigegeben" if "freigegeben“ oder" in prompt else ask(prompt)
+
+    def login(instance):
+        raise openbis.LoginError("Anmeldung ging nicht (ConnectionError). VPN an?")
+
+    said = []
+    assert cli.loop(flow, ask=answer, say=said.append, login=login) == 1
+    assert any("Anmeldung ging nicht" in line for line in said) and flow.session is None
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -2019,7 +2081,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from . import steps
+from . import openbis, steps
 
 
 def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
@@ -2074,7 +2136,11 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
                 return 1
         elif stop.kind == "openbis":
             if f.session is None:
-                f.session = login(stop.data["instance"])
+                try:
+                    f.session = login(stop.data["instance"])
+                except openbis.LoginError as e:
+                    say(str(e))
+                    return 1
             elif stop.data.get("confirm"):
                 if ask(f"{stop.text} (ja/nein)\n> ").strip().lower() != "ja":
                     say("Abgebrochen, nichts angelegt.")
@@ -2216,7 +2282,7 @@ def main(argv=None) -> int:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_cli.py -q`
-Expected: `7 passed`
+Expected: `8 passed`
 
 - [ ] **Step 5: Commit**
 
