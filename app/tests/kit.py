@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -115,7 +116,11 @@ def session(root: Path, call) -> Session:
 
 def make_flow(root: Path, script: Script | None = None, **kw) -> steps.Flow:
     ws = new_project(root)
-    return steps.open_flow(ws, NEW, FakeProvider(script or Script(ws.project_dir("synthese"))), user="anna", **kw)
+    flow = steps.open_flow(ws, NEW, FakeProvider(script or Script(ws.project_dir("synthese"))), user="anna", **kw)
+    if kw.get("refresh_standard") is None:      # a test without the standard: as if it had just been checked
+        flow.ctx.state.data.setdefault("standard", {"ref": "main", "sha": "0" * 40, "date": "2026-11-24",
+                                                    "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    return flow
 
 
 def spec_stub(monkeypatch, root: Path) -> None:

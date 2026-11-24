@@ -3,6 +3,13 @@
 advance() does everything that needs no person and returns why it stopped. The caller answers the stop
 (answer_round, decide, choose_precedent, sent, a session, a confirmation) and calls advance() again.
 Every step function returns None when its step is done, else the Stop.
+
+Three rules hold for every answer:
+- A checkpoint can only be decided for what the person was shown: the page of a checkpoint records the state of its
+  files (state key "shown"), and decide() refuses when there is no such record or the files changed since.
+- The confirmation before creating counts for the very next advance() only.
+- advance() never raises for a broken file or a failing tool: it returns a "fehler" stop that says what it is, and
+  the state is saved in every case, so the flow goes on after the repair.
 """
 
 from __future__ import annotations
@@ -18,7 +25,7 @@ from . import backend, openbis, sizing, standard, tasks, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
-from .state import GATES, State, is_approval, sha
+from .state import GATE_FILES, GATES, State, is_approval, sha
 from .workspace import Workspace
 
 VIEW = {"A": "prd", "B": "struktur", "C": "antrag", "E": "trockenlauf"}
@@ -37,6 +44,10 @@ FIRST_ROUND = {"fertig": False, "schritt": "Ablauf in eigenen Worten", "verstand
 
 class NotReady(RuntimeError):
     """The answer cannot be accepted yet; the message says what has to happen first."""
+
+
+class Unreadable(NotReady):
+    """A file of the project that the flow needs cannot be read. The message names it."""
 
 
 @dataclass
@@ -64,7 +75,14 @@ def _done(s: State, n: int) -> bool:
 
 
 def _read(path: Path):
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))     # like the validators: a BOM is tolerated
+    """A JSON file of the project (a BOM is tolerated, like in the validators). Raises Unreadable with a German text."""
+    path = Path(path)
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as e:
+        raise Unreadable(f"Die Datei {path.name} lässt sich nicht lesen ({e.strerror or type(e).__name__}).") from None
+    except ValueError as e:
+        raise Unreadable(f"Die Datei {path.name} ist kein gültiges JSON ({e}).") from None
 
 
 def _newest(pdir: Path, kind: str) -> dict | None:
@@ -107,12 +125,28 @@ def _task(f: Flow, task_id: str, **kw) -> Stop | None:
                       "setup_problem": res.setup_problem})
 
 
+def _seen(f: Flow, gate: str) -> dict:
+    """The state of what a checkpoint is about: its files, and for E also the plan of the dry run."""
+    p = f.ctx.pdir
+    seen = {rel: (sha(p / rel) if (p / rel).is_file() else None) for rel in GATE_FILES[gate]}
+    if gate == "E":
+        build = f.ctx.state.data["build"]
+        seen["plan"] = f"{build.get('dryrun_sha')}@{build.get('dryrun_instance')}"
+    return seen
+
+
 def _page(f: Flow, gate: str, text: str) -> Stop:
     try:
         page = backend.render_review(f.ctx.ws.root, f.ctx.name, VIEW[gate])
     except backend.ToolError as e:
         return Stop("fehler", str(e))
+    f.ctx.state.data.setdefault("shown", {})[gate] = _seen(f, gate)     # decide() accepts an answer only for this
     return Stop("freigabe", text, gate=gate, page=page)
+
+
+def _unshow(f: Flow, *gates: str) -> None:
+    for gate in gates:
+        f.ctx.state.data.setdefault("shown", {}).pop(gate, None)
 
 
 def _need_session(f: Flow, action: str, text: str) -> Stop:
@@ -136,7 +170,10 @@ def _openbis(f: Flow, action: str, confirmed: bool = False) -> tuple[int, str] |
         f.relogin = action
         return _need_session(f, action, str(e))
     except backend.ToolError as e:      # openbis.run has struck the token out of this text
-        return Stop("fehler", f"openBIS hat die Aktion nicht ausgeführt. VPN an? Instanz richtig?\n{e}")
+        return Stop("fehler", f"Die Aktion „{action}“ ist gescheitert:\n{e}\nBei Verbindungsproblemen: VPN an? Instanz richtig?")
+    except (OSError, ValueError, KeyError) as e:      # a file of the project, not the connection
+        return Stop("fehler", f"Die Aktion „{action}“ ist an einer Datei des Projekts gescheitert "
+                              f"({type(e).__name__}: {openbis.clean(str(e), f.session)}).")
     except Exception as e:  # noqa: BLE001 - anything else: only its kind, the text is not ours to show
         return Stop("fehler", f"openBIS ist nicht erreichbar oder hat den Aufruf abgelehnt ({type(e).__name__}). "
                               "VPN an? Instanz richtig?")
@@ -188,9 +225,11 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
                   + (": inzwischen im Standard: " + ", ".join(hit["now_in_standard"]) if hit["now_in_standard"] else ""))
         else:
             s.log(f"Standard aktualisiert auf {up.ref}@{up.sha[:7]}, ohne Auswirkungen auf das Projekt")
-    index_file.write_text(json.dumps(new_index, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-    s.data["standard"] = {"ref": up.ref, "sha": up.sha, "date": up.date, "checked_at": up.checked_at}
+    # in this order: if a write fails, the state still names the old commit or the index is still the old one, and
+    # the next check compares again. The other way round a change of the standard could be lost.
     _write_ref(p, f"{up.ref}@{up.sha[:7]}")
+    s.data["standard"] = {"ref": up.ref, "sha": up.sha, "date": up.date, "checked_at": up.checked_at}
+    index_file.write_text(json.dumps(new_index, ensure_ascii=False, sort_keys=True), encoding="utf-8")
     return None
 
 
@@ -238,14 +277,17 @@ def _follow_sources(f: Flow) -> None:
                 s.log("Die von Hand gesetzte Projektgröße wird neu gezählt; bei Bedarf bitte erneut verschieben")
             s.data["design"] = {"done": False, "revise": (p / "design.json").is_file()}
             s.data["gates"].pop("B", None)
+            _unshow(f, "B")
         elif step == 6:
             s.data["request"] = {"built": False}
             s.data["steps"].pop("7", None)
             for gate in ("C", "D"):
                 s.data["gates"].pop(gate, None)
+            _unshow(f, "C")
         elif step == 8:
             s.data["build"] = {"structure": False, "dryrun": False}
             s.data["gates"].pop("E", None)
+            _unshow(f, "E")
 
 
 # --------------------------------------------------------------------------------------------
@@ -273,6 +315,9 @@ def _s2(f: Flow) -> Stop | None:
         s.step_done(2, "prd.md")
         return None
     iv = s.data["interview"]
+    if iv["done"] and not (p / "prd.md").is_file():
+        iv["done"] = False                           # the PRD is gone: it is written again from the interview
+        _unshow(f, "A")
     if iv["done"]:
         return _page(f, "A", "Bitte prüfen Sie die Anforderungen: Stimmt der Ablauf, fehlt etwas?")
     if iv["pending"]:
@@ -281,13 +326,15 @@ def _s2(f: Flow) -> Stop | None:
         (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
         iv.update(round=1, pending=True)
         return Stop("fragen", data=FIRST_ROUND)
-    stop = _task(f, "interview_runde")
-    if stop:
-        return stop
-    runde = _read(p / "runde.json")
-    if not runde["fertig"]:
-        iv.update(round=iv["round"] + 1, pending=True)
-        return Stop("fragen", runde.get("verstanden", ""), data=runde)
+    if not iv.get("ready"):                          # ready: the interview is complete, only the PRD is missing
+        stop = _task(f, "interview_runde")
+        if stop:
+            return stop
+        runde = _read(p / "runde.json")
+        if not runde.get("fertig"):
+            iv.update(round=iv["round"] + 1, pending=True)
+            return Stop("fragen", runde.get("verstanden", ""), data=runde)
+        iv["ready"] = True
     stop = _task(f, "prd")
     if stop:
         return stop
@@ -329,6 +376,22 @@ def _s3(f: Flow) -> Stop | None:
     return None
 
 
+def _precedent_extra(f: Flow) -> dict | None:
+    """The chosen model project as inputs for the structure task; {} without one; None when it no longer exists.
+    The model is only ever an input for the AI: what comes out still goes through checkpoint B."""
+    pre = f.ctx.state.data.get("precedent") or {}
+    if not pre.get("project") or pre.get("mode") not in ("adopt", "adapt"):
+        return {}
+    try:
+        design = f.ctx.ws.project_dir(pre["project"]) / "design.json"
+    except ValueError:
+        return None
+    if not design.is_file():
+        return None
+    hint = "Die Struktur unverändert auf den neuen Ablauf übertragen." if pre["mode"] == "adopt" else f"Anpassen: {pre['note']}"
+    return {"vorprojekt/design.json": design, "vorprojekt/hinweis.md": f"Vorprojekt: {pre['project']}. {hint}"}
+
+
 def _s4(f: Flow) -> Stop | None:
     s, p = f.ctx.state, f.ctx.pdir
     if _done(s, 4):
@@ -337,6 +400,9 @@ def _s4(f: Flow) -> Stop | None:
         s.step_done(4, f"Variante {s.data['gates']['B'].get('variant') or _read(p / 'design.json').get('variant', '')}")
         return None
     question = "Bitte prüfen Sie die Struktur: Würde jemand im Labor die Serientabelle so lesen wollen?"
+    if s.data["design"]["done"] and not (p / "design.json").is_file():
+        s.data["design"] = {"done": False}           # the structure is gone: it is designed again
+        _unshow(f, "B")
     if s.data["design"]["done"]:
         return _page(f, "B", question)
     if not (p / "requirements.json").is_file():
@@ -351,11 +417,10 @@ def _s4(f: Flow) -> Stop | None:
             return Stop("vorprojekt", "Im Fachbereich gibt es Projekte mit freigegebener Struktur. Möchten Sie eine davon "
                                       "übernehmen, anpassen oder neu entwerfen?", data={"precedents": found})
         s.data["precedent"] = {"project": None, "mode": "new", "note": ""}
-    pre, extra = s.data["precedent"], {}
-    if pre["project"] and pre["mode"] in ("adopt", "adapt"):
-        extra["vorprojekt/design.json"] = f.ctx.ws.project_dir(pre["project"]) / "design.json"
-        extra["vorprojekt/hinweis.md"] = f"Vorprojekt: {pre['project']}. " + (
-            "Die Struktur unverändert auf den neuen Ablauf übertragen." if pre["mode"] == "adopt" else f"Anpassen: {pre['note']}")
+    extra = _precedent_extra(f)
+    if extra is None:                                # the model project is gone: offer the choice again
+        s.data["precedent"] = None
+        return _s4(f)
     revise = bool(s.data["design"].get("revise")) and (p / "design.json").is_file()
     stop = _task(f, "struktur", extra=extra, revision=PRD_CHANGED if revise else None)   # revise what is there
     if stop:
@@ -374,14 +439,22 @@ def _s5(f: Flow) -> Stop | None:
     stop = _task(f, "abgleich", extra={"bausteine.json": profiles.building_blocks(f.ctx.ws, _division(f), exclude=f.ctx.name)})
     if stop:
         return stop
+    _gap_outcome(f, before)
+    return None
+
+
+def _gap_outcome(f: Flow, before: str | None) -> None:
+    """After the comparison was written or revised: record it, and settle whether there is anything to request."""
+    s, report = f.ctx.state, f.ctx.pdir / "gap-report.md"
     _made(f, 5)
     text = report.read_text(encoding="utf-8")
-    if before is not None and text != before:      # a repeated run with another result: the request is built again
+    if before is not None and text != before:      # another result than before: the request is built again
         s.data["request"] = {"built": False}
         s.data["made_from"].pop("6", None)
         for key, group in ((("6", "7"), "steps"), (("C", "D"), "gates")):
             for k in key:
                 s.data[group].pop(k, None)
+        _unshow(f, "C")
     s.step_done(5, ", ".join(f"{k} {v}" for k, v in validators.gap_classes(text).items() if v))
     if not validators.needs_request(text):
         for gate in ("C", "D"):
@@ -389,13 +462,15 @@ def _s5(f: Flow) -> Stop | None:
         for n in (6, 7):
             s.step_done(n, "nichts zu beantragen", skipped=True)
         s.data["made_from"].pop("6", None)          # there is no request any more that could follow its sources
-    return None
 
 
 def _s6(f: Flow) -> Stop | None:
     s, p = f.ctx.state, f.ctx.pdir
     if _done(s, 6):
         return None
+    if s.data["request"]["built"] and not all((p / rel).is_file() for rel in ("spec.json", "request/issue.md", "request/mail.txt")):
+        s.data["request"] = {"built": False}         # a file of the request is gone: it is built again
+        _unshow(f, "C")
     if not s.data["request"]["built"]:
         stop = _task(f, "datenmodell")
         if stop:
@@ -442,6 +517,10 @@ def _s7(f: Flow) -> Stop | None:
         return None
     admin = [m for m in (_newest(p, "check") or {"missing": []})["missing"] if m["who"] == "admin"]
     if not admin:
+        own = [str(m.get("what", "")) for m in (_newest(p, "check") or {"missing": []})["missing"]]
+        if own:
+            f.notes.append("Auf der Instanz fehlt noch etwas, das Sie oder Ihr Fachbereich selbst eintragen (das "
+                           "Data-Store-Team ist dafür nicht nötig): " + "; ".join(own[:8]) + (" …" if len(own) > 8 else ""))
         s.step_done(7, "nur Geräte oder eigene Angaben fehlen")
         return None
     if s.data.get("delivery") != admin or not (p / "request" / "nachfrage.md").is_file():
@@ -481,7 +560,7 @@ def _rights(f: Flow) -> Stop | None:
     return None
 
 
-def _s8(f: Flow) -> Stop | None:
+def _s8(f: Flow, confirmed: bool = False) -> Stop | None:
     s, p = f.ctx.state, f.ctx.pdir
     if _done(s, 8):
         return None
@@ -495,16 +574,19 @@ def _s8(f: Flow) -> Stop | None:
     if b["structure"] and not (p / "structure.json").is_file():
         b.update(structure=False, dryrun=False)  # the list is gone: it is written again
         s.data["gates"].pop("E", None)
+        _unshow(f, "E")
         return _s8(f)
     if b["dryrun"] and not openbis.dry_run_current(f.ctx.ws, f.ctx.name, s):
         b["dryrun"] = False                      # list, attached file or instance changed: the person must see the new plan
-        s.data["gates"].pop("E", None)
     if not b["dryrun"]:
+        _read(p / "structure.json")              # a broken list is named here; the bridge's own text does not say which file
         if f.session is None:
             return _need_session(f, "trockenlauf", "Bitte melden Sie sich an openBIS an. Der Trockenlauf zeigt, was angelegt würde, und ändert nichts.")
         stop = _rights(f)
         if stop:
             return stop
+        s.data["gates"].pop("E", None)           # an approval never outlives the dry run it was given for
+        _unshow(f, "E")
         res = _openbis(f, "trockenlauf")
         if isinstance(res, Stop):
             return res
@@ -518,14 +600,13 @@ def _s8(f: Flow) -> Stop | None:
     stop = _rights(f)                            # again: the person may have signed in anew, as someone else
     if stop:
         return stop
-    if not f.confirm_apply:
+    if not confirmed:
         plan, prj = _newest(p, "dryrun") or {"created": []}, f.ctx.ws.load(f.ctx.name)
         where = f"/{prj['cfg']['space']}/{prj['cfg']['project']}".upper()
         return Stop("openbis", f"{len(plan['created'])} Einträge auf {prj['instance']} in {where} anlegen? Angelegt wird "
                                "nur, was fehlt; nichts wird geändert oder gelöscht.",
                     data={"action": "anlegen", "confirm": True, "instance": prj["instance"], "space": prj["cfg"]["space"],
                           "project": where, "count": len(plan["created"])})
-    f.confirm_apply = False
     res = _openbis(f, "anlegen", confirmed=True)
     if isinstance(res, Stop):
         return res
@@ -536,14 +617,34 @@ def _s8(f: Flow) -> Stop | None:
 
 
 def advance(f: Flow) -> Stop:
-    _reopen_stale(f)
-    _follow_sources(f)
+    """Go on until a person is needed. Never raises for what can go wrong with files and tools; saves in every case."""
+    # the confirmation before creating counts for this pass only: if the pass stops earlier, it has to be given again
+    confirmed, f.confirm_apply = f.confirm_apply, False
     stop = None
-    for step in (_s1, _s2, _s3, _s4, _s5, _s6, _s7, _s8):
-        stop = step(f)
-        if stop is not None:
-            break
-    f.ctx.state.save()
+    try:
+        _reopen_stale(f)
+        _follow_sources(f)
+        for step in (_s1, _s2, _s3, _s4, _s5, _s6, _s7):
+            stop = step(f)
+            if stop is not None:
+                break
+        else:
+            stop = _s8(f, confirmed)
+    except Unreadable as e:
+        stop = Stop("fehler", f"{e} Bitte die Datei reparieren oder löschen; danach geht es an dieser Stelle weiter.")
+    except backend.ToolError as e:
+        stop = Stop("fehler", openbis.clean(str(e), f.session))
+    except Exception as e:  # noqa: BLE001 - a defect or a broken file must not end the session without a word
+        stop = Stop("fehler", "Der Ablauf ist an einem unerwarteten Fehler gescheitert "
+                              f"({type(e).__name__}: {openbis.clean(str(e), f.session)}). Der Stand des Projekts ist gespeichert.",
+                    data={"unexpected": True})
+    finally:
+        try:
+            f.ctx.state.save()
+        except OSError:
+            if stop is None or stop.kind != "fehler":
+                stop = Stop("fehler", "Der Stand des Projekts (status.json) ließ sich nicht speichern. Ist die Datei in "
+                                      "einem anderen Programm geöffnet?")
     return stop or Stop("fertig", "Alle Schritte sind erledigt. Die Struktur steht auf der Instanz.")
 
 
@@ -576,8 +677,11 @@ def choose_precedent(f: Flow, project: str | None, mode: str, note: str = "") ->
     if mode not in ("adopt", "adapt", "new") or (mode != "new" and not project):
         raise ValueError(mode)
     s = f.ctx.state
+    offered = profiles.precedents(f.ctx.ws, _division(f), f.ctx.profile, exclude=f.ctx.name)
+    if mode != "new" and project not in {x["project"] for x in offered}:
+        raise ValueError(f"Das Projekt „{project}“ steht nicht zur Auswahl. Wählbar sind nur Projekte des Fachbereichs "
+                         "mit freigegebener Struktur.")
     if mode == "new":
-        offered = profiles.precedents(f.ctx.ws, _division(f), f.ctx.profile, exclude=f.ctx.name)
         if offered:
             s.deviate("vorprojekt", offered[0]["project"], "neu entwerfen", note or "ohne Angabe")
         project = None
@@ -591,25 +695,52 @@ def decide(f: Flow, gate: str, text: str) -> Stop | None:
     Returns a Stop only when the revision failed.
     """
     s, p = f.ctx.state, f.ctx.pdir
+    if gate not in VIEW:        # D is answered with sent(): the person sends the request and gives the link
+        raise ValueError(f"Prüfpunkt {gate} hat keine Prüfseite und lässt sich so nicht beantworten.")
+    shown = s.data.setdefault("shown", {}).get(gate)
+    if shown is None or shown != _seen(f, gate):
+        raise NotReady(f"Zu Prüfpunkt {gate} liegt keine aktuelle Prüfseite vor: Seit der letzten Anzeige hat sich etwas "
+                       "geändert, oder es wurde noch nichts gezeigt. Bitte gehen Sie einen Schritt weiter und prüfen Sie die "
+                       "Seite, die dann erscheint.")
     wanted = re.search(r"\((?:Variante|variant)\s+([A-Za-z0-9]+)\)", text or "")
     if is_approval(gate, text):
         if gate == "B" and wanted and wanted.group(1) != _read(p / "design.json").get("variant"):
             text = f"Bitte Variante {wanted.group(1)} ausarbeiten."   # approved a variant that is not worked out yet
         else:
-            if gate == "E" and not (_newest(p, "check") or {}).get("ready"):
-                raise NotReady("Der Trockenlauf meldet noch Lücken. Eine Freigabe ist erst möglich, wenn nichts mehr fehlt.")
+            if gate == "E":
+                check = _newest(p, "check") or {}
+                if not check.get("ready"):
+                    # the person may fix the gap on the instance: the next pass makes a new dry run and looks again
+                    s.data["build"]["dryrun"] = False
+                    _unshow(f, "E")
+                    s.save()
+                    gaps = "; ".join(str(m.get("what", "")) for m in (check.get("missing") or [])[:5])
+                    raise NotReady("Der Trockenlauf meldet noch Lücken" + (f" ({gaps})" if gaps else "") + ". Eine Freigabe "
+                                   "ist erst möglich, wenn nichts mehr fehlt. Sobald die Lücken behoben sind, gehen Sie "
+                                   "einen Schritt weiter: Die App wiederholt dann den Trockenlauf.")
             s.approve(gate, by=f.user, text=text, variant=wanted.group(1) if wanted else None)
             s.log(f"◆ {gate}: {text.strip()}")
             s.save()
             return None
-    extra = {"bausteine.json": profiles.building_blocks(f.ctx.ws, _division(f), exclude=f.ctx.name)} if gate == "C" else None
+    extra = None
+    if gate == "B":
+        extra = _precedent_extra(f) or None           # the model project stays an input when the structure is revised
+    if gate == "C":
+        extra = {"bausteine.json": profiles.building_blocks(f.ctx.ws, _division(f), exclude=f.ctx.name)}
+    report = p / "gap-report.md"
+    before = report.read_text(encoding="utf-8") if gate == "C" and report.is_file() else None
     stop = _task(f, REDO[gate], feedback=text, extra=extra)
     if stop:
         return stop
+    _unshow(f, gate)                                  # the revised result has to be shown before it can be approved
+    if gate == "B":
+        _made(f, 4)
     if gate == "C":
         s.data["request"] = {"built": False}
+        _gap_outcome(f, before)                       # the revised comparison may leave nothing to request
     if gate == "E":
         s.data["build"]["dryrun"] = False
+        _made(f, 8)
     s.log(f"◆ {gate}: Änderung verlangt, {REDO[gate]} überarbeitet")
     s.save()
     return None
@@ -623,18 +754,22 @@ def sent(f: Flow, link: str) -> None:
         raise ValueError(f"Das ist kein Link auf ein Issue bei bam-masterdata (erwartet: {ISSUES}<Nummer>).")
     if s.gate("C") != "freigegeben":
         raise NotReady("Prüfpunkt C ist noch nicht freigegeben.")
-    if f.refresh_standard is not None:
-        stop = _standard(f, force=True)
-        st = s.data.get("standard") or {}
-        if stop or not st.get("checked_at") or standard.age(st["checked_at"]) > standard.MAX_AGE_SEND:
-            raise NotReady("Vor dem Senden muss der Standard frisch von GitHub geprüft sein (höchstens 24 Stunden alt), "
-                           "damit Sie nichts beantragen, das es inzwischen gibt. "
-                           + (st.get("problem") or "Bitte Verbindung prüfen und erneut versuchen."))
-        if not _done(s, 5):
-            s.save()
-            raise NotReady("Der Standard hat sich inzwischen geändert und berührt Ihren Antrag. Der Abgleich läuft neu; "
-                           "bitte prüfen Sie danach erneut.")
+    stop = _standard(f, force=True) if f.refresh_standard is not None else None
+    st = s.data.get("standard") or {}
+    if stop or standard.age(st.get("checked_at") or "") > standard.MAX_AGE_SEND:      # also without a refresh function
+        why = st.get("problem") or ("Bitte Verbindung prüfen und erneut versuchen." if f.refresh_standard is not None else
+                                    "Die App läuft ohne Verbindung zum Standard (--offline); bitte ohne diese Angabe starten.")
+        s.save()
+        raise NotReady("Vor dem Senden muss der Standard frisch von GitHub geprüft sein (höchstens 24 Stunden alt), "
+                       f"damit Sie nichts beantragen, das es inzwischen gibt. {why}")
+    if not _done(s, 5):
+        s.save()
+        raise NotReady("Der Standard hat sich inzwischen geändert und berührt Ihren Antrag. Der Abgleich läuft neu; "
+                       "bitte prüfen Sie danach erneut.")
     mail = p / "request" / "mail.txt"
+    if not mail.is_file():
+        raise NotReady("Die Mail zum Antrag (request/mail.txt) fehlt. Bitte gehen Sie einen Schritt weiter: Die App baut "
+                       "den Antrag dann neu.")
     mail.write_text(mail.read_text(encoding="utf-8").replace("<Issue-Link>", link), encoding="utf-8")
     s.approve("D", by=f.user, text="D freigegeben", note=f"gesendet: {link}")
     s.log(f"◆ D: Antrag gesendet, {link}")
