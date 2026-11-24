@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Befunde einer Gegenprüfung (App)",
+ "type": "object",
+ "required": ["befunde"],
+ "properties": {
+  "befunde": {
+   "type": "array",
+   "items": {
+    "type": "object", "required": ["art", "stelle", "regel", "text"],
+    "properties": {
+     "art": {"enum": ["fehler", "hinweis"]},
+     "stelle": {"type": "string", "minLength": 1, "description": "Datei und Ort, z. B. 'design.json: object_types[0]'"},
+     "regel": {"type": "string", "minLength": 1, "description": "verletzte Regel oder Angabe aus dem PRD"},
+     "text": {"type": "string", "minLength": 3}
+    }
+   }
+  }
+ }
+}

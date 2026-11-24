@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Eine Interview-Runde (Schritt 2, App)",
+ "type": "object",
+ "required": ["fertig", "fragen"],
+ "properties": {
+  "fertig": {"type": "boolean", "description": "true: alle Ablaufschritte und der Querschnitt sind geklärt"},
+  "schritt": {"type": "string", "description": "Ablaufschritt dieser Runde, z. B. '02 Synthese / Synthesis'"},
+  "verstanden": {"type": "string", "description": "Zusammenfassung der letzten Antworten in zwei, drei Sätzen"},
+  "fragen": {
+   "type": "array", "maxItems": 5,
+   "items": {
+    "type": "object", "required": ["id", "frage"],
+    "properties": {
+     "id": {"type": "string", "minLength": 1},
+     "frage": {"type": "string", "minLength": 3},
+     "vorschlag": {"type": "string", "description": "Antwortvorschlag der KI, wird als Vorschlag angezeigt"}
+    }
+   }
+  }
+ }
+}
