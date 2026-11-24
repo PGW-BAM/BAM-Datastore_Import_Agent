@@ -703,6 +703,10 @@ Die Qualitätsprüfung hat `openbis.py` in der Fassung oben zurückgewiesen; das
 Neue Schnittstelle für Task 5 und 7: `openbis.SessionExpired`, `openbis.plan_sha(datei)`, `Session.secret`,
 `can()["only_by_instance_role"]`; `run` wirft `backend.ToolError` mit einem Text, der gezeigt werden darf.
 
+Die Nachprüfung fand das Token auf keinem Weg mehr und zwei neue Lücken, die `cf26711` schließt: Ein Trockenlauf
+zählt nur für die Instanz, auf der er lief (`build.dryrun_instance`, `openbis.dry_run_current(ws, name, state)`), und ob
+eine Sitzung abgelaufen ist, fragt die App beim Server nach, statt es aus dem Wortlaut eines Fehlers zu schließen.
+
 Weiterhin nur an einer echten Instanz zu klären (Step 5): Antwortform und Erlaubnis von `searchRoleAssignments` für
 Nicht-Admins, `getSessionInformation` mit einem Token, der Wortlaut des Fehlers bei abgelaufener Sitzung, welche Rolle
 `createProjects` braucht.
@@ -1090,6 +1094,7 @@ class Flow:
     refresh_standard: Callable[[], standard.Update] | None = None   # None: work with the catalog that is there
     confirm_apply: bool = False
     notes: list[str] = field(default_factory=list)      # for the person since the last stop; the caller shows and clears them
+    relogin: str = ""                                   # the action for which a new sign-in was just asked
 
 
 def _done(s: State, n: int) -> bool:
@@ -1154,12 +1159,19 @@ def _need_session(f: Flow, action: str, text: str) -> Stop:
 
 def _openbis(f: Flow, action: str, confirmed: bool = False) -> tuple[int, str] | Stop:
     try:
-        return openbis.run(f.ctx.ws, f.ctx.name, action, f.session, f.ctx.state, confirmed=confirmed)
+        res = openbis.run(f.ctx.ws, f.ctx.name, action, f.session, f.ctx.state, confirmed=confirmed)
+        f.relogin = ""
+        return res
     except openbis.NotAllowed as e:
         return Stop("fehler", str(e))
     except openbis.SessionExpired as e:
         f.session.close()
         f.session = None
+        if f.relogin == action:          # a new sign-in did not help: do not ask again and again
+            f.relogin = ""
+            return Stop("fehler", "openBIS nimmt die Anmeldung für diese Aktion auch nach erneutem Anmelden nicht an. "
+                                  "Bitte prüfen Sie Ihr Token und wenden Sie sich sonst an das Data-Store-Team.")
+        f.relogin = action
         return _need_session(f, action, str(e))
     except backend.ToolError as e:      # openbis.run has struck the token out of this text
         return Stop("fehler", f"openBIS hat die Aktion nicht ausgeführt. VPN an? Instanz richtig?\n{e}")
@@ -1518,8 +1530,12 @@ def _s8(f: Flow) -> Stop | None:
             return stop
         b.update(structure=True, dryrun=False)
         _made(f, 8)
-    if b["dryrun"] and b.get("dryrun_sha") != openbis.plan_sha(p / "structure.json"):
-        b["dryrun"] = False                      # the list changed after the dry run: the person must see the new plan
+    if b["structure"] and not (p / "structure.json").is_file():
+        b.update(structure=False, dryrun=False)  # the list is gone: it is written again
+        s.data["gates"].pop("E", None)
+        return _s8(f)
+    if b["dryrun"] and not openbis.dry_run_current(f.ctx.ws, f.ctx.name, s):
+        b["dryrun"] = False                      # list, attached file or instance changed: the person must see the new plan
         s.data["gates"].pop("E", None)
     if not b["dryrun"]:
         if f.session is None:
@@ -1935,12 +1951,29 @@ def test_sending_names_the_real_reason_when_it_is_not_the_connection(root, openb
     flow.refresh_standard = lambda: standard.Update(fresh=False, ref="main", sha=std.sha, kind="build", reason=reason)
     with pytest.raises(steps.NotReady, match="lässt sich nicht auswerten"):
         steps.sent(flow, steps.ISSUES + "7")
+
+def test_a_second_expired_session_for_the_same_action_stops_asking(root, openbis, monkeypatch):
+    from bam_app import openbis as ob
+
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    kit.drive(flow, stop_at="E")
+
+    def expired(*args, **kw):
+        raise ob.SessionExpired("Die Anmeldung an openBIS ist abgelaufen. Bitte melden Sie sich erneut an.")
+
+    monkeypatch.setattr(ob, "run", expired)
+    first = steps._openbis(flow, "trockenlauf")
+    assert first.kind == "openbis" and flow.session is None      # sign in again
+    flow.session = kit.session(root, openbis)
+    second = steps._openbis(flow, "trockenlauf")
+    assert second.kind == "fehler" and "erneutem Anmelden" in second.text
 ```
 
 - [ ] **Step 2: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps_cases.py -q`
-Expected: `17 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
+Expected: `18 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
 
 - [ ] **Step 3: Commit**
 
