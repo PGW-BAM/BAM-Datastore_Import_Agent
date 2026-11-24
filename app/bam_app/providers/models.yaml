@@ -19,7 +19,9 @@ effort:                   # api_anthropic: output_config.effort
   schwer: high
 
 prices:                   # USD per million tokens [input, output]; only used for the cost limit of API providers
-  claude-haiku-5-5: [0.10, 0.50]
+  claude-haiku-5-5: [0.50, 2.50]   # the price above 100K prompt tokens (0.10/0.50 below): the safe side
   claude-sonnet-5-5: [2.00, 10.00]
   claude-opus-5-5: [4.00, 20.00]
   claude-fable-5-2: [8.00, 40.00]
+  claude-opus-4-8: [5.00, 25.00]   # opus-4-8 and opus-5: the targets of the server-side fallback
+  claude-opus-5: [5.00, 25.00]

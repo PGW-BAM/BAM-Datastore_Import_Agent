@@ -63,6 +63,11 @@ class Client:
 
 
 @pytest.fixture(autouse=True)
+def no_base_url_in_env(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def sdk(monkeypatch):
     """The adapter imports the anthropic package lazily. Tests put a stand-in with the error classes in its place."""
 
@@ -179,11 +184,13 @@ def test_probe(sdk):
 
 # --- additions: cost with caching, hostile server data, exceptions, key, time ---------------------------------------
 
-def test_cache_tokens_count_as_input_at_the_full_price(tmp_path):
+def test_cache_tokens_are_priced_as_the_api_bills_them(tmp_path):
     usage = NS(input_tokens=1000, output_tokens=100, cache_creation_input_tokens=2000, cache_read_input_tokens=3000)
     r = ApiAnthropic(client=Client(NS(content=[text()], stop_reason="end_turn", usage=usage))).run(stubs.task(tmp_path))
-    assert r.ok and r.cost == pytest.approx(6000 / 1e6 * 2.0 + 100 / 1e6 * 10.0)
-    assert json.loads(r.log.read_text(encoding="utf-8"))["input_tokens"] == 6000
+    weighted = 1000 + 1.25 * 2000 + 0.1 * 3000          # a cache write costs 1.25 times the input price, a read 0.1 times
+    assert r.ok and r.cost == pytest.approx(weighted / 1e6 * 2.0 + 100 / 1e6 * 10.0, abs=1e-4)
+    logged = json.loads(r.log.read_text(encoding="utf-8"))
+    assert (logged["input_tokens"], logged["cache_creation_input_tokens"], logged["cache_read_input_tokens"]) == (1000, 2000, 3000)
 
 
 def test_cost_uses_the_model_that_answered(tmp_path):
@@ -195,11 +202,14 @@ def test_cost_uses_the_model_that_answered(tmp_path):
     assert r.cost == pytest.approx(1000 / 1e6 * 2.0 + 100 / 1e6 * 10.0)
 
 
-def test_unknown_price_means_unknown_cost_and_no_cost_stop(tmp_path):
-    costly = [reply([use("liste", {})], "tool_use", inp=900_000, out=10_000, model="claude-neu-9") for _ in range(4)] + [reply([text()])]
-    r = ApiAnthropic(client=Client(*costly)).run(stubs.task(tmp_path, max_cost=0.01))
-    assert r.ok and r.cost is None
-    assert "unbekannt" in json.loads(r.log.read_text(encoding="utf-8"))["hinweis"]
+def test_unknown_price_means_unknown_cost_but_the_limit_still_holds(tmp_path):
+    pausing = [reply([text()], "pause_turn", inp=900_000, out=10_000, model="claude-neu-9") for _ in range(5)]
+    client = Client(*pausing)
+    r = ApiAnthropic(client=client).run(stubs.task(tmp_path, max_cost=2.0))
+    assert r.error is ProviderError.LIMIT and "Kosten" in r.message and r.cost is None and len(client.requests) == 1   # at the top price one turn is over 2 USD
+    assert "claude-neu-9" in json.loads(r.log.read_text(encoding="utf-8"))["hinweis"]
+    ok = ApiAnthropic(client=Client(reply([text()], model="claude-neu-9"))).run(stubs.task(tmp_path))
+    assert ok.ok and ok.cost is None
 
 
 @pytest.mark.parametrize("usage", [None, NS(), NS(input_tokens=None, output_tokens=None, cache_read_input_tokens=None),
@@ -308,7 +318,9 @@ def test_the_time_limit_is_looked_at_while_an_answer_streams(tmp_path, monkeypat
                 clock[0] += 20                  # a server that sends very slowly
                 yield NS(type="content_block_delta")
 
+        current_message_snapshot = NS(usage=NS(input_tokens=5000, output_tokens=700))
+
     client = Client(reply([use("liste", {})], "tool_use", inp=900_000, out=10_000), reply([text()]), stream=Slow)
     r = ApiAnthropic(client=client).run(stubs.task(tmp_path, time_limit=50))
     assert r.error is ProviderError.TIMEOUT and "Zeitgrenze" in r.message and len(client.requests) == 1
-    assert r.cost == 0.0                        # the answer was never received: nothing is counted
+    assert r.cost == pytest.approx(5000 / 1e6 * 2.0 + 700 / 1e6 * 10.0)     # the cut turn counts as far as it was seen

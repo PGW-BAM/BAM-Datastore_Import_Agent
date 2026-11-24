@@ -90,12 +90,34 @@ def effort(tier: str, table: dict | None = None) -> str:
     return (load() if table is None else table)["effort"][tier]
 
 
-def cost(model: str, input_tokens: int, output_tokens: int, table: dict | None = None) -> float | None:
+CACHE_WRITE = 1.25     # a cache write costs 1.25 times the input price, a cache read 0.1 times
+CACHE_READ = 0.1
+
+
+def cost(model: str, input_tokens: int, output_tokens: int, table: dict | None = None,
+         cache_write: int = 0, cache_read: int = 0) -> float | None:
     """USD, or None when the price of the model is not known (then only turns and time limit a run).
-    Token counts that are missing or below zero count as zero."""
+    cache_write and cache_read are input tokens written to or read from the prompt cache (billed at 1.25 and 0.1
+    times the input price). Token counts that are missing or below zero count as zero."""
     prices = (load() if table is None else table).get("prices") or {}
     price = prices.get(model) if isinstance(model, str) else None
     if not (isinstance(price, (list, tuple)) and len(price) == 2):
         return None
-    tokens_in, tokens_out = max(0, input_tokens or 0), max(0, output_tokens or 0)
+    tokens_in = max(0, input_tokens or 0) + CACHE_WRITE * max(0, cache_write or 0) + CACHE_READ * max(0, cache_read or 0)
+    tokens_out = max(0, output_tokens or 0)
     return round(tokens_in / 1e6 * price[0] + tokens_out / 1e6 * price[1], 4)
+
+
+def cost_bound(model: str, input_tokens: int, output_tokens: int, table: dict | None = None,
+               cache_write: int = 0, cache_read: int = 0) -> float:
+    """The cost for a limit: the price of the model, or, when it has none, the highest input and the highest output
+    price of the table (too high is the safe side: an unknown price never switches a limit off)."""
+    table = load() if table is None else table
+    known = cost(model, input_tokens, output_tokens, table, cache_write, cache_read)
+    if known is not None:
+        return known
+    prices = [p for p in (table.get("prices") or {}).values() if isinstance(p, (list, tuple)) and len(p) == 2]
+    if not prices:
+        return 0.0
+    top = {"prices": {"top": [max(p[0] for p in prices), max(p[1] for p in prices)]}}
+    return cost("top", input_tokens, output_tokens, top, cache_write, cache_read)
