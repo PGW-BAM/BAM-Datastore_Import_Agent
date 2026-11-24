@@ -38,3 +38,8 @@ def name() -> str:
 def openbis(root):
     """A fake openBIS that already has the requested types and the inventory objects."""
     return fake_instance(root)
+
+
+@pytest.fixture
+def openbis_fake(openbis):
+    return openbis
