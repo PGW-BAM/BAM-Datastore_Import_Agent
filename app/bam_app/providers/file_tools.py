@@ -23,7 +23,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .base import Task
+from .base import Task, is_link
 
 READ_LINES = 400       # default and maximum per call
 LINE_CHARS = 2000
@@ -76,15 +76,7 @@ def kickoff(task: Task) -> str:
     return task.instructions.read_text(encoding="utf-8")
 
 
-def _is_link(path) -> bool:
-    """A symbolic link, a Windows junction or any other reparse point."""
-    try:
-        st = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False                   # nothing there (yet): a declared output that is not written is no link
-    except OSError:
-        return True                    # cannot be examined: refuse rather than follow
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+_is_link = is_link      # one definition, in base
 
 
 def _plain(path) -> bool:
