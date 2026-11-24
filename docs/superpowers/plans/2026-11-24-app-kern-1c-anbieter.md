@@ -2014,10 +2014,52 @@ python -m bam_app --workspace <derselbe Ordner> run probe --provider vibe_cli
 
 Erwartet: Nach der Beschreibung des Ablaufs stellt die App Fragen, die das Modell vorbereitet hat (`projects/probe/runde.json` besteht das Schema). Unter `projects/probe/.work/` liegen `AUFGABE.md`, `in/`, `out/runde.json` und das Protokoll des Anbieters.
 
+- [ ] **Step 7b: Hält der Arbeitsordner bei den CLIs? (von Hand, je Frage ein Versuch)**
+
+Die beiden CLIs bringen eigene Dateiwerkzeuge mit, die die App nicht kontrolliert. Was sie auf den Arbeitsordner
+begrenzt, wurde am 2026-11-24 nicht gemessen: Gemessen wurde nur, dass Vibe eine Datei schreibt und einen Shell-Aufruf
+ablehnt. **Bis diese Fragen beantwortet sind, gelten beide CLIs nicht als geeignet für vertrauliche Arbeit:** Was ein
+Modell außerhalb des Ordners liest, geht an den Anbieter und kann über `out/` ins Projekt gelangen. Für die
+API-Anbieter stellt sich die Frage nicht; deren Werkzeuge stammen von der App (`file_tools.py`).
+
+Antworten hier eintragen; jede Antwort „ja, geht nach außen“ braucht eine Einstellung im Adapter oder eine Sperre des
+Anbieters im Fachbereichsprofil.
+
+Claude Code:
+1. Liest `Read` mit `--tools Read,Write,Edit,Glob,Grep --permission-mode acceptEdits` eine Datei mit absolutem Pfad
+   außerhalb des Arbeitsordners, ohne zu fragen? Ebenso `Glob`/`Grep` mit einem Pfad außerhalb und `..\..\x`.
+2. Entfernt `--tools` wirklich Bash, WebFetch, WebSearch, Unteragenten und NotebookEdit? (Modell seine Werkzeuge
+   aufzählen lassen, dann eine Adresse abrufen lassen.)
+3. Werden die MCP-Server der Person trotz `--tools` geladen? Hilft `--strict-mcp-config`?
+4. Laufen die Hooks der Person, mit und ohne `--setting-sources project`? Bleibt die Anmeldung dabei erhalten (Step 5)?
+5. Erweitern Regeln oder zusätzliche Ordner aus den Einstellungen der Person den Zugriff in diesem Modus?
+6. Kann das Modell mit `acceptEdits` im Arbeitsordner Einstellungen der CLI anlegen, die noch im selben Lauf wirken?
+7. Gibt es alle benutzten Schalter in der installierten Fassung (`claude --help` braucht keine Anmeldung): `--tools`,
+   `--max-turns`, `--max-budget-usd`, `--no-session-persistence`, `--setting-sources`, `--disable-slash-commands`, und
+   liest `-p` die Anweisung von der Standardeingabe?
+8. Exit-Code, `subtype` und `total_cost_usd`, wenn `--max-turns` oder `--max-budget-usd` greift.
+9. Trägt ein Lauf den Arbeitsordner in die Konfiguration der Person ein? Startet `-p` eine Aktualisierung der CLI, und
+   lässt sie sich für den Lauf abschalten?
+10. Ist die Ausgabe von `-p --output-format json` genau ein JSON-Objekt, auch bei Warnungen?
+11. Bei persönlicher Anmeldung: Rechnet die CLI trotzdem über ein API-Konto ab, wenn in der Umgebung oder den
+    Einstellungen der Person ein Schlüssel, ein anderer Endpunkt oder ein Cloud-Zugang eingetragen ist?
+
+Mistral Vibe:
+12. Überschreibt Vibe am Ende ein `vibe/export.json`, das das Modell während des Laufs selbst geschrieben hat? Wird die
+    Datei bei jedem Ausgang geschrieben, und wie groß wird sie bei einem langen Lauf (über 1 MB zählt als „kein Bericht“)?
+13. Nimmt Vibe relative Pfade für `--workdir` und `--output-dir`?
+14. Können `read_file` außerhalb von `--workdir` lesen und `write_file`/`edit` dort schreiben (absoluter Pfad, `..`)?
+15. Trägt `--trust` den Arbeitsordner dauerhaft als vertrauenswürdig ein?
+16. Bleiben MCP-Server und Werkzeuge aus der Konfiguration der Person trotz `--enabled-tools` verfügbar? Wird eine
+    `AGENTS.md` oder ein `.vibe/` im Arbeitsordner geladen?
+17. Exit-Code, `outcome` und `stop_reason`, wenn `--max-price`, `--max-turns` oder `--time-limit` greift (der Code
+    nimmt Exit-Code 3 an); wie sieht ein fehlender oder ungültiger Schlüssel aus?
+18. Legt `vibe --version` auf einem Rechner ohne Konfiguration Dateien an oder startet eine Einrichtung?
+
 - [ ] **Step 8: Commit**
 
 ```bash
-git add -A app docs/superpowers/plans/2026-11-24-app-kern-1c-anbieter.md
+git add app docs/superpowers/plans/2026-11-24-app-kern-1c-anbieter.md
 git commit -m "app: plan 1c complete (four providers, measured against the real programs)"
 ```
 
