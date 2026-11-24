@@ -16,6 +16,8 @@ SPLIT = frozenset({"struktur", "datenmodell", "objektliste"})
 
 
 def tier(task_id: str, size: str) -> str:
+    if size not in FACTOR:
+        raise KeyError(size)
     base = BASE[task_id]
     return "schwer" if size == "groß" and base == "mittel" else base
 
@@ -31,4 +33,6 @@ def needs_review(task_id: str, size: str) -> bool:
 
 
 def is_split(task_id: str, size: str) -> bool:
+    if size not in FACTOR:
+        raise KeyError(size)
     return size == "groß" and task_id in SPLIT

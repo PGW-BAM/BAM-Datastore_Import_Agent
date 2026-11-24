@@ -14,7 +14,11 @@ def _rank(n: int, bounds: tuple[int, int]) -> int:
 def measure(requirements: dict) -> dict:
     steps = requirements.get("workflow_steps") or []
     values = sum(len(s.get("data_items") or []) for s in steps)
-    new = requirements.get("new_objects", "nein")
+    new = requirements.get("new_objects")
+    if new is None:
+        new = "nein"        # files from before this field existed
+    if new not in NEW_OBJECTS:
+        raise ValueError(f"new_objects: unbekannter Wert {new!r} (erlaubt: nein, ja, mehrfach)")
     rank = max(_rank(len(steps), BOUNDS["steps"]), _rank(values, BOUNDS["values"]), NEW_OBJECTS[new])
     return {"class": ORDER[rank], "measured": ORDER[rank], "steps": len(steps), "values": values,
             "new_objects": new, "set_by": "app"}
@@ -22,6 +26,8 @@ def measure(requirements: dict) -> dict:
 
 def adjust(size: dict, direction: int) -> dict:
     """The person moves the class by one. Never more than one class away from what was measured."""
+    if direction not in (-1, 1):
+        raise ValueError("Die Größe lässt sich nur um genau eine Klasse ändern.")
     measured = ORDER.index(size["measured"])
     target = min(max(ORDER.index(size["class"]) + direction, 0), len(ORDER) - 1)
     if abs(target - measured) > 1:

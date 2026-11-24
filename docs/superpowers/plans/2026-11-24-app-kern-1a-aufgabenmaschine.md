@@ -2084,10 +2084,23 @@ def test_provider_failure_stops_at_once(root, name):
     assert not res.ok and res.provider_error is ProviderError.LIMIT and res.errors == ["Kontingent verbraucht"] and res.runs == 1
 
 
-def test_missing_required_input(root, name):
+def test_missing_input_is_a_setup_problem_not_a_crash(root, name):
     spec = TaskSpec(id="prd", inputs=("gibt_es_nicht.md",), outputs=("note.md",))
-    with pytest.raises(FileNotFoundError, match="gibt_es_nicht.md"):
-        run_task(make_ctx(root, name, writes("ok")), spec)
+    ctx = make_ctx(root, name, writes("ok"))
+    res = run_task(ctx, spec)
+    assert not res.ok and res.setup_problem and res.runs == 0 and "gibt_es_nicht.md" in res.errors[0]
+    assert ctx.provider.calls == []
+    res = run_task(ctx, SPEC, extra={"vorprojekt/design.json": ctx.pdir / "fehlt.json"})
+    assert res.setup_problem and "vorprojekt/design.json" in res.errors[0] and ctx.provider.calls == []
+
+
+def test_provider_that_raises_is_a_failed_run(root, name):
+    def boom(task):
+        raise RuntimeError("Verbindung getrennt")
+
+    res = run_task(make_ctx(root, name, boom), SPEC)
+    assert not res.ok and res.provider_error is ProviderError.OTHER and res.runs == 1
+    assert "Verbindung getrennt" in res.errors[0] and not res.setup_problem
 
 
 def test_feedback_revises_the_existing_result(root, name):
@@ -2162,7 +2175,7 @@ from typing import Callable
 
 from . import backend, tiers, validators
 from . import profile as profiles
-from .providers.base import Provider, ProviderError, Task
+from .providers.base import Provider, ProviderError, RunResult, Task
 from .state import State
 from .validators import RunDirs
 from .workspace import Workspace
@@ -2259,7 +2272,7 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
         if not src.is_file():
             if optional:
                 continue
-            raise FileNotFoundError(f"{spec.id}: Eingabe fehlt: {rel}")
+            raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
         dst = work / "in" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst)
@@ -2267,6 +2280,8 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
         dst = work / "in" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, Path):
+            if not content.is_file():
+                raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
             shutil.copy(content, dst)
         else:
             dst.write_text(content if isinstance(content, str) else json.dumps(content, indent=1, ensure_ascii=False),
@@ -2311,7 +2326,11 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
               seed_project: bool = False) -> Path | None:
     """One provider run. Returns its out/ folder, or None when the provider failed (res says why)."""
     work = _workdir(ctx.pdir, spec.id)
-    _fill(ctx, spec, work, extra, feedback)
+    try:
+        _fill(ctx, spec, work, extra, feedback)
+    except FileNotFoundError as e:      # the project is not ready for this task: nothing a provider could do
+        res.errors, res.setup_problem = [str(e)], True
+        return None
     if seed is not None:
         shutil.copytree(seed, work / "out", dirs_exist_ok=True)
     elif seed_project:
@@ -2323,7 +2342,11 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
     turns, cost, seconds = tiers.limits(tier, size)
     task = Task(id=spec.id, part=part.label, workdir=work, instructions=work / "AUFGABE.md", writable=spec.writable,
                 tier=tier, max_turns=turns, max_cost=cost, time_limit=seconds)
-    r = ctx.provider.run(task, ctx.on_event)
+    try:
+        r = ctx.provider.run(task, ctx.on_event)
+    except Exception as e:  # noqa: BLE001 - a failing adapter must not take the app down
+        r = RunResult(ok=False, error=ProviderError.OTHER,
+                      message=f"Der KI-Anbieter ist mit einem Fehler abgebrochen ({type(e).__name__}: {e}).")
     res.runs += 1
     res.workdirs.append(work)
     res.cost += r.cost or 0.0
@@ -2381,7 +2404,7 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks.py -q`
-Expected: `12 passed`
+Expected: `13 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2508,7 +2531,7 @@ ersetzen durch
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks_split.py app/tests/test_tasks.py -q`
-Expected: `16 passed`
+Expected: `17 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2705,7 +2728,7 @@ und am Ende von `run_task` vor `ctx.state.log(...)` einfügen:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks_review.py app/tests/test_tasks_split.py app/tests/test_tasks.py -q`
-Expected: `22 passed`
+Expected: `23 passed`
 
 - [ ] **Step 5: Commit**
 

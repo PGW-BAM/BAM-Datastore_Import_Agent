@@ -27,3 +27,21 @@ def test_review_and_split(task, size, review, split):
 def test_unknown_task_is_an_error():
     with pytest.raises(KeyError):
         tiers.tier("gibt_es_nicht", "klein")
+
+
+def test_rounding_and_the_raised_tier():
+    assert tiers.limits("leicht", "mittel") == (22, 0.75, 450)
+    assert tiers.limits(tiers.tier("abgleich", "groß"), "groß") == (180, 18.0, 5400)
+
+
+def test_unknown_size_is_refused_everywhere():
+    for call in (lambda: tiers.tier("prd", "riesig"), lambda: tiers.limits("mittel", "riesig"),
+                 lambda: tiers.needs_review("struktur", "riesig"), lambda: tiers.is_split("struktur", "riesig")):
+        with pytest.raises(KeyError):
+            call()
+
+
+def test_exactly_the_ten_tasks_have_a_tier():
+    assert sorted(tiers.BASE) == ["abgleich", "anforderungen", "antragstexte", "datenmodell", "interview_runde",
+                                  "inventar_auswertung", "nachfrage", "objektliste", "prd", "struktur"]
+    assert set(tiers.BASE.values()) == set(tiers.TIERS)

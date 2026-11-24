@@ -17,6 +17,9 @@ def req(steps, values_per_step, new="nein"):
     (9, 9, "nein", "groß"),        # 81 values
     (3, 2, "ja", "mittel"),        # new objects appear
     (3, 2, "mehrfach", "groß"),
+    (5, 5, "nein", "klein"),       # 25 values
+    (2, 13, "nein", "mittel"),     # 26 values
+    (8, 10, "nein", "mittel"),     # 80 values
 ])
 def test_class_is_the_highest_of_the_criteria(steps, per_step, new, expected):
     size = sizing.measure(req(steps, per_step, new))
@@ -40,3 +43,14 @@ def test_never_more_than_one_class_away_from_the_count():
     assert one_up["class"] == "mittel"
     with pytest.raises(ValueError):
         sizing.adjust(one_up, +1)                              # "groß" would be two classes above the counted "klein"
+
+
+def test_unknown_input_is_refused_and_an_old_file_without_new_objects_counts_as_nein():
+    assert sizing.measure({"workflow_steps": [{"no": "01"}]})["new_objects"] == "nein"
+    assert sizing.measure({"workflow_steps": [{"no": "01", "data_items": None}], "new_objects": None})["values"] == 0
+    with pytest.raises(ValueError, match="vielleicht"):
+        sizing.measure({"workflow_steps": [], "new_objects": "vielleicht"})
+    size = sizing.measure(req(7, 1))
+    for bad in (0, 2, -3):
+        with pytest.raises(ValueError):
+            sizing.adjust(size, bad)
