@@ -61,3 +61,8 @@ def test_replay_skips_what_the_source_does_not_have_and_cost_is_unknown(tmp_path
     task = make_task(tmp_path)
     r = FakeProvider(replay(tmp_path / "src")).run(task)
     assert r.ok and r.cost is None and list(task.out.iterdir()) == []
+
+
+def test_scrub_env_drops_every_openbis_or_pybis_variable():
+    env = {"OPENBIS_PAT": "a", "pybis_token": "b", "My_OpenBIS_Url": "c", "PATH": "p"}
+    assert scrub_env(env, personal_account=False) == {"PATH": "p"}

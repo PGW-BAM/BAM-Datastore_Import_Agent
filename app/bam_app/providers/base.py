@@ -70,7 +70,8 @@ class Provider(Protocol):
 
 
 def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = ()) -> dict:
-    """Environment for a CLI subprocess: never the openBIS token; no API key when the personal login is meant.
-    Names are compared without regard to case, as Windows does."""
-    drop = {"OPENBIS_TOKEN"} | ({k.upper() for k in key_vars} if personal_account else set())
-    return {k: v for k, v in env.items() if k.upper() not in drop}
+    """Environment for a CLI subprocess: nothing that belongs to openBIS or pybis (token, personal access token, ...);
+    no API key when the personal login is meant. Names are compared without regard to case, as Windows does."""
+    drop = {k.upper() for k in key_vars} if personal_account else set()
+    return {k: v for k, v in env.items()
+            if k.upper() not in drop and "OPENBIS" not in k.upper() and "PYBIS" not in k.upper()}
