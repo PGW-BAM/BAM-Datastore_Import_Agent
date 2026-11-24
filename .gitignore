@@ -31,3 +31,5 @@ presentation/poster/render/
 # app: work folders of AI tasks and project locks
 .work/
 .lock
+status.json.bak
+status.json.tmp

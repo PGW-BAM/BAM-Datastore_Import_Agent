@@ -1,40 +1,93 @@
-"""Project state: status.json is the truth, STATUS.md is written from it (same table as variant 2)."""
+"""Project state: status.json is the truth, STATUS.md is written from it (same table as variant 2).
+
+Whoever calls save() must hold the project lock (Workspace.lock): the file is replaced as a whole.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import time
 from datetime import date
 from pathlib import Path
 
 FILE = "status.json"
+VERSION = 1
 GATES = ("A", "B", "C", "D", "E")
-ROWS = (1, 2, "A", 3, 4, "B", 5, "C", 6, "D", 7, 8, "E")
+ROWS = (1, 2, "A", 3, 4, "B", 5, "C", 6, "D", 7, "E", 8)
 STEP_TITLES = {1: "Standard laden", 2: "Interview → PRD", 3: "Ist-Stand der Instanz", 4: "Struktur entwerfen",
                5: "Abgleich", 6: "Antrag gebaut", 7: "Lieferung geprüft", 8: "Struktur anlegen"}
 GATE_TITLES = {"A": "PRD freigegeben", "B": "Struktur bestätigt", "C": "NEU geprüft", "D": "Antrag gesendet",
                "E": "Trockenlauf freigegeben"}
 GATE_FILES = {"A": ["prd.md"], "B": ["design.json"], "C": ["gap-report.md", "spec.json"],
               "D": ["request/issue.md"], "E": ["structure.json"]}
-# a file that exists means the project got at least this far (projects coming from variant 2)
-STEP_OF_FILE = (("prd.md", 3), ("design.json", 5), ("gap-report.md", 6), ("spec.json", 7), ("structure.json", 8))
+# a result file that exists was produced by this step; for projects from variant 2, and only a suggestion
+STEP_OF_FILE = (("prd.md", 2), ("design.json", 4), ("gap-report.md", 5), ("spec.json", 6))
+TEMPLATE_MARKS = ("<Titel>", "<Datum>", "<Fachbereich>")     # a file that still has these is an unfilled template
+TEXT_SUFFIXES = (".md", ".json", ".txt", ".yaml", ".py")
+_APPROVAL = (r"\s*(?:◆\s*)?(?:(?:Prüfpunkt|Gate|Checkpoint)\s+)?{gate}\s*:?\s*(?:ist\s+)?(?:freigegeben|approved)"
+             r"\s*(?:\(\s*(?:Variante|variant)\s+(\w+)\s*\))?\s*[.!]?\s*")
 
 
 class NotApproval(ValueError):
-    """The text is a change request, not an approval."""
+    """The text is a change request or a conditional approval, not an approval."""
+
+
+class NothingToApprove(ValueError):
+    """A file the checkpoint covers does not exist."""
+
+
+class StateError(RuntimeError):
+    """status.json cannot be used. The message is written for the person."""
 
 
 def sha(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    """Hash of what a file says. Text files are hashed in a normal form, so that an approval does not go stale when
+    git or an editor only changes line endings, adds a byte order mark or re-indents JSON."""
+    path = Path(path)
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        data = data.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        if path.suffix.lower() == ".json":
+            try:
+                data = json.dumps(json.loads(data), sort_keys=True, ensure_ascii=False).encode("utf-8")
+            except ValueError:
+                pass      # not valid JSON: hash the text as it is
+    return "sha256n:" + hashlib.sha256(data).hexdigest()
+
+
+def _match(gate: str, text: str):
+    if gate not in GATES:
+        return None
+    return re.fullmatch(_APPROVAL.format(gate=gate), text or "", re.IGNORECASE)
 
 
 def is_approval(gate: str, text: str) -> bool:
-    return bool(re.match(rf"\s*{gate}\s+(freigegeben|approved)\b", text or "", re.IGNORECASE))
+    """True only for a plain approval of this checkpoint, e.g. "A freigegeben", "B approved (variant A)".
+    Anything added to it ("..., aber bitte ...") makes it a change request."""
+    return _match(gate, text) is not None
+
+
+def approval_variant(gate: str, text: str) -> str | None:
+    m = _match(gate, text)
+    return m.group(1) if m else None
 
 
 def _today() -> str:
     return date.today().isoformat()
+
+
+def _cell(text) -> str:
+    """Text for one Markdown table cell or list line."""
+    return " ".join(str(text or "").split()).replace("|", "\\|")
+
+
+def _blank() -> dict:
+    return {"version": VERSION, "step": 1, "steps": {}, "gates": {}, "provider": None, "size": None,
+            "precedent": None, "deviations": [], "notes": {}, "log": []}
 
 
 class State:
@@ -44,44 +97,95 @@ class State:
 
     @classmethod
     def new(cls, pdir: Path) -> "State":
-        return cls(pdir, {"version": 1, "step": 1, "steps": {}, "gates": {}, "provider": None, "size": None,
-                          "precedent": None, "deviations": [], "notes": {}, "log": []})
+        return cls(pdir, _blank())
 
     @classmethod
     def load(cls, pdir: Path) -> "State | None":
+        """The state of a project, or None when it has none yet. A damaged file falls back to the last good copy."""
         path = Path(pdir) / FILE
-        return cls(pdir, json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+        if not path.exists():
+            return None
+        data = None
+        for candidate in (path, Path(pdir) / (FILE + ".bak")):
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(loaded, dict):
+                data = loaded
+                break
+        if data is None:
+            raise StateError(f"Der Stand des Projekts ({path}) ist beschädigt, und es gibt keine lesbare Sicherung.")
+        if data.get("version", 1) > VERSION:
+            raise StateError("Dieses Projekt wurde mit einer neueren Version der App bearbeitet. Bitte die App aktualisieren.")
+        for key, value in _blank().items():
+            data.setdefault(key, value)
+        return cls(pdir, data)
 
     def save(self) -> None:
+        """Write status.json (replaced in one step, the previous one kept as .bak) and STATUS.md.
+        The caller holds the project lock."""
         self.data["step"] = self.step
-        (self.pdir / FILE).write_text(json.dumps(self.data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        (self.pdir / "STATUS.md").write_text(self.status_md(), encoding="utf-8")
+        path, tmp = self.pdir / FILE, self.pdir / (FILE + ".tmp")
+        tmp.write_text(json.dumps(self.data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        if path.exists():
+            shutil.copyfile(path, self.pdir / (FILE + ".bak"))
+        for attempt in range(5):          # Windows: a virus scanner may hold the file for a moment
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1)
+        (self.pdir / "STATUS.md").write_text(self.status_md(), encoding="utf-8", newline="\n")
+
+    def _closed(self, n: int) -> bool:
+        return self.data["steps"].get(str(n), {}).get("state") in ("done", "skipped")
+
+    @property
+    def finished(self) -> bool:
+        return all(self._closed(n) for n in range(1, 9))
 
     @property
     def step(self) -> int:
-        """The first step that is neither done nor skipped (8 when everything is done)."""
-        for n in range(1, 9):
-            if self.data["steps"].get(str(n), {}).get("state") not in ("done", "skipped"):
-                return n
-        return 8
+        """The first step that is neither done nor skipped; 8 also when everything is done (see finished)."""
+        return next((n for n in range(1, 9) if not self._closed(n)), 8)
 
     def step_done(self, n: int, note: str = "", skipped: bool = False) -> None:
         self.data["steps"][str(n)] = {"state": "skipped" if skipped else "done", "date": _today(), "note": note}
 
-    def approve(self, gate: str, by: str, text: str, variant: str | None = None) -> None:
+    def approve(self, gate: str, by: str, text: str, variant: str | None = None, note: str = "",
+                allow_missing: bool = False) -> None:
+        """Record an approval with the hashes of the files it covers.
+
+        allow_missing: only for projects taken over from variant 2. A file that is missing then is recorded as
+        missing, and the approval goes stale as soon as the file appears.
+        """
         if not is_approval(gate, text):
             raise NotApproval(text)
-        files = {rel: sha(self.pdir / rel) for rel in GATE_FILES[gate] if (self.pdir / rel).is_file()}
+        files = {rel: (sha(self.pdir / rel) if (self.pdir / rel).is_file() else None) for rel in GATE_FILES[gate]}
+        missing = [rel for rel, h in files.items() if h is None]
+        if missing and not allow_missing:
+            raise NothingToApprove(f"Prüfpunkt {gate} lässt sich nicht freigeben: {', '.join(missing)} fehlt.")
         self.data["gates"][gate] = {"state": "approved", "date": _today(), "by": by, "text": text.strip(),
-                                    "variant": variant, "files": files}
+                                    "variant": variant or approval_variant(gate, text), "note": note, "files": files}
 
     def skip_gate(self, gate: str, reason: str) -> None:
         self.data["gates"][gate] = {"state": "skipped", "date": _today(), "reason": reason}
 
     def stale_files(self, gate: str) -> list[str]:
+        """Files that changed, disappeared or newly appeared since the approval."""
         g = self.data["gates"].get(gate) or {}
-        return [rel for rel, h in (g.get("files") or {}).items()
-                if not (self.pdir / rel).is_file() or sha(self.pdir / rel) != h]
+        out = []
+        for rel, h in (g.get("files") or {}).items():
+            path = self.pdir / rel
+            if h is None:
+                if path.is_file():
+                    out.append(rel)
+            elif not path.is_file() or sha(path) != h:
+                out.append(rel)
+        return out
 
     def gate(self, gate: str) -> str:
         """offen | freigegeben | veraltet | entfällt"""
@@ -107,35 +211,56 @@ class State:
             if isinstance(row, int):
                 s = self.data["steps"].get(str(row), {})
                 stand = {"done": "erledigt", "skipped": "entfällt"}.get(s.get("state"), "offen")
-                lines.append(f"| {row} | {STEP_TITLES[row]} | {stand} | {s.get('date', '')} | {s.get('note', '')} |")
+                lines.append(f"| {row} | {STEP_TITLES[row]} | {stand} | {s.get('date', '')} | {_cell(s.get('note'))} |")
             else:
                 g = self.data["gates"].get(row, {})
-                note = f"„{g['text']}“ ({g.get('by', '')})" if g.get("text") else g.get("reason", "")
+                note = f"„{_cell(g['text'])}“ ({_cell(g.get('by'))})" if g.get("text") else _cell(g.get("reason"))
+                if g.get("note"):
+                    note += f", {_cell(g['note'])}"
                 lines.append(f"| ◆ {row} | {GATE_TITLES[row]} | {self.gate(row)} | {g.get('date', '')} | {note} |")
         if self.data["deviations"]:
             lines += ["", "## Abweichungen von Empfehlungen des Fachbereichs", ""]
-            lines += [f"- {d['date']}: {d['setting']}: empfohlen {d['recommended']}, gewählt {d['chosen']}. {d['reason']}"
-                      for d in self.data["deviations"]]
-        lines += ["", "## Verlauf", ""] + [f"- {e['date']}: {e['text']}" for e in reversed(self.data["log"])]
+            lines += [f"- {d['date']}: {_cell(d['setting'])}: empfohlen {_cell(d['recommended'])}, gewählt "
+                      f"{_cell(d['chosen'])}. {_cell(d['reason'])}" for d in self.data["deviations"]]
+        lines += ["", "## Verlauf", ""] + [f"- {e['date']}: {_cell(e['text'])}" for e in reversed(self.data["log"])]
         return "\n".join(lines) + "\n"
 
 
 def detect(pdir: Path) -> dict:
-    """For a project without status.json: which files are there, which step that suggests."""
+    """For a project without status.json: which result files are there, and which steps that suggests.
+
+    Only a suggestion: the person confirms what counts as done. A file that still is an unfilled template does not
+    count. structure.json is reported, but suggests no step (it is built inside step 8).
+    """
     pdir = Path(pdir)
-    files = {rel: (pdir / rel).is_file() for rel, _ in STEP_OF_FILE}
-    step = max([n for rel, n in STEP_OF_FILE if files[rel]], default=1)
-    return {"files": files, "step": step}
+
+    def real(rel: str) -> bool:
+        path = pdir / rel
+        if not path.is_file():
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return not any(mark in text for mark in TEMPLATE_MARKS)
+
+    files = {rel: real(rel) for rel, _ in STEP_OF_FILE}
+    files["structure.json"] = (pdir / "structure.json").is_file()
+    steps = sorted({n for rel, n in STEP_OF_FILE if files[rel]})
+    return {"files": files, "steps": [1] + steps if steps else []}
 
 
-def adopt(pdir: Path, approved: list[str], by: str) -> State:
-    """Take over a project from variant 2. The person says which checkpoints count as approved."""
+def adopt(pdir: Path, steps: list[int], approved: list[str], by: str) -> State:
+    """Take over a project from variant 2. The person says which steps are done and which checkpoints count as
+    approved. The STATUS.md the agents wrote is kept as STATUS.variante2.md."""
+    pdir = Path(pdir)
+    if (pdir / FILE).exists():
+        raise FileExistsError(f"{pdir.name} hat schon einen Stand der App (status.json).")
+    old = pdir / "STATUS.md"
+    if old.is_file():
+        shutil.copyfile(old, pdir / "STATUS.variante2.md")
     s = State.new(pdir)
-    step = detect(pdir)["step"]
-    for n in range(1, step):
+    for n in sorted(steps):
         s.step_done(n, "übernommen aus Variante 2")
     for gate in approved:
-        s.approve(gate, by=by, text=f"{gate} freigegeben (übernommen aus Variante 2)")
-    s.log("Projekt aus Variante 2 übernommen")
+        s.approve(gate, by=by, text=f"{gate} freigegeben", note="übernommen aus Variante 2", allow_missing=True)
+    s.log("Projekt aus Variante 2 übernommen" + ("; der bisherige Stand liegt in STATUS.variante2.md" if old.is_file() else ""))
     s.save()
     return s
