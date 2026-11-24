@@ -216,12 +216,11 @@ def test_password_login_keeps_the_session_token_as_secret(monkeypatch):
 
 
 def test_instance_address_with_credentials_is_refused_before_contact(monkeypatch):
-    def connect(url, token):
-        raise AssertionError("must not be contacted")
-
-    monkeypatch.setattr(backend.bridge, "connect", connect)
+    contacted = []
+    monkeypatch.setattr(backend.bridge, "connect", lambda url, token: contacted.append(url))
     with pytest.raises(openbis.LoginError):
         openbis.login("https://anna:pw@playground.datastore.bam.de", token="irgendein-token")
+    assert contacted == []
 
 
 def test_repr_of_a_session_shows_nothing_secret():
@@ -301,9 +300,13 @@ def _foreign_collection(d):
 @pytest.mark.parametrize("action", ["trockenlauf", "anlegen"])
 def test_only_the_projects_own_space_and_project(root, name, openbis_fake, change, action):
     ws, state, s, calls = ready(root, name, openbis_fake)
+    if action == "anlegen":
+        openbis.run(ws, name, "trockenlauf", s, state)      # a recorded dry run, so that the target check is reached
     edit_structure(ws, name, change)
+    if action == "anlegen":
+        state.data["build"]["dryrun_sha"] = openbis.plan_sha(ws.project_dir(name) / "structure.json")
     state.approve("E", by="anna", text="E freigegeben")
-    with pytest.raises(NotAllowed):
+    with pytest.raises(NotAllowed, match="im eigenen Projekt"):
         openbis.run(ws, name, action, s, state, confirmed=True)
     assert not [c for c in calls if c.startswith("create")]
 
@@ -359,3 +362,172 @@ def test_rights_that_come_only_from_an_instance_role():
     assert inst["create_project"] and inst["only_by_instance_role"]
     user = openbis.can([r("USER", "SPACE", "ANNA")], "ANNA", "/ANNA/X")
     assert not user["create_project"] and user["create_objects"]
+
+
+# ---------------------------------------------------------------------------------------------- second pass
+
+
+def test_a_dry_run_counts_only_for_its_own_instance(root, name, openbis_fake):
+    ws, state, s, calls = ready(root, name, openbis_fake)
+    openbis.run(ws, name, "trockenlauf", s, state)
+    assert openbis.dry_run_current(ws, name, state) is True
+    yaml_file = ws.project_dir(name) / "project.yaml"
+    yaml_file.write_text(yaml_file.read_text(encoding="utf-8").replace(
+        "https://playground.datastore.bam.de", "https://main.datastore.bam.de"), encoding="utf-8")
+    state.approve("E", by="anna", text="E freigegeben")
+    assert openbis.dry_run_current(ws, name, state) is False
+    main = Session(instance="https://main.datastore.bam.de", call=s.call, user="anna")
+    with pytest.raises(NotAllowed, match="Trockenlauf"):
+        openbis.run(ws, name, "anlegen", main, state, confirmed=True)
+    assert not [c for c in calls if c.startswith("create")]
+
+
+def _probe_session(root, name, failure, probe):
+    """A session whose actions fail with `failure` and whose who-am-I question is answered by `probe`."""
+    ws = Workspace(root)
+
+    def call(method, *params):
+        if method == "getSessionInformation":
+            if isinstance(probe, Exception):
+                raise probe
+            return probe
+        raise RuntimeError(failure)
+
+    return ws, Session(instance=ws.load(name)["instance"], call=call, user="anna", secret=SECRET)
+
+
+def test_a_failure_with_the_word_session_in_the_output_is_not_an_expired_session(root, name, monkeypatch):
+    ws = Workspace(root)
+
+    def bridge_run(*a, **k):
+        raise backend.ToolError("angelegt: MESS_SESSION_03\nRuntimeError: Invalid value for property NOTES")
+
+    monkeypatch.setattr(backend, "bridge_run", bridge_run)
+    s = Session(instance=ws.load(name)["instance"], call=lambda m, *p: {"userName": "anna"}, user="anna", secret=SECRET)
+    with pytest.raises(backend.ToolError) as ei:
+        openbis.run(ws, name, "lesen", s, State.new(ws.project_dir(name)))
+    assert not isinstance(ei.value, openbis.SessionExpired)
+    no_trace(ei.value)
+
+
+@pytest.mark.parametrize("failure, probe, expected", [
+    (f"Fehler mit {SECRET}", None, openbis.SessionExpired),
+    ("Session is no longer valid. Please log in again.", ConnectionError("VPN"), openbis.SessionExpired),
+    ("ConnectionError: VPN", ConnectionError("VPN"), backend.ToolError),
+])
+def test_an_expired_session_is_asked_of_the_server(root, name, failure, probe, expected):
+    ws, s = _probe_session(root, name, failure, probe)
+    with pytest.raises(Exception) as ei:
+        openbis.run(ws, name, "lesen", s, State.new(ws.project_dir(name)))
+    assert type(ei.value) is expected
+    assert SECRET not in str(ei.value)
+    no_trace(ei.value)
+
+
+def test_a_missing_structure_file_is_a_marker_and_not_a_current_dry_run(root, name, openbis_fake, tmp_path):
+    assert isinstance(openbis.plan_sha(tmp_path / "structure.json"), str)
+    ws, state, _, _ = ready(root, name, openbis_fake)
+    (ws.project_dir(name) / "structure.json").unlink()
+    assert openbis.dry_run_current(ws, name, state) is False
+
+
+def test_an_address_without_scheme_or_host_is_refused(root, name, openbis_fake, monkeypatch):
+    ws = Workspace(root)
+    with pytest.raises(NotAllowed, match="unvollständig"):
+        openbis.run(ws, name, "lesen", session(openbis_fake, "playground.datastore.bam.de"), State.new(ws.project_dir(name)))
+    contacted = []
+    monkeypatch.setattr(backend.bridge, "connect", lambda url, token: contacted.append(url))
+    with pytest.raises(openbis.LoginError):
+        openbis.login("playground.datastore.bam.de", token="GEHEIM-TOKEN-123")
+    assert contacted == []
+
+
+def test_the_encoded_and_the_dollarless_form_of_the_secret_are_struck_out():
+    assert "pat-anna" not in openbis.clean("x %24pat-anna-240101abcdef y", None)
+    s = Session(instance="https://x.bam.de", call=lambda m, *p: None, secret="$pat-GEHEIM-TOKEN-123")
+    text = openbis.clean("a %24pat-GEHEIM-TOKEN-123 b pat-GEHEIM-TOKEN-123 c", s)
+    assert "GEHEIM" not in text
+
+
+def test_a_login_the_instance_does_not_confirm_signs_out_and_holds_nothing(monkeypatch):
+    out = []
+
+    class Openbis:
+        def __init__(self, url, **kw):
+            self.token = ""
+
+        def login(self, user, password, save_token=False):
+            self.token = SECRET
+
+        def logout(self):
+            out.append("logout")
+
+    monkeypatch.setitem(sys.modules, "pybis", types.SimpleNamespace(Openbis=Openbis))
+    monkeypatch.setattr(backend.bridge, "v3_caller", lambda o: (lambda m, *p: None))
+    with pytest.raises(openbis.LoginError) as ei:
+        openbis.login("https://playground.datastore.bam.de", user="anna", password="pw")
+    assert out == ["logout"]
+    tb = ei.value.__traceback__
+    while tb:
+        assert not any(SECRET in repr(v) for v in tb.tb_frame.f_locals.values())
+        tb = tb.tb_next
+
+
+def test_a_list_edited_while_the_dry_run_runs_is_not_recorded(root, name, openbis_fake, monkeypatch):
+    ws, state, s, _ = ready(root, name, openbis_fake)
+
+    def bridge_run(*a, **k):
+        edit_structure(ws, name, lambda d: d.update(_note="während des Laufs"))
+        return 0, ""
+
+    monkeypatch.setattr(backend, "bridge_run", bridge_run)
+    assert openbis.run(ws, name, "trockenlauf", s, state)[0] == 0
+    assert not state.data.get("build", {}).get("dryrun_sha")
+    assert openbis.dry_run_current(ws, name, state) is False
+
+
+def test_a_foreign_space_without_objects_is_refused(root, name, openbis_fake):
+    ws, state, s, calls = ready(root, name, openbis_fake)
+
+    def change(d):
+        d["space"] = "FREMD"
+        d["objects"] = []
+
+    edit_structure(ws, name, change)
+    with pytest.raises(NotAllowed, match="im eigenen Projekt"):
+        openbis.run(ws, name, "trockenlauf", s, state)
+    assert not [c for c in calls if c.startswith("create")]
+
+
+@pytest.mark.parametrize("change", [_foreign_space, _foreign_collection])
+def test_the_target_check_is_what_refuses_a_recorded_and_approved_list(root, name, openbis_fake, change):
+    ws, state, s, calls = ready(root, name, openbis_fake)
+    openbis.run(ws, name, "trockenlauf", s, state)
+    edit_structure(ws, name, change)
+    state.data["build"]["dryrun_sha"] = openbis.plan_sha(ws.project_dir(name) / "structure.json")
+    state.approve("E", by="anna", text="E freigegeben")
+    with pytest.raises(NotAllowed, match="im eigenen Projekt"):
+        openbis.run(ws, name, "anlegen", s, state, confirmed=True)
+    assert not [c for c in calls if c.startswith("create")]
+
+
+def test_a_stale_checkpoint_e_refuses_even_after_a_new_dry_run(root, name, openbis_fake):
+    ws, state, s, _ = ready(root, name, openbis_fake)
+    openbis.run(ws, name, "trockenlauf", s, state)
+    state.approve("E", by="anna", text="E freigegeben")
+    edit_structure(ws, name, lambda d: d.update(_note="geändert"))
+    openbis.run(ws, name, "trockenlauf", s, state)
+    with pytest.raises(NotAllowed, match="Prüfpunkt E"):
+        openbis.run(ws, name, "anlegen", s, state, confirmed=True)
+
+
+def test_a_skipped_checkpoint_e_refuses(root, name, openbis_fake):
+    ws, state, s, _ = ready(root, name, openbis_fake)
+    openbis.run(ws, name, "trockenlauf", s, state)
+    state.skip_gate("E", "x")
+    with pytest.raises(NotAllowed, match="Prüfpunkt E"):
+        openbis.run(ws, name, "anlegen", s, state, confirmed=True)
+
+
+def test_without_a_user_there_are_no_roles_even_when_others_have_some():
+    assert openbis.roles(Session(instance="x", call=lambda m, *p: ROLES, user="")) == []

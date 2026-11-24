@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import backend
 from .state import State, sha
@@ -24,8 +24,9 @@ from .workspace import Workspace
 ACTIONS = ("lesen", "pruefen", "trockenlauf", "anlegen")
 MANAGE = {"ADMIN", "POWER_USER"}          # may create projects in a space
 WRITE = {"ADMIN", "POWER_USER", "USER"}   # may create collections and objects
-EXPIRED = re.compile(r"session.{0,40}(invalid|expired|not logged in)|not logged in|InvalidSession", re.I | re.S)
-TOKEN_LIKE = re.compile(r"\$pat-[^\s'\"<>]+")
+# the wordings of a server that no longer accepts the session; applied to the last line of a failure text only
+EXPIRED = re.compile(r"session.{0,40}(invalid|expired|no longer valid|timed out)|not logged in|log in again|InvalidSession", re.I)
+TOKEN_LIKE = re.compile(r"(?:\$|%24)pat-[^\s'\"<>]+", re.I)
 
 
 class LoginError(RuntimeError):
@@ -57,7 +58,11 @@ def clean(text: str, session: Session | None = None) -> str:
     like a personal access token."""
     text = str(text)
     if session is not None and len(session.secret) >= 6:
-        text = text.replace(session.secret, "***")
+        forms = {session.secret, quote(session.secret, safe="")}
+        if session.secret.startswith("$") and len(session.secret) - 1 >= 6:
+            forms.add(session.secret[1:])
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, "***")
     return TOKEN_LIKE.sub("***", text)
 
 
@@ -65,6 +70,17 @@ def _address(url: str) -> tuple[str, str, int | None]:
     parts = urlsplit((url or "").strip())
     port = parts.port or {"https": 443, "http": 80}.get(parts.scheme.lower())
     return parts.scheme.lower(), (parts.hostname or "").lower(), port
+
+
+def _complete(url: str) -> bool:
+    scheme, host, _port = _address(url)
+    return bool(scheme and host)
+
+
+def _instance_key(url: str) -> str:
+    """One string for an instance, equal for every spelling of the same address: <scheme>://<host>:<port>."""
+    scheme, host, port = _address(url)
+    return f"{scheme}://{host}:{port}"
 
 
 def _quietly(fn: Callable) -> Callable[[], None]:
@@ -90,6 +106,9 @@ def login(instance: str, token: str | None = None, user: str | None = None, pass
     if parts.username or parts.password:
         token = password = ""
         raise LoginError("Die Adresse der Instanz darf keine Zugangsdaten enthalten.")
+    if not _complete(instance):
+        token = password = ""
+        raise LoginError("Die Adresse der Instanz ist unvollständig (erwartet wird https://…).")
     failure, who, o, call = "", "", None, None
     try:
         if token:
@@ -108,6 +127,9 @@ def login(instance: str, token: str | None = None, user: str | None = None, pass
     # nor a traceback that shows local variables can then carry them
     if failure or not who:
         token = password = ""
+        if o is not None:
+            _quietly(o.logout)()        # no half-open session behind a refused sign-in
+        o = call = None
         if failure:
             raise LoginError(f"Anmeldung an {instance} ging nicht ({failure}). VPN an? Adresse richtig? "
                              "Token oder Passwort richtig?")
@@ -182,6 +204,8 @@ def _file_refs(node) -> list[str]:
 def plan_sha(structure_file: Path) -> str:
     """What a dry run was made from: the list of objects and the files it attaches. Changes when any of them does."""
     structure_file = Path(structure_file)
+    if not structure_file.is_file():
+        return "fehlt"
     parts = [sha(structure_file)]
     try:
         refs = sorted(set(_file_refs(backend.bridge.read_json(structure_file))))
@@ -191,6 +215,14 @@ def plan_sha(structure_file: Path) -> str:
         path = structure_file.parent / rel
         parts.append(f"{rel}={sha(path) if path.is_file() else 'fehlt'}")
     return "|".join(parts)
+
+
+def dry_run_current(ws: Workspace, name: str, state: State) -> bool:
+    """True when the last successful dry run was made from the list as it is now and on the project's instance."""
+    build = state.data.get("build") or {}
+    now = plan_sha(ws.project_dir(name) / "structure.json")
+    return (now != "fehlt" and build.get("dryrun_sha") == now
+            and build.get("dryrun_instance") == _instance_key(ws.load(name)["instance"]))
 
 
 def _own_target(ws: Workspace, name: str, prj: dict) -> None:
@@ -217,6 +249,18 @@ def _own_target(ws: Workspace, name: str, prj: dict) -> None:
                          "Die App legt nur im eigenen Projekt an; fehlt etwas im Inventar, trägt es der Fachbereich dort ein.")
 
 
+def _session_is_gone(failure: str, session: Session) -> bool:
+    """Ask the server, not the words: a failure text starts with everything the bridge printed, which may contain
+    any word (an object called MESS_SESSION_03). Only when the server cannot be asked, the last line of the text,
+    the exception line, is read."""
+    try:
+        return not _whoami(session.call)        # answered without a user: the session is gone
+    except Exception:  # noqa: BLE001 - cannot be asked: undecided
+        pass
+    lines = [ln for ln in failure.splitlines() if ln.strip()]
+    return bool(lines and EXPIRED.search(lines[-1]))
+
+
 def run(ws: Workspace, name: str, action: str, session: Session, state: State, confirmed: bool = False) -> tuple[int, str]:
     """lesen | pruefen | trockenlauf | anlegen. Same files as tools/bruecke.py. Returns (exit code, output).
 
@@ -234,6 +278,8 @@ def run(ws: Workspace, name: str, action: str, session: Session, state: State, c
     if Path(state.pdir).resolve() != pdir.resolve():
         raise ValueError("state belongs to another project")
     prj = ws.load(name)
+    if not (_complete(prj["instance"]) and _complete(session.instance)):
+        raise NotAllowed("Die Adresse der Instanz ist unvollständig (erwartet wird https://…).")
     if _address(prj["instance"]) != _address(session.instance):
         raise NotAllowed(f"Sie sind an {session.instance} angemeldet, das Projekt gehört zur Instanz {prj['instance']}.")
     build = state.data.setdefault("build", {})
@@ -242,20 +288,26 @@ def run(ws: Workspace, name: str, action: str, session: Session, state: State, c
     if action == "anlegen":
         if state.gate("E") != "freigegeben":
             raise NotAllowed("Anlegen ist erst nach freigegebenem Prüfpunkt E möglich.")
-        if build.get("dryrun_sha") != plan_sha(pdir / "structure.json"):
-            raise NotAllowed("Die Objektliste oder eine angehängte Datei wurde seit dem Trockenlauf geändert. Bitte den "
-                             "Trockenlauf wiederholen und Prüfpunkt E neu freigeben.")
+        if not dry_run_current(ws, name, state):
+            raise NotAllowed("Die Objektliste, eine angehängte Datei oder die Instanz wurde seit dem Trockenlauf geändert. "
+                             "Bitte den Trockenlauf wiederholen und Prüfpunkt E neu freigeben.")
         if not confirmed:
             raise NotAllowed("Das Anlegen wurde nicht bestätigt.")
+    before = plan_sha(pdir / "structure.json") if action == "trockenlauf" else None
     failed = ""
     try:
         code, text = backend.bridge_run(prj, action, session.call, yes=True)
     except backend.ToolError as e:
         failed = clean(str(e), session) or "ohne Meldung"
     if failed:      # raised outside the except block: the original error, which may carry the token, is not chained
-        if EXPIRED.search(failed):
+        if _session_is_gone(failed, session):
             raise SessionExpired("Die Anmeldung an openBIS ist abgelaufen. Bitte melden Sie sich erneut an.")
         raise backend.ToolError(failed)
     if action == "trockenlauf":
-        build["dryrun_sha"] = plan_sha(pdir / "structure.json") if code == 0 else None
+        after = plan_sha(pdir / "structure.json")
+        if code == 0 and after == before and after != "fehlt":
+            build["dryrun_sha"], build["dryrun_instance"] = after, _instance_key(session.instance)
+        else:       # failed, or the list changed while the dry run ran: nothing counts as seen
+            build.pop("dryrun_sha", None)
+            build.pop("dryrun_instance", None)
     return code, clean(text, session)
