@@ -916,7 +916,8 @@ def test_changed_prd_after_approval_redoes_what_was_made_from_it(root, openbis, 
     assert steps.advance(flow).gate == "B"
     again = flow.ctx.provider.calls[calls:]
     assert [task.id for task in again] == ["anforderungen", "struktur"]
-    assert "geändert" in (again[-1].inp / "feedback.md").read_text(encoding="utf-8")    # revised, not designed from scratch
+    assert "geändert" in (again[-1].inp / "revision.md").read_text(encoding="utf-8")    # revised, not designed from scratch
+    assert not (again[-1].inp / "feedback.md").exists()                                 # and not as a wish of the person
     assert any("Schritt 4 wird wiederholt" in e["text"] for e in s.data["log"])
 
 
@@ -933,6 +934,32 @@ def test_changed_structure_redoes_comparison_request_and_objects(root, openbis, 
     assert s.gate("C") == "offen" and s.gate("D") == "offen" and s.gate("E") == "offen"
     assert not s.data["request"]["built"] and not s.data["build"]["structure"]
     assert not any(steps._done(s, n) for n in (4, 5, 6, 7, 8))
+
+def test_steps_done_without_a_record_are_followed_from_now_on(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    assert kit.drive(flow, stop_at="E").gate == "E"
+    flow.ctx.state.data["made_from"] = {}                     # as in a project taken over from variant 2
+    flow.ctx.state.save()
+    again = kit.make_flow(root, session=kit.session(root, openbis))
+    assert sorted(again.ctx.state.data["made_from"]) == ["4", "5", "6"]
+
+
+def test_no_request_left_means_no_request_is_rebuilt(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    script = kit.Script(kit.new_project(root).project_dir("synthese"))
+    flow = kit.make_flow(root, script, session=kit.session(root, openbis))
+    assert kit.drive(flow, stop_at="E").gate == "E"
+    s, p = flow.ctx.state, flow.ctx.pdir
+    design = json.loads((p / "design.json").read_text(encoding="utf-8"))
+    script.gap = kit.reuse_only(design)                        # the standard now has everything
+    s.data["steps"].pop("5")                                   # as after a change of the standard that touches the project
+    stop = steps.advance(flow)
+    assert s.gate("C") == "entfällt" and s.gate("D") == "entfällt" and "6" not in s.data["made_from"]
+    calls = len(flow.ctx.provider.calls)
+    steps.advance(flow)
+    assert s.gate("C") == "entfällt" and [t.id for t in flow.ctx.provider.calls[calls:]] == []   # no datenmodell run
+    assert stop.kind != "fehler", stop.text
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -1028,7 +1055,10 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
     s.data.setdefault("design", {"done": _done(s, 4)})
     s.data.setdefault("request", {"built": _done(s, 6)})
     s.data.setdefault("build", {"structure": (pdir / "structure.json").is_file(), "dryrun": False})
-    s.data.setdefault("made_from", {})        # see steps.SOURCES; empty for projects taken over from variant 2
+    made = s.data.setdefault("made_from", {})        # see steps.SOURCES
+    for step, sources in SOURCES.items():     # done without a record (taken over from variant 2): followed from now on
+        if s.data["steps"].get(str(step), {}).get("state") == "done" and str(step) not in made:
+            made[str(step)] = {rel: sha(pdir / rel) for rel in sources if (pdir / rel).is_file()}
     s.data["provider"] = {"id": provider.id}
     return Flow(ctx=ctx, user=user, session=session, refresh_standard=refresh_standard)
 
@@ -1151,7 +1181,9 @@ def _follow_sources(f: Flow) -> None:
         s.data["steps"].pop(str(step), None)
         if step == 4:
             (p / "requirements.json").unlink(missing_ok=True)      # derived from the PRD, never approved by a person
-            s.data.pop("size", None)
+            size = s.data.pop("size", None)
+            if size and size.get("set_by") == "person":
+                s.log("Die von Hand gesetzte Projektgröße wird neu gezählt; bei Bedarf bitte erneut verschieben")
             s.data["design"] = {"done": False, "revise": (p / "design.json").is_file()}
             s.data["gates"].pop("B", None)
         elif step == 6:
@@ -1273,7 +1305,7 @@ def _s4(f: Flow) -> Stop | None:
         extra["vorprojekt/hinweis.md"] = f"Vorprojekt: {pre['project']}. " + (
             "Die Struktur unverändert auf den neuen Ablauf übertragen." if pre["mode"] == "adopt" else f"Anpassen: {pre['note']}")
     revise = bool(s.data["design"].get("revise")) and (p / "design.json").is_file()
-    stop = _task(f, "struktur", extra=extra, feedback=PRD_CHANGED if revise else None)   # revise what is there
+    stop = _task(f, "struktur", extra=extra, revision=PRD_CHANGED if revise else None)   # revise what is there
     if stop:
         return stop
     s.data["design"] = {"done": True}
@@ -1294,6 +1326,7 @@ def _s5(f: Flow) -> Stop | None:
     text = report.read_text(encoding="utf-8")
     if before is not None and text != before:      # a repeated run with another result: the request is built again
         s.data["request"] = {"built": False}
+        s.data["made_from"].pop("6", None)
         for key, group in ((("6", "7"), "steps"), (("C", "D"), "gates")):
             for k in key:
                 s.data[group].pop(k, None)
@@ -1303,6 +1336,7 @@ def _s5(f: Flow) -> Stop | None:
             s.skip_gate(gate, "nichts zu beantragen")
         for n in (6, 7):
             s.step_done(n, "nichts zu beantragen", skipped=True)
+        s.data["made_from"].pop("6", None)          # there is no request any more that could follow its sources
     return None
 
 
@@ -1314,6 +1348,9 @@ def _s6(f: Flow) -> Stop | None:
         stop = _task(f, "datenmodell")
         if stop:
             return stop
+        problems = validators.declarative_folder(p / "datamodel")     # these files get loaded: nothing unchecked among them
+        if problems:
+            return Stop("fehler", "Im Ordner datamodel liegt etwas, das die App nicht laden darf:\n" + "\n".join(problems))
         spec, err = backend.export_spec(p / "datamodel")
         if spec is None:
             return Stop("fehler", f"Die neuen Klassen lassen sich nicht laden: {err}")
@@ -1534,7 +1571,7 @@ def sent(f: Flow, link: str) -> None:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps.py app/tests/test_kit.py -q`
-Expected: `7 passed`. Hält `test_whole_workflow_without_network` mit `fehler` an, steht in `stop.text`, welches Werkzeug oder welcher Prüfer widersprochen hat; die Abspiel-KI in `kit.py` muss dann für diese Aufgabe eine Datei mehr oder anders liefern.
+Expected: `9 passed`. Hält `test_whole_workflow_without_network` mit `fehler` an, steht in `stop.text`, welches Werkzeug oder welcher Prüfer widersprochen hat; die Abspiel-KI in `kit.py` muss dann für diese Aufgabe eine Datei mehr oder anders liefern.
 
 - [ ] **Step 5: Commit**
 
@@ -2067,6 +2104,9 @@ def main(argv=None) -> int:
             return _size(ws, a.name, a.direction, a.reason)
         except Locked as e:
             return _busy(e)
+        except FileNotFoundError as e:
+            print(str(e))
+            return 2
 
     if a.replay is None:
         print("Echte KI-Anbieter kommen mit Plan 1c. Bis dahin: --replay <Ordner mit fertigen Ergebnissen>.")
@@ -2077,6 +2117,7 @@ def main(argv=None) -> int:
         prof = profiles.for_division(ws, division)
         ref = ((prof.data.get("standard") or {}).get("ref") if prof else None) or "main"
         refresh = lambda: standard.update(ws.root, ref=ref)  # noqa: E731
+    ensure_ignore(ws.root)
     user, flow = getpass.getuser(), None
     try:
         with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
@@ -2084,6 +2125,9 @@ def main(argv=None) -> int:
             return cli.loop(flow, login=_login)
     except Locked as e:
         return _busy(e)
+    except FileNotFoundError as e:
+        print(str(e))
+        return 2
     finally:
         if flow is not None and flow.session is not None:
             flow.session.close()
