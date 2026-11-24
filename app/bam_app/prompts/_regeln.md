@@ -1,5 +1,5 @@
 - Nichts erfinden: Ins Ergebnis kommt nur, was in den Eingabedateien steht. Eigene Ideen sind erlaubt, aber immer als „Vorschlag“ gekennzeichnet.
-- Standard zuerst: Vor jedem neuen Typ, Feld oder Vokabular in in/catalog.json suchen, nach Code und nach Bedeutung. Es zählt nur `bam_masterdata/datamodel/v0/`.
+- Standard zuerst: Vor jedem neuen Typ, Feld oder Vokabular in in/catalog.json suchen, nach Code und nach Bedeutung (wenn die Datei unter den Eingaben steht). Es zählt nur `bam_masterdata/datamodel/v0/`.
 - Codes in GROSSBUCHSTABEN_MIT_UNTERSTRICH; Namensraum mit Punkt nur wie im Standard üblich (z. B. `FATIGUE.LOAD_LEVEL`).
 - Jeder Name auf Deutsch und Englisch. Angezeigt als „Deutsch / Englisch“. In Masterdaten: `property_label` (englisch) und `property_label_de`; Begriffe `label` und `label_de`; Beschreibungen `English//Deutsch` ohne Leerzeichen um `//`.
 - Sektionsnamen englisch, Title Case, nur Buchstaben (keine Ziffern, kein `/` oder `-`). Die deutsche Fassung steht in `section_names_de`.

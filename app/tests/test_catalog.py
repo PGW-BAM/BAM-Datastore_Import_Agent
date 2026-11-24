@@ -81,3 +81,55 @@ def test_replayed_fixture_passes_the_real_checks(root, name, tmp_path, task_id):
     res = run_task(ctx, SPECS[task_id])
     assert res.ok, res.errors
     assert res.runs == 1
+
+
+UNUSABLE = [
+    json.dumps({"object_types": ["SAMPLE.X"]}).encode(),
+    b"[1, 2]",
+    json.dumps({"object_types": {"a": 1}}).encode(),
+    json.dumps({"object_types": [{"name": "x"}]}).encode(),
+    b"\xff\xfe",
+    b"{kaputt",
+]
+
+
+@pytest.mark.parametrize("raw", UNUSABLE)
+def test_an_unusable_skeleton_leads_to_one_complete_run(tmp_path, raw):
+    out = tmp_path / "o1"
+    out.mkdir()
+    (out / "design.json").write_bytes(raw)
+    labels, outs = [], []
+    while (part := parts_struktur(tmp_path, outs)) is not None:
+        labels.append(part.label)
+        outs.append(out)
+        assert len(outs) < 5
+    assert labels == ["Varianten und Gerüst", "Vollständig ausarbeiten"]
+
+
+def test_a_skeleton_with_a_byte_order_mark_is_read(tmp_path):
+    out = tmp_path / "o1"
+    out.mkdir()
+    (out / "design.json").write_text(json.dumps({"object_types": [{"code": "A.B"}, {"code": "C.D"}]}), encoding="utf-8-sig")
+    labels, outs = [], []
+    while (part := parts_struktur(tmp_path, outs)) is not None:
+        labels.append(part.label)
+        outs.append(out)
+    assert labels == ["Varianten und Gerüst", "Objekttyp A.B", "Objekttyp C.D", "Zusammenführen"]
+
+
+@pytest.mark.parametrize("content", ["[]", '{"layout": "x"}', '{"object_types": "x", "layout": {"collections": 5}}'])
+def test_the_other_part_functions_survive_a_strange_design(tmp_path, content):
+    (tmp_path / "design.json").write_text(content, encoding="utf-8")
+    for parts in (parts_datenmodell, parts_objektliste):
+        outs, labels = [], []
+        while (part := parts(tmp_path, outs)) is not None:
+            labels.append(part.label)
+            outs.append(tmp_path)
+            assert len(outs) < 5
+        assert labels in (["Vokabulare"], ["Gerüst"])
+
+
+def test_a_type_part_of_datenmodell_says_what_to_do_without_a_new_row(tmp_path):
+    (tmp_path / "design.json").write_text(json.dumps({"object_types": [{"code": "SAMPLE.X"}]}), encoding="utf-8")
+    note = parts_datenmodell(tmp_path, []).note
+    assert "Steht SAMPLE.X im Abgleich (in/gap-report.md) nicht unter NEU, ändern Sie in diesem Teil nichts." in note

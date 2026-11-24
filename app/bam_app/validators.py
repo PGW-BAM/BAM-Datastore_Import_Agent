@@ -225,9 +225,34 @@ def design(d: RunDirs) -> Errors:
     return backend.check_project(root, name, ("design",), ("design",))[0]
 
 
+def _file_refs(node) -> list[str]:
+    """Every string value in a JSON document that starts with @file:."""
+    if isinstance(node, str):
+        return [node] if node.startswith("@file:") else []
+    if isinstance(node, dict):
+        return [r for v in node.values() for r in _file_refs(v)]
+    if isinstance(node, list):
+        return [r for v in node for r in _file_refs(v)]
+    return []
+
+
 @_validator
 def structure(d: RunDirs) -> Errors:
     data, errors = _json(d.out / "structure.json")
+    if errors:
+        return errors
+    cfg = _cfg(d)
+    project = data.get("project")
+    for label, want, value in (("space", cfg["space"], data.get("space")),
+                               ("project.code", cfg["project"], project.get("code") if isinstance(project, dict) else None)):
+        if value != want:
+            errors.append(f"structure: „{label}“ muss „{want}“ sein (nur der Code, ohne Schrägstrich), dort steht „{value}“")
+    for ref in sorted(set(_file_refs(data))):
+        name_ = ref[len("@file:"):]
+        if not name_ or any(c in name_ for c in ("/", "\\", ":")) or ".." in name_:
+            errors.append(f"structure: „{ref}“ ist kein Dateiname im Ergebnis (nur Dateien direkt unter out/)")
+        elif not (d.out / name_).is_file():
+            errors.append(f"structure: die Datei „{name_}“ aus einem @file:-Feld fehlt unter out/")
     if errors:
         return errors
     root, name = _scratch(d, ("structure.json",))
@@ -467,13 +492,13 @@ def datamodel(d: RunDirs) -> Errors:
     return []
 
 
-def _placeholders(text: str) -> list[str]:
+def _placeholders(text: str, keep: tuple[str, ...] = ("Issue-Link",)) -> list[str]:
     """Template placeholders like <Fachbereich> that are still there. HTML, code spans, comments, links do not count."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     text = re.sub(r"`[^`\n]*`", "", text)
     found = re.findall(r"<([A-Za-zÄÖÜäöü][^<>\n]{0,40})>", text)
     return sorted({f"<{f}>" for f in found
-                   if f != "Issue-Link" and "@" not in f and not f.lower().startswith(("http", "mailto"))
+                   if f not in keep and "@" not in f and not f.lower().startswith(("http", "mailto"))
                    and f.split()[0].lower().strip("/") not in HTML_TAGS})
 
 
@@ -482,7 +507,7 @@ def request_texts(d: RunDirs) -> Errors:
     errors = []
     for rel in ("issue.md", "mail.txt"):
         text, problems = _text(d.out / "request" / rel)
-        errors += problems or [f"{rel}: Platzhalter {p} ist noch nicht ersetzt" for p in _placeholders(text)]
+        errors += problems or [f"{rel}: Platzhalter {p} ist noch nicht ersetzt" for p in _placeholders(text, keep=("Issue-Link", "Name"))]
     return errors
 
 

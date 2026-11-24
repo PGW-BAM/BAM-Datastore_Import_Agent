@@ -201,6 +201,12 @@ def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
                     os.replace(entry.path, target)
 
     clean(out, "")
+    for path in _files(out):       # a BOM helps no reader of these files and breaks some (tools and later steps read plain UTF-8)
+        with open(path, "rb") as f:
+            data = f.read()
+        if data.startswith(b"\xef\xbb\xbf"):
+            with open(path, "wb") as f:
+                f.write(data[3:])
 
 
 def _retry(action: Callable, *args) -> None:
@@ -297,7 +303,8 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
     files = [p.relative_to(work).as_posix() for p in _files(work / "in")]
     lines = [f"# Aufgabe: {spec.id}" + (f" ({part.label})" if part.label else ""), "", read(f"{spec.id}.md"), ""]
     if part.note:
-        lines += ["## Dieser Teil", "", part.note, ""]
+        lines += ["## Dieser Teil", "", "Dieser Lauf bearbeitet nur den folgenden Teil der Aufgabe. Wo der Teil von der "
+                  "Aufgabe oben abweicht, gilt der Teil.", "", part.note, ""]
     if (work / "in" / "feedback.md").exists():
         lines += ["## Änderungswünsche", "", "Die Person hat Änderungen verlangt: in/feedback.md. Der bisherige Stand "
                   "liegt unter out/. Ändern Sie nur, was verlangt ist.", ""]
@@ -392,7 +399,8 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
     files["aufgabe_geprueft.md"] = PROMPTS / f"{spec.id}.md"
     if feedback:
         files["aenderungswunsch.md"] = feedback
-    review = TaskSpec(id="gegenpruefung", inputs=spec.inputs, outputs=("befunde.json",), check=validators.findings)
+    inputs = spec.inputs if {"prd.md", "prd.md?"} & set(spec.inputs) else (*spec.inputs, "prd.md?")
+    review = TaskSpec(id="gegenpruefung", inputs=inputs, outputs=("befunde.json",), check=validators.findings)
     part = Part(f"zu {spec.id}", REVIEW_FEEDBACK_NOTE if feedback else "")
     out = _run_once(ctx, review, part, tier, size, res, extra=files)
     if out is None:
@@ -583,8 +591,8 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
         part, split = Part(), False
     while part is not None:
         if len(outs) == MAX_PARTS:
-            return _stop(res, f"Die Aufgabe „{spec.id}“ wurde in mehr als {MAX_PARTS} Teile zerlegt. Das ist ein Fehler "
-                              "der App, nicht Ihrer Eingaben.")
+            return _stop(res, f"Die Aufgabe „{spec.id}“ wurde in mehr als {MAX_PARTS} Teile zerlegt. So große Projekte teilt "
+                              "die App noch nicht weiter auf; an Ihren Eingaben liegt es nicht.")
         out = _run_once(ctx, spec, part, tier, size, res, extra=extra, feedback=feedback,
                         seed=outs[-1] if outs else None, seed_project=bool(feedback))
         if out is None:

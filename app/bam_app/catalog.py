@@ -12,10 +12,19 @@ EXAMPLE = "@repo:tools/tests/fixtures/synthese"   # a complete project from anot
 
 
 def _design(folder: Path) -> dict:
+    """design.json of a folder, or {} when it cannot be used. Reads like the validators do (a BOM is tolerated)."""
     try:
-        return json.loads((folder / "design.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads((folder / "design.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):       # ValueError covers broken JSON and broken encoding
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _codes(items) -> list[str]:
+    """The codes of a list of entries; entries of another shape are left out."""
+    if not isinstance(items, list):
+        return []
+    return [x["code"] for x in items if isinstance(x, dict) and isinstance(x.get("code"), str) and x["code"]]
 
 
 def parts_struktur(pdir: Path, outs: list[Path]) -> Part | None:
@@ -25,7 +34,13 @@ def parts_struktur(pdir: Path, outs: list[Path]) -> Part | None:
                     "Variante nur das Gerüst: object_types mit code, parent_class, name_de, name_en, description und "
                     "covers_steps, aber mit leerer properties-Liste. design.md in diesem Teil noch nicht ausarbeiten "
                     "(eine Überschrift genügt).")
-    types = [t["code"] for t in _design(outs[0]).get("object_types", [])]
+    types = _codes(_design(outs[0]).get("object_types"))
+    if not types:
+        if len(outs) == 1:
+            return Part("Vollständig ausarbeiten",
+                        "Das Gerüst aus dem ersten Teil ist nicht lesbar oder nennt keine Objekttypen. Schreiben Sie "
+                        "out/design.json und out/design.md jetzt vollständig, wie in der Aufgabe oben beschrieben.")
+        return None
     i = len(outs) - 1
     if i < len(types):
         return Part(f"Objekttyp {types[i]}",
@@ -40,12 +55,13 @@ def parts_struktur(pdir: Path, outs: list[Path]) -> Part | None:
 
 
 def parts_datenmodell(pdir: Path, outs: list[Path]) -> Part | None:
-    types = [t["code"] for t in _design(pdir).get("object_types", [])]
+    types = _codes(_design(pdir).get("object_types"))
     i = len(outs)
     if i < len(types):
         return Part(f"Typ {types[i]}",
                     f"Schreiben Sie in out/datamodel/object_types.py nur die Klasse für {types[i]}. Klassen, die dort "
-                    "schon stehen, nicht ändern. out/datamodel/vocabularies.py in diesem Teil nur anlegen, falls sie fehlt.")
+                    "schon stehen, nicht ändern. out/datamodel/vocabularies.py in diesem Teil nur anlegen, falls sie fehlt. "
+                    f"Steht {types[i]} im Abgleich (in/gap-report.md) nicht unter NEU, ändern Sie in diesem Teil nichts.")
     if i == len(types):
         return Part("Vokabulare",
                     "Schreiben Sie out/datamodel/vocabularies.py vollständig und, falls der Abgleich ERWEITERN enthält, "
@@ -54,7 +70,8 @@ def parts_datenmodell(pdir: Path, outs: list[Path]) -> Part | None:
 
 
 def parts_objektliste(pdir: Path, outs: list[Path]) -> Part | None:
-    series = [c["code"] for c in (_design(pdir).get("layout") or {}).get("collections", [])]
+    layout = _design(pdir).get("layout")
+    series = _codes(layout.get("collections") if isinstance(layout, dict) else None)
     i = len(outs)
     if i == 0:
         return Part("Gerüst",

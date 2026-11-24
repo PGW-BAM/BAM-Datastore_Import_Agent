@@ -303,3 +303,57 @@ def test_project_without_required_settings_is_not_the_ais_fault(d):
 
 def test_one_letter_codes_and_more_html():
     assert validators._placeholders("<p>Text</p><br/> <img src='x'> <a href='y'>z</a> <Fachbereich>") == ["<Fachbereich>"]
+
+
+def structure_with(d, change):
+    data = json.loads((d.pdir / "structure.json").read_text(encoding="utf-8"))
+    change(data)
+    (d.out / "structure.json").write_text(json.dumps(data), encoding="utf-8")
+    return validators.structure(d)
+
+
+def test_space_and_project_must_be_the_codes_of_the_project(d):
+    assert structure_with(d, lambda s: None) == []
+    errors = structure_with(d, lambda s: s.update(space="/TEST_SPACE"))
+    assert errors == ["structure: „space“ muss „TEST_SPACE“ sein (nur der Code, ohne Schrägstrich), dort steht „/TEST_SPACE“"]
+    assert "„space“" in structure_with(d, lambda s: s.update(space="ANDERER"))[0]
+    errors = structure_with(d, lambda s: s["project"].update(code="/TEST_SPACE/AG_NANO"))
+    assert errors == ["structure: „project.code“ muss „AG_NANO“ sein (nur der Code, ohne Schrägstrich), dort steht „/TEST_SPACE/AG_NANO“"]
+
+
+def test_a_missing_setting_is_a_setup_problem_not_a_wrong_structure(d):
+    cfg = yaml.safe_load((d.pdir / "project.yaml").read_text(encoding="utf-8"))
+    cfg["space"] = ""
+    (d.pdir / "project.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(validators.NotCheckable):      # _cfg demands all three keys; nothing to compare against
+        structure_with(d, lambda s: None)
+
+
+def put_file_ref(value):
+    def change(s):
+        s["objects"][0]["props"]["FOR_WHAT"] = value
+    return change
+
+
+@pytest.mark.parametrize("ref", ["../../x", "C:/x", "a/b.txt", "a" + chr(92) + "b.txt", "..", ""])
+def test_a_file_reference_must_be_a_plain_name(d, ref):
+    errors = structure_with(d, put_file_ref("@file:" + ref))
+    assert errors == [f"structure: „@file:{ref}“ ist kein Dateiname im Ergebnis (nur Dateien direkt unter out/)"]
+
+
+def test_a_file_reference_needs_the_file_in_the_result(d):
+    assert structure_with(d, put_file_ref("@file:fehlt.txt")) == [
+        "structure: die Datei „fehlt.txt“ aus einem @file:-Feld fehlt unter out/"]
+    (d.out / "sop_workflow_plan.txt").write_text("Plan", encoding="utf-8")
+    assert structure_with(d, put_file_ref("@file:sop_workflow_plan.txt")) == []
+
+
+def test_the_name_of_the_signature_may_stay_but_other_placeholders_not(d):
+    (d.out / "request").mkdir()
+    (d.out / "request" / "issue.md").write_text("## Why\n\nText.\n", encoding="utf-8")
+    (d.out / "request" / "mail.txt").write_text("Siehe <Issue-Link>\n\nMit freundlichen Grüßen\n<Name>\n", encoding="utf-8")
+    assert validators.request_texts(d) == []
+    (d.out / "request" / "mail.txt").write_text("<Fachbereich> <Name>", encoding="utf-8")
+    assert validators.request_texts(d) == ["mail.txt: Platzhalter <Fachbereich> ist noch nicht ersetzt"]
+    assert validators._placeholders("<Name> <Issue-Link>") == ["<Name>"]
+    assert validators._placeholders("<Name> <Issue-Link>", keep=("Issue-Link", "Name")) == []
