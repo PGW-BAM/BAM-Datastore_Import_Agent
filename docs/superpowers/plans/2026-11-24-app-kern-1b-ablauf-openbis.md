@@ -15,7 +15,7 @@ Voraussetzung: Plan 1a (`docs/superpowers/plans/2026-11-24-app-kern-1a-aufgabenm
 | Datei | Aufgabe |
 |---|---|
 | `app/bam_app/backend.py` (ändern) | `build_catalog` ergänzen |
-| `app/bam_app/standard.py` | bam-masterdata holen, Katalog bauen, Index, Vergleich, Installation |
+| `app/bam_app/standard.py` | bam-masterdata holen, Katalog bauen, Index, Vergleich |
 | `app/bam_app/openbis.py` | Sitzung, Anmeldung, Rollen, Rechte, Aktionen mit Sperren |
 | `app/bam_app/steps.py` | `Flow`, `Stop`, `advance`, Antworten auf Halte |
 | `app/bam_app/cli.py` | Schleife fürs Terminal |
@@ -384,6 +384,28 @@ Expected: `9 passed`
 git add app/bam_app/standard.py app/tests/test_standard.py
 git commit -m "app: keep bam-masterdata fresh from GitHub and compare with the last state"
 ```
+
+---
+
+### Nacharbeit zu Task 1 und 2 (nach der Qualitätsprüfung)
+
+Die Qualitätsprüfung hat `standard.py` in der Fassung oben zurückgewiesen (ein kritischer, zwölf wichtige Befunde,
+die meisten mit lokalen Git-Ablagen nachgestellt). Das Modul wurde ersetzt (Commits `06a3e5a` und `401064d`).
+**Maßgeblich ist die Datei im Repository, nicht mehr die Codeblöcke von Task 1 und 2.**
+
+| Befund | Jetzt |
+|---|---|
+| Ein nicht lesbarer Commit auf `main` oder ein beschädigter Katalog ließ `update()` bei jeder Abfrage abstürzen | `update()` wirft nie; der Klon geht auf den Stand des Katalogs zurück, `Update.kind == "build"` |
+| Gelöschter Zweig: der lokale Zweig des ersten Klons galt als frisch | Es zählt nur `refs/remotes/origin/<ref>` oder `refs/tags/<ref>` |
+| Lokale Änderungen im Klon, verschobene Marke, andere Adresse, unbrauchbarer Klon | `checkout --force`, `clean`, `fetch --force --prune-tags`, `remote set-url`, beiseitelegen und neu klonen |
+| Jeder Fehlschlag sah gleich aus | `Update.kind` (git, network, ref, clone, busy, build), `reason` als deutscher Satz, `detail` für das Protokoll |
+| Git konnte auf eine Anmeldung oder eine stehende Verbindung warten | keine Rückfragen (`GIT_TERMINAL_PROMPT=0`, kein Credential-Helper, `stdin` zu), Ausgabe in Dateien statt Pipes, `http.lowSpeedTime` |
+| Zwei Aktualisierungen gleichzeitig | Sperrdatei neben dem Klon; der Katalog wird über eine Zwischendatei ersetzt |
+| Vergleich übersah geerbte Felder, geänderte Feldeigenschaften und Felder, die das Projekt neu beantragen will | `index` führt je Feld Code, Datentyp, Ziel und Pflichtangabe (eigene und geerbte) und je Begriff den Code; `diff` liefert `properties_added` |
+| Umgebung für Git: Filter nach Namensteilen ließ Schlüssel mit anderen Namen durch | Erlaubnisliste (Pfade, Proxy, Zertifikate) |
+| `ensure_installed` (pip install des Klons) | entfernt; `backend` setzt den Klon für Importtest und checker an den Anfang von `PYTHONPATH`; fehlt ein Paket, nennt `validators.datamodel` es |
+
+Neue Schnittstelle für Task 5: `standard.RETRY_AFTER`; `standard.age("")` ist unendlich; `Update.kind`, `.reason`, `.detail`.
 
 ---
 
@@ -1117,13 +1139,16 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
     last = s.data.get("standard") or {}
     if not force and last.get("checked_at") and standard.age(last["checked_at"]) < standard.MAX_AGE_CHECK:
         return None
+    if not force and last.get("tried_at") and standard.age(last["tried_at"]) < standard.RETRY_AFTER:
+        return None                                   # the last attempt just failed: do not hold up every step again
     up = f.refresh_standard()
     catalog = f.ctx.ws.root / "generated" / "catalog.json"
     if not up.fresh:
+        s.data["standard"] = {**last, "tried_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         if not catalog.is_file():
-            return Stop("fehler", "Der Standard (bam-masterdata) lässt sich nicht von GitHub holen, und es gibt noch "
-                                  f"keinen früheren Stand: {up.reason}")
-        msg = f"Standard nicht aktualisiert, keine Verbindung zu GitHub. Es gilt der Stand vom {last.get('checked_at', 'unbekannt')[:10]}"
+            return Stop("fehler", f"Der Standard (bam-masterdata) liegt noch nicht vor. {up.reason}",
+                        data={"standard": up.kind, "detail": up.detail})
+        msg = f"Standard nicht aktualisiert: {up.reason} Es gilt der Stand vom {(last.get('checked_at') or 'unbekannt')[:10]}."
         if not s.data["log"] or s.data["log"][-1]["text"] != msg:
             s.log(msg)
         return None
@@ -1732,7 +1757,8 @@ class Standard:
     def __call__(self):
         self.calls += 1
         if not self.fresh:
-            return standard.Update(fresh=False, ref="main", sha=self.sha, reason="keine Verbindung")
+            return standard.Update(fresh=False, ref="main", sha=self.sha, kind="network",
+                                   reason="GitHub ist nicht erreichbar (Netz, Proxy oder Zeitüberschreitung).")
         return standard.Update(fresh=True, ref="main", sha=self.sha, date="2026-11-24",
                                checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
@@ -1814,12 +1840,27 @@ def test_no_catalog_and_no_github_stops_at_step_one(root):
     (root / "generated" / "catalog.json").unlink()
     stop = steps.advance(kit.make_flow(root, refresh_standard=std))
     assert stop.kind == "fehler" and "GitHub" in stop.text
+
+def test_after_a_failed_check_the_app_waits_before_it_tries_again(root):
+    std = Standard(root)
+    flow = kit.make_flow(root, refresh_standard=std)
+    steps.advance(flow)                                        # the first check succeeds
+    std.fresh = False
+    age_check(flow, 2)
+    steps.advance(flow)
+    steps.advance(flow)
+    assert std.calls == 2                                      # one failed attempt, then not again within ten minutes
+    assert any("GitHub ist nicht erreichbar" in e["text"] for e in flow.ctx.state.data["log"])
+    st = flow.ctx.state.data["standard"]
+    st["tried_at"] = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat(timespec="seconds")
+    steps.advance(flow)
+    assert std.calls == 3
 ```
 
 - [ ] **Step 2: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps_cases.py -q`
-Expected: `15 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
+Expected: `16 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
 
 - [ ] **Step 3: Commit**
 
@@ -2175,7 +2216,7 @@ Erwartet: `Update(fresh=True, ref='main', sha='…', …, rebuilt=True, …)` un
 - [ ] **Step 4: Vorführung im Terminal (von Hand)**
 
 ```bash
-python -m pip install -e app
+python -m pip install -e "app[standard]"
 python -m bam_app --workspace <leerer Ordner> new demo --title "Demo" --title-en "Demo" --division "FB 0.0" --instance https://playground.datastore.bam.de --space <eigener Home Space> --project DEMO
 python -m bam_app --workspace <derselbe Ordner> run demo --replay tools/tests/fixtures/synthese
 ```

@@ -160,8 +160,19 @@ wechseln.
 
 ### 4.3 Standard immer frisch
 
-Die App hält einen eigenen Klon von `BAMresearch/bam-masterdata` unter `~/.bam_app/bam-masterdata` und installiert
-ihn editierbar, damit Importtest und `checker` denselben Stand benutzen wie der Katalog.
+Die App hält einen eigenen Klon von `BAMresearch/bam-masterdata` unter `~/.bam_app/bam-masterdata`. Importtest und
+`checker` laden `bam_masterdata` aus diesem Klon (die App setzt ihn für diese Hilfsprogramme an den Anfang des
+Suchpfads), damit sie denselben Stand benutzen wie der Katalog. Die App installiert den Klon nicht: Eine Installation
+würde bei jedem neuen Stand Installationscode von GitHub ausführen und könnte die Pakete der App selbst verändern.
+Die Pakete, die bam-masterdata braucht, werden einmal bei der Einrichtung installiert (`pip install bam-masterdata`);
+fehlt später eines, sagt die App welches.
+
+Der Klon gehört der App. Lokale Änderungen darin verwirft sie, einen unbrauchbaren Klon legt sie beiseite und holt ihn
+neu, und zwei Fenster der App aktualisieren ihn nie gleichzeitig. Git fragt dabei nie nach Zugangsdaten und bekommt
+von der Umgebung der Person nur, was es für den Weg zu GitHub braucht (Pfade, Proxy, Zertifikate).
+
+**Was das bedeutet:** Wer `main` folgt, führt beim Prüfen neuer Klassen den jeweils neuesten Code von bam-masterdata
+auf dem eigenen Rechner aus. Ein Fachbereich, der das nicht will, nennt im Profil ein Release-Tag (`standard.ref`).
 
 - **Welcher Stand:** der neueste Commit des Zweigs `main`. Das Fachbereichsprofil kann einen anderen Zweig oder ein
   Release-Tag nennen (`standard.ref`). Es zählt weiterhin nur `bam_masterdata/datamodel/v0/`.
@@ -182,7 +193,14 @@ ihn editierbar, damit Importtest und `checker` denselben Stand benutzen wie der 
 
 - **Ohne Verbindung zu GitHub:** Die App arbeitet mit dem letzten Stand weiter und zeigt dessen Alter. Prüfpunkt D
   (Antrag senden) lässt sie erst zu, wenn der Standard in den letzten 24 Stunden erfolgreich abgefragt wurde, damit
-  niemand etwas beantragt, das es inzwischen gibt. Gibt es noch gar keinen Klon, hält Schritt 1 an.
+  niemand etwas beantragt, das es inzwischen gibt. Gibt es noch gar keinen Klon, hält Schritt 1 an. Nach einer
+  gescheiterten Abfrage wartet die App zehn Minuten, bevor sie es von selbst wieder versucht (außer vor Prüfpunkt D).
+- **Andere Störungen** unterscheidet die App von fehlender Verbindung und sagt, was es ist: Git fehlt auf dem Rechner,
+  den genannten Stand gibt es nicht, die lokale Kopie lässt sich nicht aktualisieren, ein anderes Fenster aktualisiert
+  gerade, oder der neue Stand lässt sich nicht auswerten. Im letzten Fall (etwa ein Fehler im neuesten Commit) bleibt
+  die App beim bisherigen Katalog, bis der Standard wieder lesbar ist.
+- **Was verglichen wird:** je Typ und Vokabular die Felder (eigene und geerbte) mit Datentyp, Vokabular und
+  Pflichtangabe sowie die Begriffe. Zum Projekt zählen auch die Felder, die es neu beantragen will.
 
 ## 5. Aufgabenpakete
 
@@ -546,5 +564,7 @@ Jede Baustufe bekommt einen eigenen Umsetzungsplan; zuerst Stufe 1. Gebaut wird 
 ## 14. Abhängigkeiten
 
 Python ≥ 3.11. `fastapi`, `uvicorn`, `jinja2`, `pyyaml`, `jsonschema`, `keyring`, `pybis==1.37.4`, `anthropic`,
-`openai`, dazu bam-masterdata als editierbar installierter Klon, den die App frisch hält (Abschnitt 4.3). Dafür
-braucht der Rechner git und Zugriff auf `github.com` und `pypi.org`.
+`openai`, dazu einmalig `bam-masterdata` (bringt die Pakete mit, die der Standard braucht, und das Programm
+`bam_masterdata` für den `checker`). Den Stand selbst hält die App als Klon frisch und lädt ihn von dort, ohne ihn zu
+installieren (Abschnitt 4.3). Dafür braucht der Rechner git und Zugriff auf `github.com`; `pypi.org` nur bei der
+Einrichtung.
