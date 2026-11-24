@@ -209,11 +209,16 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
         return res
     size = (ctx.state.data.get("size") or {}).get("class", "klein")
     tier = tiers.tier(spec.id, size)
+    split = spec.next_part is not None and tiers.is_split(spec.id, size) and not feedback
     outs: list[Path] = []
-    out = _run_once(ctx, spec, Part(), tier, size, res, extra=extra, feedback=feedback, seed_project=bool(feedback))
-    if out is None:
-        return res
-    outs.append(out)
+    part = spec.next_part(ctx.pdir, outs) if split else Part()
+    while part is not None:
+        out = _run_once(ctx, spec, part, tier, size, res, extra=extra, feedback=feedback,
+                        seed=outs[-1] if outs else None, seed_project=bool(feedback))
+        if out is None:
+            return res
+        outs.append(out)
+        part = spec.next_part(ctx.pdir, outs) if split else None
     fixes = 0
     while True:
         final = outs[-1]
