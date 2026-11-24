@@ -23,8 +23,9 @@ from .base import Probe, ProviderError, RunResult, Task, as_cost, is_link, run_c
 
 TOOLS = ("read_file", "write_file", "edit", "grep")
 KEY_VARS = ("MISTRAL_API_KEY",)
+KEEP = ()
 MIN_VERSION = (2, 26)
-LOGIN_WORDS = ("401", "unauthorized", "api key", "not logged in", "authentication")
+LOGIN_WORDS = re.compile(r"\b401\b|unauthori[sz]ed|invalid api key|not logged in|authentication", re.I)
 PROBE_SECONDS = 60
 MAX_REPORT_BYTES = 1024 * 1024
 
@@ -51,7 +52,7 @@ def _read_report(logdir: Path) -> dict | None:
             return None
         with open(path, "rb") as f:
             data = json.loads(f.read(MAX_REPORT_BYTES).decode("utf-8"))
-    except (OSError, ValueError):                    # JSONDecodeError and UnicodeDecodeError are ValueErrors
+    except (OSError, ValueError, RecursionError):    # JSONDecodeError, UnicodeDecodeError and a huge number are ValueErrors
         return None
     return data if isinstance(data, dict) else None
 
@@ -67,13 +68,13 @@ class VibeCli:
         self.grace = grace          # seconds on top of Vibe's own --time-limit before the app stops the process
 
     def _cmd(self) -> list[str] | None:
-        if self.command:
-            return self.command
+        if self.command is not None:
+            return self.command or None        # an empty command is no program, not a reason to look further
         exe = shutil.which("vibe")
         return [exe] if exe else None
 
     def _env(self) -> dict:
-        env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS)
+        env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP)
         env["PYTHONIOENCODING"] = "utf-8"
         return env
 
@@ -113,12 +114,12 @@ class VibeCli:
         logdir = task.workdir / "vibe"
         if not _remove_logdir(logdir):
             return RunResult(False, ProviderError.OTHER, "Im Arbeitsordner liegt eine Verknüpfung „vibe“, die sich nicht entfernen lässt.")
-        args = cmd + ["--prompt-file", task.instructions.name, "--output", "json", "--workdir", str(task.workdir),
-                      "--output-dir", str(logdir), "--agent", "accept-edits", "--trust",
+        args = cmd + ["--prompt-file", task.instructions.name, "--output", "json", "--workdir", ".",
+                      "--output-dir", logdir.name, "--agent", "accept-edits", "--trust",
                       "--max-turns", str(task.max_turns), "--time-limit", str(task.time_limit)]
         for tool in TOOLS:
             args += ["--enabled-tools", tool]
-        if task.max_cost:
+        if task.max_cost is not None:
             args += ["--max-price", str(task.max_cost)]
         env = self._env()
         if model:
@@ -133,17 +134,16 @@ class VibeCli:
         if proc.code is None:
             return RunResult(False, ProviderError.OTHER, f"Vibe ließ sich nicht starten: {proc.stderr.strip()[:400]}")
         try:
-            write_log(task, proc.stdout)
+            log = write_log(task, proc.stdout)
         except OSError:
-            pass
-        report = logdir / "export.json"
+            log = None
         export = _read_report(logdir)
         if export is None:
             head = (proc.stderr or proc.stdout).strip()[:400]
             return RunResult(False, ProviderError.OTHER, f"Vibe hat ohne Bericht aufgehört (Exit-Code {proc.code}): {head}")
         cost = as_cost(export.get("cost_usd"))
         if proc.code == 0 and export.get("outcome") == "finished":
-            return RunResult(True, cost=cost, log=report)
+            return RunResult(True, cost=cost, log=log)
         reason = export["stop_reason"] if isinstance(export.get("stop_reason"), str) else ""
         error = export.get("error")
         text = error.get("message") if isinstance(error, dict) else None
@@ -151,7 +151,7 @@ class VibeCli:
         message = message[:400]
         if proc.code == 3:
             kind = ProviderError.TIMEOUT if "time" in reason else ProviderError.LIMIT
-            return RunResult(False, kind, f"Vibe hat eine Grenze erreicht ({reason or 'ohne Angabe'}).", cost, report)
-        if any(w in message.lower() for w in LOGIN_WORDS):
-            return RunResult(False, ProviderError.NOT_LOGGED_IN, "Vibe ist nicht angemeldet. Im Terminal: vibe --setup", cost, report)
-        return RunResult(False, ProviderError.OTHER, f"Vibe meldet einen Fehler: {message}", cost, report)
+            return RunResult(False, kind, f"Vibe hat eine Grenze erreicht ({reason or 'ohne Angabe'}).", cost, log)
+        if LOGIN_WORDS.search(message):
+            return RunResult(False, ProviderError.NOT_LOGGED_IN, "Vibe ist nicht angemeldet. Im Terminal: vibe --setup", cost, log)
+        return RunResult(False, ProviderError.OTHER, f"Vibe meldet einen Fehler: {message}", cost, log)

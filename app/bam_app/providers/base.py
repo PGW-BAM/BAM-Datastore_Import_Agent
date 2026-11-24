@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import signal
@@ -63,7 +64,9 @@ class RunResult:
 @dataclass
 class Probe:
     ready: bool
-    state: str          # bereit | nicht installiert | nicht angemeldet | Version zu alt
+    state: str          # bereit | nicht installiert | nicht angemeldet | Version zu alt | antwortet nicht |
+    #                     unerwartete Antwort | nicht prüfbar (the last three: the program hangs, says something else,
+    #                     or could not be asked)
     detail: str = ""
     version: str = ""
 
@@ -76,12 +79,30 @@ class Provider(Protocol):
     def run(self, task: Task, on_event: Callable[[str], None] | None = None) -> RunResult: ...
 
 
-def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = ()) -> dict:
-    """Environment for a CLI subprocess: nothing that belongs to openBIS or pybis (token, personal access token, ...);
-    no API key when the personal login is meant. Names are compared without regard to case, as Windows does."""
-    drop = {k.upper() for k in key_vars} if personal_account else set()
-    return {k: v for k, v in env.items()
-            if k.upper() not in drop and "OPENBIS" not in k.upper() and "PYBIS" not in k.upper()}
+SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+ALWAYS_DROP = ("OPENBIS", "PYBIS")
+
+
+def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (), keep: tuple[str, ...] = ()) -> dict:
+    """Environment for a CLI subprocess. Dropped: whatever belongs to openBIS or pybis (in every case), and every
+    variable whose name says it is a secret (token, API key, password, credential, ...), so that no other service's
+    secret reaches the program. Kept regardless: the names in keep (the provider's own sign-in variables); the names in
+    key_vars (its own API keys) only when no personal login is meant. Everything else the program needs stays (PATH,
+    the user profile, proxies, certificates, ...). Names are compared without regard to case, as Windows does."""
+    keep_names = {k.upper() for k in keep}
+    key_names = {k.upper() for k in key_vars}
+    out = {}
+    for name, value in env.items():
+        upper = name.upper()
+        if any(part in upper for part in ALWAYS_DROP):
+            continue
+        if upper in keep_names or (upper in key_names and not personal_account):
+            out[name] = value
+        elif upper in key_names or any(part in upper for part in SECRET_PARTS):
+            continue
+        else:
+            out[name] = value
+    return out
 
 
 def is_link(path) -> bool:
@@ -293,11 +314,20 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+MAX_PLAUSIBLE_COST = 10_000.0          # USD; a CLI's report of more than this is not believed
+
+
 def as_cost(value) -> float | None:
     """A cost a CLI reported: a number of at least 0, or None (unknown). Anything else is a claim not to be believed."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if value >= 0 and value == value and value != float("inf") else None
+    try:
+        cost = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(cost) or cost < 0 or cost > MAX_PLAUSIBLE_COST:
+        return None
+    return cost + 0.0                  # -0.0 becomes 0.0
 
 
 def write_log(task: Task, text: str, name: str = "anbieter.json") -> Path:

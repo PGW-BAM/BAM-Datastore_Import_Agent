@@ -66,3 +66,29 @@ def test_replay_skips_what_the_source_does_not_have_and_cost_is_unknown(tmp_path
 def test_scrub_env_drops_every_openbis_or_pybis_variable():
     env = {"OPENBIS_PAT": "a", "pybis_token": "b", "My_OpenBIS_Url": "c", "PATH": "p"}
     assert scrub_env(env, personal_account=False) == {"PATH": "p"}
+
+
+def test_scrub_env_drops_other_services_secrets_and_keeps_what_the_cli_needs():
+    env = {"MISTRAL_API_KEY": "m", "OPENAI_API_KEY": "o", "AWS_SECRET_ACCESS_KEY": "a", "GITHUB_TOKEN": "g",
+           "GOOGLE_APPLICATION_CREDENTIALS": "c", "MY_DB_PASSWORD": "p", "My_Passwd": "p", "SOMEAPIKEY": "k",
+           "HTTPS_PROXY": "h", "NODE_EXTRA_CA_CERTS": "n", "PATH": "x", "USERPROFILE": "u",
+           "CLAUDE_CODE_OAUTH_TOKEN": "t", "ANTHROPIC_API_KEY": "k"}
+    personal = scrub_env(env, True, ("ANTHROPIC_API_KEY",), ("CLAUDE_CODE_OAUTH_TOKEN",))
+    assert personal == {"HTTPS_PROXY": "h", "NODE_EXTRA_CA_CERTS": "n", "PATH": "x", "USERPROFILE": "u",
+                        "CLAUDE_CODE_OAUTH_TOKEN": "t"}
+    with_key = scrub_env(env, False, ("ANTHROPIC_API_KEY",), ("CLAUDE_CODE_OAUTH_TOKEN",))
+    assert with_key == {**personal, "ANTHROPIC_API_KEY": "k"}
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in scrub_env(env, True, ("ANTHROPIC_API_KEY",))      # not listed: dropped
+
+
+def test_scrub_env_never_keeps_openbis_or_pybis_even_when_listed():
+    env = {"OPENBIS_TOKEN": "a", "PYBIS_PAT": "b", "PATH": "p"}
+    assert scrub_env(env, False, ("OPENBIS_TOKEN",), ("PYBIS_PAT",)) == {"PATH": "p"}
+
+
+def test_as_cost_believes_only_plausible_numbers():
+    from bam_app.providers.base import as_cost
+    assert as_cost(0.05) == 0.05 and as_cost(3) == 3.0 and as_cost(10_000) == 10_000.0
+    assert str(as_cost(-0.0)) == "0.0"
+    for bad in (10 ** 400, -(10 ** 400), 1e300, 10_000.01, float("inf"), float("nan"), -1, True, "1", None, [1]):
+        assert as_cost(bad) is None, bad

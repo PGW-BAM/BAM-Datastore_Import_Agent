@@ -138,6 +138,60 @@ def test_a_program_that_cannot_be_started_is_not_installed(tmp_path):
     assert ClaudeCli(command=["dieses-programm-gibt-es-nicht-xyz"]).probe().state == "nicht installiert"
 
 
+OTHER_ENV = {"MISTRAL_API_KEY": "m", "OPENAI_API_KEY": "o", "AWS_SECRET_ACCESS_KEY": "a", "GITHUB_TOKEN": "g",
+             "GOOGLE_APPLICATION_CREDENTIALS": "c", "MY_DB_PASSWORD": "p", "OPENBIS_TOKEN": "t"}
+WANTED_ENV = {"HTTPS_PROXY": "http://proxy", "NODE_EXTRA_CA_CERTS": "ca.pem", "CLAUDE_CODE_OAUTH_TOKEN": "oauth"}
+
+
+def test_the_cli_sees_no_other_services_secrets(tmp_path, monkeypatch):
+    for k, v in {**OTHER_ENV, **WANTED_ENV, "ANTHROPIC_API_KEY": "sk"}.items():
+        monkeypatch.setenv(k, v)
+    names = [*OTHER_ENV, *WANTED_ENV, "ANTHROPIC_API_KEY"]
+    cmd, folder = stubs.make(tmp_path, result=OK, env_probe=names)
+    ClaudeCli(command=cmd).run(stubs.task(tmp_path))
+    env = stubs.record(folder)["env"]
+    assert {k: env[k] for k in WANTED_ENV} == WANTED_ENV
+    assert all(env[k] is None for k in (*OTHER_ENV, "ANTHROPIC_API_KEY"))
+    ClaudeCli(command=cmd, personal_account=False).run(stubs.task(tmp_path))
+    env = stubs.record(folder)["env"]
+    assert env["ANTHROPIC_API_KEY"] == "sk" and env["MISTRAL_API_KEY"] is None and env["OPENBIS_TOKEN"] is None
+
+
+def test_a_limit_is_a_limit_and_a_login_needs_the_phrase_at_the_start(tmp_path):
+    phrase = "Not logged in · Please run /login"
+    cmd, _ = stubs.make(tmp_path, exit=1, result={"subtype": "error_max_turns", "is_error": True, "result": phrase})
+    assert ClaudeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.LIMIT
+    cmd, _ = stubs.make(tmp_path, exit=1, result={"subtype": "error_during_execution", "is_error": True,
+                                                  "result": f"Das Werkzeug meldete: {phrase}", "num_turns": 0})
+    assert ClaudeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.OTHER
+    cmd, _ = stubs.make(tmp_path, exit=1, result={"subtype": "success", "is_error": True, "result": phrase, "num_turns": 7})
+    assert ClaudeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.OTHER
+    cmd, _ = stubs.make(tmp_path, exit=1, result={"subtype": "success", "is_error": True, "result": phrase, "num_turns": 0})
+    assert ClaudeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.NOT_LOGGED_IN
+
+
+def test_a_forged_number_does_not_raise_or_count(tmp_path):
+    big = "9" * 5000                                           # more digits than json will turn into an integer
+    for stdout in ('{"is_error": false, "total_cost_usd": %s}' % big, "[" * 100_000):
+        cmd, _ = stubs.make(tmp_path, stdout=stdout)
+        r = ClaudeCli(command=cmd).run(stubs.task(tmp_path))
+        assert not r.ok and r.error is ProviderError.OTHER
+    for cost in (10 ** 400, 1e300, -0.0):
+        cmd, _ = stubs.make(tmp_path, stdout='{"is_error": false, "total_cost_usd": %s}' % repr(cost).replace("inf", "1e999"))
+        r = ClaudeCli(command=cmd).run(stubs.task(tmp_path))
+        assert r.ok and r.cost in (None, 0.0), cost
+
+
+def test_a_cost_limit_of_zero_is_a_limit_and_an_empty_command_is_no_program(tmp_path, monkeypatch):
+    cmd, folder = stubs.make(tmp_path, result=OK)
+    ClaudeCli(command=cmd).run(stubs.task(tmp_path, max_cost=0.0))
+    a = stubs.record(folder)["args"]
+    assert a[a.index("--max-budget-usd") + 1] == "0.0"
+    monkeypatch.setattr("bam_app.providers.claude_cli.shutil.which", lambda name: cmd[0])
+    assert ClaudeCli(command=[]).run(stubs.task(tmp_path)).error is ProviderError.NOT_INSTALLED
+    assert ClaudeCli(command=[]).probe().state == "nicht installiert"
+
+
 def test_a_program_that_floods_its_output_is_stopped(tmp_path, monkeypatch):
     monkeypatch.setattr("bam_app.providers.base.MAX_CLI_OUTPUT", 2000)
     cmd, _ = stubs.make(tmp_path, flood=True)

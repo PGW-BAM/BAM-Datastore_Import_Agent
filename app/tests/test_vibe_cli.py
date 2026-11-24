@@ -32,14 +32,14 @@ def test_successful_run_as_measured(tmp_path, monkeypatch):
                              version="vibe 2.26.1")
     task = stubs.task(tmp_path)
     r = VibeCli(command=cmd).run(task)
-    assert r.ok and r.cost == 0.05 and (task.out / "prd.md").is_file() and r.log.name == "export.json"
+    assert r.ok and r.cost == 0.05 and (task.out / "prd.md").is_file() and r.log.name == "anbieter.json"
     assert (task.workdir / "anbieter.json").read_text(encoding="utf-8").strip() == "[]"
     rec = stubs.record(folder)
     a = rec["args"]
     assert a[a.index("--prompt-file") + 1] == "AUFGABE.md" and a[a.index("--output") + 1] == "json"
     assert a[a.index("--agent") + 1] == "accept-edits" and "--trust" in a
     assert [a[i + 1] for i, x in enumerate(a) if x == "--enabled-tools"] == ["read_file", "write_file", "edit", "grep"]
-    assert a[a.index("--workdir") + 1] == str(task.workdir)
+    assert a[a.index("--workdir") + 1] == "."
     assert a[a.index("--max-turns") + 1] == "30" and a[a.index("--max-price") + 1] == "2.0" and a[a.index("--time-limit") + 1] == "60"
     assert "--auto-approve" not in a and "--yolo" not in a          # disabled on purpose on BAM machines
     assert not any("shell" in x or "bash" in x.lower() for x in a)  # no shell tool is ever enabled
@@ -178,6 +178,64 @@ def test_probe_never_raises(tmp_path, monkeypatch):
 def test_a_program_that_cannot_be_started_is_not_installed(tmp_path):
     assert VibeCli(command=["dieses-programm-gibt-es-nicht-xyz"]).run(stubs.task(tmp_path)).error is ProviderError.NOT_INSTALLED
     assert VibeCli(command=["dieses-programm-gibt-es-nicht-xyz"]).probe().state == "nicht installiert"
+
+
+def test_the_cli_sees_no_other_services_secrets(tmp_path, monkeypatch):
+    other = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o", "AWS_SECRET_ACCESS_KEY": "s", "GITHUB_TOKEN": "g",
+             "GOOGLE_APPLICATION_CREDENTIALS": "c", "MY_DB_PASSWORD": "p", "OPENBIS_TOKEN": "t"}
+    for k, v in {**other, "MISTRAL_API_KEY": "m", "HTTPS_PROXY": "http://proxy"}.items():
+        monkeypatch.setenv(k, v)
+    names = [*other, "MISTRAL_API_KEY", "HTTPS_PROXY", "VIBE_ACTIVE_MODEL"]
+    cmd, folder = stubs.make(tmp_path, export=DONE, stdout="[]", env_probe=names)
+    VibeCli(command=cmd, personal_account=False).run(stubs.task(tmp_path))
+    env = stubs.record(folder)["env"]
+    assert env["MISTRAL_API_KEY"] == "m" and env["HTTPS_PROXY"] == "http://proxy"
+    assert all(env[k] is None for k in other)
+    VibeCli(command=cmd).run(stubs.task(tmp_path))
+    assert stubs.record(folder)["env"]["MISTRAL_API_KEY"] is None
+
+
+def test_no_path_of_the_person_is_on_the_command_line(tmp_path):
+    cmd, folder = stubs.make(tmp_path, export=DONE, stdout="[]")
+    task = stubs.task(tmp_path)
+    assert VibeCli(command=cmd).run(task).ok
+    a = stubs.record(folder)["args"]
+    assert a[a.index("--workdir") + 1] == "." and a[a.index("--output-dir") + 1] == "vibe"
+    assert not any(str(task.workdir) in x for x in a)
+
+
+def test_a_forged_report_does_not_raise(tmp_path):
+    for export in ("[" * 100_000, '{"cost_usd": ' + "9" * 5000 + "}"):
+        cmd, _ = stubs.make(tmp_path, export=export, stdout="[]")
+        r = VibeCli(command=cmd).run(stubs.task(tmp_path))
+        assert not r.ok and r.error is ProviderError.OTHER and "ohne Bericht" in r.message
+    for cost in (10 ** 400, 1e300, 10_001):
+        cmd, _ = stubs.make(tmp_path, export={**DONE, "cost_usd": cost}, stdout="[]")
+        r = VibeCli(command=cmd).run(stubs.task(tmp_path))
+        assert r.ok and r.cost is None, cost
+
+
+def test_a_number_in_a_message_is_no_login_problem(tmp_path):
+    cmd, _ = stubs.make(tmp_path, exit=2, stdout="", export={"outcome": "infrastructure_failure",
+                                                           "error": {"message": "used 40123 tokens of the context"}})
+    assert VibeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.OTHER
+    for msg in ("HTTP 401", "Unauthorised access", "Invalid API key", "Authentication failed"):
+        cmd, _ = stubs.make(tmp_path, exit=2, stdout="", export={"outcome": "infrastructure_failure", "error": {"message": msg}})
+        assert VibeCli(command=cmd).run(stubs.task(tmp_path)).error is ProviderError.NOT_LOGGED_IN, msg
+
+
+def test_the_log_is_the_apps_own_and_a_cost_limit_of_zero_counts(tmp_path, monkeypatch):
+    cmd, folder = stubs.make(tmp_path, export=DONE, stdout="[]")
+    task = stubs.task(tmp_path, max_cost=0.0)
+    r = VibeCli(command=cmd).run(task)
+    assert r.log == task.workdir / "anbieter.json"
+    a = stubs.record(folder)["args"]
+    assert a[a.index("--max-price") + 1] == "0.0"
+    cmd, _ = stubs.make(tmp_path, exit=2, stdout="x", export={"outcome": "infrastructure_failure"})
+    assert VibeCli(command=cmd).run(task).log == task.workdir / "anbieter.json"
+    monkeypatch.setattr("bam_app.providers.vibe_cli.shutil.which", lambda name: cmd[0])
+    assert VibeCli(command=[]).run(task).error is ProviderError.NOT_INSTALLED
+    assert VibeCli(command=[]).probe().state == "nicht installiert"
 
 
 def test_a_program_that_floods_its_output_is_stopped(tmp_path, monkeypatch):

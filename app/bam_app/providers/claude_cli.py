@@ -18,6 +18,7 @@ from .base import Probe, ProviderError, RunResult, Task, as_cost, run_cli, scrub
 
 TOOLS = "Read,Write,Edit,Glob,Grep"
 KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+KEEP = ("CLAUDE_CODE_OAUTH_TOKEN",)         # the sign-in of the personal account, if the person made one that way
 PROMPT = ("Lies die Datei AUFGABE.md in diesem Ordner und erledige genau diese Aufgabe. Lies nur Dateien in diesem Ordner "
           "und schreibe nur die dort genannten Dateien unter out/. Antworte am Ende mit einem Satz.")
 LIMIT_SUBTYPES = ("error_max_turns", "error_max_budget_usd")
@@ -35,13 +36,13 @@ class ClaudeCli:
         self.isolate = isolate                     # see plan 1c task 8: skip the person's own hooks, plugins, skills
 
     def _cmd(self) -> list[str] | None:
-        if self.command:
-            return self.command
+        if self.command is not None:
+            return self.command or None        # an empty command is no program, not a reason to look further
         exe = shutil.which("claude")
         return [exe] if exe else None
 
     def _env(self) -> dict:
-        return scrub_env(dict(os.environ), self.personal_account, KEY_VARS)
+        return scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP)
 
     def probe(self) -> Probe:
         try:
@@ -87,7 +88,7 @@ class ClaudeCli:
             return RunResult(False, ProviderError.OTHER, str(e))
         args = cmd + ["-p", "--output-format", "json", "--tools", TOOLS, "--permission-mode", "acceptEdits",
                       "--max-turns", str(task.max_turns), "--no-session-persistence", "--model", model]
-        if task.max_cost:
+        if task.max_cost is not None:
             args += ["--max-budget-usd", str(task.max_cost)]
         if self.isolate:
             args += ["--setting-sources", "project", "--disable-slash-commands"]
@@ -103,7 +104,7 @@ class ClaudeCli:
         log = self._log(task, proc.stdout)
         try:
             data = json.loads(proc.stdout)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):      # JSONDecodeError, a number of thousands of digits, deep nesting
             data = None
         if not isinstance(data, dict):
             head = (proc.stdout or proc.stderr).strip()[:400]
@@ -111,10 +112,11 @@ class ClaudeCli:
         cost, text = as_cost(data.get("total_cost_usd")), str(data.get("result") or "")
         if proc.code == 0 and not data.get("is_error"):
             return RunResult(True, cost=cost, log=log)
-        if "Not logged in" in text:
-            return RunResult(False, ProviderError.NOT_LOGGED_IN, "Claude ist nicht angemeldet. Im Terminal: claude auth login", cost, log)
         if data.get("subtype") in LIMIT_SUBTYPES:
             return RunResult(False, ProviderError.LIMIT, "Claude hat die Grenze für Runden oder Kosten erreicht.", cost, log)
+        turns = data.get("num_turns")
+        if text.startswith("Not logged in") and (turns is None or (type(turns) is int and turns == 0)):
+            return RunResult(False, ProviderError.NOT_LOGGED_IN, "Claude ist nicht angemeldet. Im Terminal: claude auth login", cost, log)
         return RunResult(False, ProviderError.OTHER, f"Claude meldet einen Fehler: {text[:400]}", cost, log)
 
     @staticmethod
