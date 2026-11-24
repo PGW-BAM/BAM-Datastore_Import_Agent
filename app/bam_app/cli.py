@@ -6,6 +6,8 @@ from typing import Callable
 
 from . import openbis, steps
 
+TRIES = 3      # how often a mistyped answer is asked for again
+
 
 def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
          login: Callable[[str], object] | None = None) -> int:
@@ -51,8 +53,14 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
             found = stop.data["precedents"]
             for i, p in enumerate(found, 1):
                 say(f"  {i}. {p['title']}: {p['name_de']}")
-            pick = ask("Nummer zum Übernehmen oder „n“ für neu entwerfen:\n> ").strip().lower()
-            if pick.isdigit() and 1 <= int(pick) <= len(found):
+            for _ in range(TRIES):
+                pick = ask("Nummer zum Übernehmen oder „n“ für neu entwerfen:\n> ").strip().lower()
+                if pick == "n" or (pick.isdigit() and 1 <= int(pick) <= len(found)):
+                    break
+                say("Bitte eine Nummer aus der Liste oder „n“ eingeben.")
+            else:
+                return 1
+            if pick.isdigit():
                 note = ask("Was soll anders sein? (leer = unverändert übernehmen)\n> ").strip()
                 choice = (found[int(pick) - 1]["project"], "adapt" if note else "adopt", note)
             else:
@@ -64,13 +72,22 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
                 return 1
         elif stop.kind == "senden":
             say(f"Issue-Text: {stop.data['issue']}\nMail: {stop.data['mail']}\nNeues Issue: {stop.data['url']}")
-            try:
-                steps.sent(f, ask("Link des Issues:\n> "))
-            except (ValueError, steps.NotReady) as e:
-                say(str(e))
+            for _ in range(TRIES):
+                try:
+                    steps.sent(f, ask("Link des Issues:\n> "))
+                    break
+                except ValueError as e:      # a typo in the link: ask again
+                    say(str(e))
+                except steps.NotReady as e:
+                    say(str(e))
+                    return 1
+            else:
                 return 1
         elif stop.kind == "openbis":
             if f.session is None:
+                if login is None:
+                    say("Für diesen Schritt ist eine Anmeldung an openBIS nötig; dieser Aufruf hat keine Möglichkeit dazu.")
+                    return 1
                 try:
                     f.session = login(stop.data["instance"])
                 except openbis.LoginError as e:
@@ -81,3 +98,8 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
                     say("Abgebrochen, nichts angelegt.")
                     return 1
                 f.confirm_apply = stop.data["plan"]      # the confirmation is for exactly this plan
+            else:                            # nothing to answer and nothing to change: never go round again
+                return 1
+        else:                                # a kind this loop does not know: never go round without asking
+            say(f"Unbekannter Halt „{stop.kind}“.")
+            return 1

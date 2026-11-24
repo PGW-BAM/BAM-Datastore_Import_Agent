@@ -7,6 +7,7 @@ import getpass
 import os
 import sys
 from pathlib import Path
+from typing import Callable
 
 from . import cli, openbis, sizing, standard, steps
 from . import profile as profiles
@@ -34,11 +35,34 @@ def ensure_ignore(root: Path) -> None:
         path.write_text(WORKSPACE_IGNORE, encoding="utf-8")
 
 
-def _busy(e: Locked) -> int:
+def _who(e: Locked) -> tuple[str, str]:
     who = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
-    print(f"Das Projekt wird gerade bearbeitet (von {who.get('user', 'unbekannt')} seit {who.get('since', 'unbekannt')}). "
-          "Bitte später erneut versuchen.")
+    return who.get("user", "unbekannt"), who.get("since", "unbekannt")
+
+
+def _busy(e: Locked, name: str) -> int:
+    user, since = _who(e)
+    print(f"Das Projekt wird gerade bearbeitet (von {user} seit {since}). Bitte später erneut versuchen. "
+          f"Läuft sicher kein anderes Fenster der App mehr, können Sie die Datei projects/{name}/.lock löschen.")
     return 3
+
+
+def _locked(ws: Workspace, name: str, ask: Callable[[str], str], work: Callable[[], int]) -> int:
+    """Run work(); when the project is locked by a run that no longer exists, the person may lift the lock once."""
+    try:
+        return work()
+    except Locked as e:
+        if not ws.lock_is_stale(name):
+            return _busy(e, name)
+        user, since = _who(e)
+        print(f"Das Projekt ist noch gesperrt, aber der Lauf dazu (von {user} seit {since}) ist auf diesem Rechner nicht mehr aktiv.")
+        if ask("Sperre aufheben und fortfahren? (ja/nein)\n> ").strip().lower() != "ja":
+            return 3
+        ws.clear_lock(name)
+    try:
+        return work()
+    except Locked as e:
+        return _busy(e, name)
 
 
 def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
@@ -62,7 +86,18 @@ def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def _run(ws: Workspace, a, refresh, ask) -> int:
+    user, flow = getpass.getuser(), None
+    try:
+        with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
+            flow = steps.open_flow(ws, a.name, FakeProvider(replay(a.replay)), user=user, refresh_standard=refresh)
+            return cli.loop(flow, ask=ask, login=_login)
+    finally:
+        if flow is not None and flow.session is not None:
+            flow.session.close()
+
+
+def main(argv=None, ask=input) -> int:
     for stream in (sys.stdout, sys.stderr):   # Windows consoles: never crash on a character they cannot show
         try:
             stream.reconfigure(errors="replace")
@@ -100,9 +135,10 @@ def main(argv=None) -> int:
 
     if a.cmd == "size":
         try:
-            return _size(ws, a.name, a.direction, a.reason)
-        except Locked as e:
-            return _busy(e)
+            return _locked(ws, a.name, ask, lambda: _size(ws, a.name, a.direction, a.reason))
+        except (KeyboardInterrupt, EOFError):
+            print("\nAbgebrochen.")
+            return 130
 
     if a.replay is None:
         print("Echte KI-Anbieter kommen mit Plan 1c. Bis dahin: --replay <Ordner mit fertigen Ergebnissen>.")
@@ -112,15 +148,18 @@ def main(argv=None) -> int:
         division = ws.load(a.name)["cfg"].get("division", "")
         prof = profiles.for_division(ws, division)
         ref = ((prof.data.get("standard") or {}).get("ref") if prof else None) or "main"
-        refresh = lambda: standard.update(ws.root, ref=ref)  # noqa: E731
+
+        def refresh():
+            print("Der Standard (bam-masterdata) wird geprüft …", flush=True)
+            return standard.update(ws.root, ref=ref)
     ensure_ignore(ws.root)
-    user, flow = getpass.getuser(), None
     try:
-        with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
-            flow = steps.open_flow(ws, a.name, FakeProvider(replay(a.replay)), user=user, refresh_standard=refresh)
-            return cli.loop(flow, login=_login)
-    except Locked as e:
-        return _busy(e)
-    finally:
-        if flow is not None and flow.session is not None:
-            flow.session.close()
+        return _locked(ws, a.name, ask, lambda: _run(ws, a, refresh, ask))
+    except (KeyboardInterrupt, EOFError):       # Ctrl+C or a closed input: a sentence, not a traceback
+        print("\nAbgebrochen. Der Stand des Projekts ist gespeichert; weiter mit: "
+              f"python -m bam_app --workspace {a.workspace} run {a.name}")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

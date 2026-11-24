@@ -26,6 +26,34 @@ class Locked(RuntimeError):
     """Someone is running a task in this project. args[0]: {"user": ..., "since": ..., "host": ..., "pid": ...}."""
 
 
+def _process_runs(pid: int) -> bool:
+    """Does a process with this id exist? Never signals the process on Windows (os.kill(pid, 0) can end it there)."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return kernel.GetLastError() == 5                # access denied: it runs, we may not look at it
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+                return True
+            return code.value == 259                         # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
 def _text(value, field: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field}: Text erwartet")
@@ -114,6 +142,17 @@ class Workspace:
         except OSError:
             return None
         return {"user": "?", "since": since}
+
+    def lock_is_stale(self, name: str) -> bool:
+        """True only when the lock names this machine and a process that no longer runs. Every doubt: False."""
+        try:
+            data = json.loads((self.project_dir(name) / ".lock").read_text(encoding="utf-8"))
+            pid = data["pid"]
+            if not isinstance(data, dict) or data.get("host") != socket.gethostname() or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                return False
+            return not _process_runs(pid)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     def clear_lock(self, name: str) -> None:
         """Remove a lock left behind by a crash. The caller asks the person first."""
