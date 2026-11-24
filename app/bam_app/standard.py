@@ -23,7 +23,7 @@ from pathlib import Path
 from . import backend
 
 URL = "https://github.com/BAMresearch/bam-masterdata.git"
-CLONE = backend.STANDARD_CLONE
+CLONE = backend.STANDARD_CLONE      # for readers only: nothing uses it as a default, backend.STANDARD_CLONE is read at call time
 MAX_AGE_CHECK = 3600        # seconds: do not ask GitHub again within the hour
 MAX_AGE_SEND = 24 * 3600    # seconds: checkpoint D needs a check at most this old
 RETRY_AFTER = 600           # seconds: after a failed check, wait this long before the next automatic one
@@ -53,7 +53,8 @@ REASONS = {
            "nicht von GitHub holen.",
     "network": "GitHub ist nicht erreichbar (Netz, Proxy oder Zeitüberschreitung).",
     "ref": "Den Stand „{ref}“ gibt es in bam-masterdata nicht, weder als Zweig noch als Marke.",
-    "clone": "Die lokale Kopie von bam-masterdata lässt sich nicht aktualisieren ({clone}).",
+    "clone": "Die lokale Kopie von bam-masterdata lässt sich nicht aktualisieren ({clone}). Hilft ein neuer Versuch nicht, "
+             "können Sie diesen Ordner löschen; die App holt ihn dann neu.",
     "busy": "Ein anderes Fenster der App aktualisiert den Standard gerade. Bitte gleich noch einmal versuchen.",
     "build": "Der neue Stand von bam-masterdata lässt sich nicht auswerten. Die App arbeitet mit dem bisherigen "
              "Katalog weiter.",
@@ -77,6 +78,7 @@ class _Stop(Exception):
     def __init__(self, kind: str, detail: str = ""):
         super().__init__(kind)
         self.kind, self.detail = kind, detail
+        self.repair = False      # True: an existing clone could not be brought up to date; a new clone may help
 
 
 def _env() -> dict:
@@ -231,6 +233,17 @@ def _set_aside(clone: Path) -> None:
 
 
 def fetch(clone: Path, ref: str, url: str = URL) -> str:
+    """Like _fetch; an existing clone that cannot be brought up to date is set aside and cloned anew, once."""
+    try:
+        return _fetch(clone, ref, url)
+    except _Stop as e:
+        if e.kind != "clone" or not e.repair or "dubious ownership" in e.detail:
+            raise            # (a refused ownership would repeat for ever: set aside, cloned anew, refused again)
+    _set_aside(Path(clone))
+    return _fetch(clone, ref, url)
+
+
+def _fetch(clone: Path, ref: str, url: str = URL) -> str:
     """Bring the clone to the newest state of a branch or a tag of the remote. Returns the commit. Raises _Stop.
 
     Only what the remote has counts: a local branch that happens to have the name is never used, local changes and
@@ -245,7 +258,8 @@ def fetch(clone: Path, ref: str, url: str = URL) -> str:
             raise _Stop("clone", err)        # setting it aside would only make the next clone fail the same way
         if not (ok and (clone / ".git" / MARKER).is_file()):
             _set_aside(clone)
-    if not os.path.lexists(clone):
+    existing = os.path.lexists(clone)
+    if not existing:
         clone.parent.mkdir(parents=True, exist_ok=True)
         code, _, err = _git("clone", "--quiet", "--no-checkout", "--", url, str(clone), timeout=600)
         if code:
@@ -254,25 +268,29 @@ def fetch(clone: Path, ref: str, url: str = URL) -> str:
             (clone / ".git" / MARKER).write_text(url, encoding="utf-8")
         except OSError as e:
             raise _Stop("clone", f"{clone}: {e}") from None
-    else:
-        _drop_git_locks(clone)
-        code, _, err = _git("remote", "set-url", "origin", "--", url, clone=clone)
-        if code:
-            code, _, err = _git("remote", "add", "origin", "--", url, clone=clone)
-        if code:
-            raise _Stop("clone", err)
-        code, _, err = _git("fetch", "--prune", "--prune-tags", "--force", "--tags", "origin", clone=clone)
-        if code:
-            raise _Stop("network" if NETWORK.search(err) else "clone", err)
-    sha = ""
-    for name in (f"refs/remotes/origin/{ref}", f"refs/tags/{ref}"):
-        code, out, _ = _git("rev-parse", "--verify", "--quiet", name + "^{commit}", clone=clone)
-        if code == 0 and out:
-            sha = out
-            break
-    if not sha:
-        raise _Stop("ref")
-    _checkout(clone, sha)
+    try:
+        if existing:
+            _drop_git_locks(clone)
+            code, _, err = _git("remote", "set-url", "origin", "--", url, clone=clone)
+            if code:
+                code, _, err = _git("remote", "add", "origin", "--", url, clone=clone)
+            if code:
+                raise _Stop("clone", err)
+            code, _, err = _git("fetch", "--prune", "--prune-tags", "--force", "--tags", "origin", clone=clone)
+            if code:
+                raise _Stop("network" if NETWORK.search(err) else "clone", err)
+        sha = ""
+        for name in (f"refs/remotes/origin/{ref}", f"refs/tags/{ref}"):
+            code, out, _ = _git("rev-parse", "--verify", "--quiet", name + "^{commit}", clone=clone)
+            if code == 0 and out:
+                sha = out
+                break
+        if not sha:
+            raise _Stop("ref")
+        _checkout(clone, sha)
+    except _Stop as e:
+        e.repair = existing          # only a clone that was there before can be repaired by making it anew
+        raise
     return sha
 
 
@@ -301,10 +319,21 @@ def _catalog_sha(cat_file: Path) -> str | None:
     return data.get("sha") if isinstance(data, dict) and isinstance(data.get("types"), list) else None
 
 
-def update(ws_root: Path, clone: Path = CLONE, ref: str = backend.STANDARD_REF, url: str = URL, build=None,
+def catalog_commit(ws_root: Path) -> str | None:
+    """The commit the workspace catalog was made from; None when there is no catalog that can be read."""
+    return _catalog_sha(Path(ws_root) / "generated" / "catalog.json")
+
+
+def clone_commit(clone: Path | None = None) -> str:
+    """The commit of the app's checkout of bam-masterdata; "" when there is none that git can read."""
+    return _head(Path(clone) if clone is not None else Path(backend.STANDARD_CLONE))[0]
+
+
+def update(ws_root: Path, clone: Path | None = None, ref: str = backend.STANDARD_REF, url: str = URL, build=None,
            now: datetime | None = None) -> Update:
     """Make the workspace catalog match the newest standard. Rebuilds only when the commit changed. Never raises."""
-    clone, cat_file = Path(clone), Path(ws_root) / "generated" / "catalog.json"
+    clone = Path(clone) if clone is not None else Path(backend.STANDARD_CLONE)     # looked up now, not at import
+    cat_file = Path(ws_root) / "generated" / "catalog.json"
     build = build or backend.build_catalog
 
     def failed(kind: str, detail: str = "", rebuilt: bool = False, sha: str | None = None) -> Update:

@@ -547,8 +547,10 @@ def datamodel(d: RunDirs) -> Errors:
     if spec is None:
         missing = re.search(r"No module named '([^']+)'", err)
         if missing and not missing.group(1).startswith("bam_masterdata."):
-            raise NotCheckable(f"Auf diesem Rechner fehlt das Python-Paket „{missing.group(1)}“, das für die Prüfung neuer "
-                               "Klassen gebraucht wird. Bitte einmalig einrichten: python -m pip install bam-masterdata")
+            package = missing.group(1)
+            setup = "bam-masterdata" if package.split(".")[0] == "bam_masterdata" else package
+            raise NotCheckable(f"Auf diesem Rechner fehlt das Python-Paket „{package}“, das für die Prüfung neuer "
+                               f"Klassen gebraucht wird. Bitte einmalig einrichten: python -m pip install {setup}")
         last = [line for line in err.strip().splitlines() if line.strip()][-1:] or ["ohne Meldung"]
         if re.match(r"(\w+\.)*(ImportError|ModuleNotFoundError)\b", last[0]):
             frames = re.findall(r'File "([^"]+)", line', err)
@@ -558,8 +560,10 @@ def datamodel(d: RunDirs) -> Errors:
                 inside = True
             if frames and not inside:
                 raise NotCheckable(f"Die Prüfung neuer Klassen ist an bam-masterdata selbst gescheitert, nicht an den neuen Klassen "
-                                   f"({last[0]}). Vermutlich passt die installierte Fassung nicht zum aktuellen Stand. Bitte "
-                                   "aktualisieren: python -m pip install --upgrade bam-masterdata")
+                                   f"({last[0]}). Vermutlich braucht der aktuelle Stand von bam-masterdata ein Paket oder eine "
+                                   "neuere Fassung davon. Bitte aktualisieren: python -m pip install --upgrade bam-masterdata. "
+                                   "Hilft das nicht, kann der Fachbereich im Profil einen veröffentlichten Stand festlegen "
+                                   "(standard.ref).")
         return [f"datamodel: Importtest gescheitert: {last[0]}"]
     res = backend.checker(d.out / "datamodel", d.work / "check")
     if not res.get("ran"):

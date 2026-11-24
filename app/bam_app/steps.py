@@ -202,6 +202,11 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
         return None
     s, p = f.ctx.state, f.ctx.pdir
     last = s.data.get("standard") or {}
+    # the clone is shared by all workspaces of the person: when another window moved it, the catalog of this
+    # workspace and the code the tools load are from different commits, and the check is due at once
+    moved = standard.clone_commit()
+    if moved and moved != standard.catalog_commit(f.ctx.ws.root):
+        force = True
     if not force and last.get("checked_at") and standard.age(last["checked_at"]) < standard.MAX_AGE_CHECK:
         return None
     if not force and last.get("tried_at") and standard.age(last["tried_at"]) < standard.RETRY_AFTER:
@@ -382,6 +387,8 @@ def _inventory_ok(prj: dict) -> bool:
     except (KeyError, ValueError):
         return False
     fresh = datetime.now(timezone.utc) - collected < timedelta(days=7)
+    if not openbis.same_instance(inv.get("instance") or "", prj["instance"]):
+        return False                 # an export of another instance says nothing about this one
     return fresh and {p.upper() for p in inv.get("read_projects", [])} == set(prj["read_projects"])
 
 
@@ -672,6 +679,10 @@ def advance(f: Flow) -> Stop:
         stop = Stop("fehler", f"{e} Bitte die Datei reparieren oder löschen; danach geht es an dieser Stelle weiter.")
     except backend.ToolError as e:
         stop = Stop("fehler", openbis.clean(str(e), f.session))
+    except OSError as e:     # an everyday problem with a file (open in another program, no rights), not a defect of the app
+        name = Path(str(e.filename)).name if e.filename else "?"
+        stop = Stop("fehler", f"Eine Datei des Projekts ließ sich nicht lesen oder schreiben ({name}: "
+                              f"{e.strerror or type(e).__name__}). Ist sie in einem anderen Programm geöffnet?")
     except Exception as e:  # noqa: BLE001 - a defect or a broken file must not end the session without a word
         stop = Stop("fehler", "Der Ablauf ist an einem unerwarteten Fehler gescheitert "
                               f"({type(e).__name__}: {openbis.clean(str(e), f.session)}). Der Stand des Projekts ist gespeichert.",
@@ -762,6 +773,8 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
                 s.approve(gate, by=f.user, text=text, variant=wanted.group(1) if wanted else None)
             except NothingToApprove as e:
                 raise NotReady(str(e)) from None
+            if gate == "E":
+                s.data["gates"]["E"]["plan"] = _seen(f, "E")["plan"]      # the approval is for this dry run only
             s.log(f"◆ {gate}: {text.strip()}")
             s.save()
             return None

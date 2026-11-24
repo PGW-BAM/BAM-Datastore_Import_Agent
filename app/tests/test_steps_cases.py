@@ -262,3 +262,56 @@ def test_a_second_expired_session_for_the_same_action_stops_asking(root, openbis
     flow.session = kit.session(root, openbis)
     second = steps._openbis(flow, "trockenlauf")
     assert second.kind == "fehler" and "erneutem Anmelden" in second.text
+
+
+def test_a_clone_moved_by_another_window_makes_the_check_due_at_once(root, monkeypatch):
+    std = Standard(root)
+    std.change("a" * 40, lambda types: None)
+    flow = kit.make_flow(root, refresh_standard=std)
+    steps.advance(flow)
+    assert std.calls == 1
+    age_check(flow, 0.01)                                   # the last check is a minute old
+    monkeypatch.setattr(standard, "clone_commit", lambda clone=None: "a" * 40)
+    steps.advance(flow)
+    assert std.calls == 1                                   # clone and catalog agree: the hourly limit holds
+    monkeypatch.setattr(standard, "clone_commit", lambda clone=None: "b" * 40)
+    steps.advance(flow)
+    assert std.calls == 2
+
+
+def test_an_inventory_export_of_another_instance_is_read_again(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    kit.drive(flow, stop_at="B")
+    prj = flow.ctx.ws.load(flow.ctx.name)
+    assert steps._inventory_ok(prj)
+    inv = json.loads(prj["inventory"].read_text(encoding="utf-8"))
+    inv["instance"] = "https://eine-andere-instanz.example.org"
+    prj["inventory"].write_text(json.dumps(inv), encoding="utf-8")
+    assert not steps._inventory_ok(prj)
+    flow.ctx.state.data["steps"].pop("3")
+    flow.session = None
+    stop = steps.advance(flow)
+    assert stop.kind == "openbis" and stop.data["action"] == "lesen"
+
+
+def test_an_everyday_file_error_is_not_called_a_defect_of_the_app(root, monkeypatch):
+    flow = kit.make_flow(root, refresh_standard=Standard(root))
+
+    def locked(pdir, value):
+        raise PermissionError(13, "Zugriff verweigert", str(flow.ctx.pdir / "project.yaml"))
+
+    monkeypatch.setattr(steps, "_write_ref", locked)
+    stop = steps.advance(flow)
+    assert stop.kind == "fehler" and "project.yaml" in stop.text and "Zugriff verweigert" in stop.text
+    assert "unexpected" not in stop.data and str(flow.ctx.pdir) not in stop.text
+
+
+def test_the_approval_of_e_names_the_plan_it_was_given_for(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    assert kit.drive(flow, stop_at="E").gate == "E"
+    assert steps.decide(flow, "E", "E freigegeben") is None
+    build = flow.ctx.state.data["build"]
+    assert flow.ctx.state.data["gates"]["E"]["plan"] == f"{build['dryrun_sha']}@{build['dryrun_instance']}"
+    assert kit.drive(flow).kind == "fertig" and "/TEST_SPACE/AG_NANO/AG-01" in openbis.samples

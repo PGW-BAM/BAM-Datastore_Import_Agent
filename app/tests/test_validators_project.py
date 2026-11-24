@@ -117,7 +117,7 @@ def test_an_import_error_inside_bam_masterdata_is_a_setup_problem(d, monkeypatch
                  d.out.parent / "site-packages" / "bam_masterdata" / "metadata" / "definitions.py",
                  last="ImportError: cannot import name 'Foo' from 'pydantic'")
     monkeypatch.setattr(backend, "export_spec", lambda dm: (None, text))
-    with pytest.raises(validators.NotCheckable, match="an bam-masterdata selbst gescheitert.*cannot import name 'Foo'.*upgrade bam-masterdata"):
+    with pytest.raises(validators.NotCheckable, match="an bam-masterdata selbst gescheitert.*cannot import name 'Foo'.*braucht.*upgrade bam-masterdata.*standard.ref"):
         validators.datamodel(d)
 
 
@@ -262,9 +262,9 @@ def test_missing_bam_masterdata_is_a_setup_problem_and_tracebacks_are_cut(d, mon
 
 def test_a_missing_python_package_is_a_setup_problem_a_missing_submodule_is_the_ais_error(d, monkeypatch):
     (d.out / "datamodel").mkdir()
-    for pkg in ("pint", "bam_masterdata"):
+    for pkg, install in (("pint", "pint"), ("bam_masterdata", "bam-masterdata")):
         monkeypatch.setattr(backend, "export_spec", lambda dm, pkg=pkg: (None, f"Traceback ...\nModuleNotFoundError: No module named '{pkg}'"))
-        with pytest.raises(validators.NotCheckable, match=f"„{pkg}“.*pip install bam-masterdata"):
+        with pytest.raises(validators.NotCheckable, match=f"„{pkg}“.*pip install {install}$"):
             validators.datamodel(d)
     monkeypatch.setattr(backend, "export_spec", lambda dm: (None, "ModuleNotFoundError: No module named 'bam_masterdata.datamodel.v0.gibt_es_nicht'"))
     assert validators.datamodel(d) == ["datamodel: Importtest gescheitert: ModuleNotFoundError: No module named 'bam_masterdata.datamodel.v0.gibt_es_nicht'"]

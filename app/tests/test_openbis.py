@@ -531,3 +531,23 @@ def test_a_skipped_checkpoint_e_refuses(root, name, openbis_fake):
 
 def test_without_a_user_there_are_no_roles_even_when_others_have_some():
     assert openbis.roles(Session(instance="x", call=lambda m, *p: ROLES, user="")) == []
+
+
+def test_checkpoint_e_is_given_for_one_plan(root, name, openbis_fake):
+    ws, state, s, calls = ready(root, name, openbis_fake)
+    openbis.run(ws, name, "trockenlauf", s, state)
+    state.approve("E", by="anna", text="E freigegeben")
+    build = state.data["build"]
+    state.data["gates"]["E"]["plan"] = "anderer-plan@https://playground.datastore.bam.de:443"
+    with pytest.raises(NotAllowed, match="anderen Trockenlauf freigegeben"):
+        openbis.run(ws, name, "anlegen", s, state, confirmed=True)
+    assert not [c for c in calls if c.startswith("create")]
+    state.data["gates"]["E"]["plan"] = f"{build['dryrun_sha']}@{build['dryrun_instance']}"
+    assert openbis.run(ws, name, "anlegen", s, state, confirmed=True)[0] == 0
+
+
+def test_two_addresses_are_the_same_instance_only_when_complete_and_equal():
+    assert openbis.same_instance("https://a.example.org", "HTTPS://a.example.org:443/")
+    assert not openbis.same_instance("https://a.example.org", "https://b.example.org")
+    assert not openbis.same_instance("https://a.example.org", "http://a.example.org")
+    assert not openbis.same_instance("", "") and not openbis.same_instance("a.example.org", "a.example.org")

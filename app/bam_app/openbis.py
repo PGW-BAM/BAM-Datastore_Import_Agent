@@ -77,6 +77,11 @@ def _complete(url: str) -> bool:
     return bool(scheme and host)
 
 
+def same_instance(a: str, b: str) -> bool:
+    """Both addresses are complete and name the same scheme, host and port."""
+    return _complete(a) and _complete(b) and _address(a) == _address(b)
+
+
 def _instance_key(url: str) -> str:
     """One string for an instance, equal for every spelling of the same address: <scheme>://<host>:<port>."""
     scheme, host, port = _address(url)
@@ -291,6 +296,10 @@ def run(ws: Workspace, name: str, action: str, session: Session, state: State, c
         if not dry_run_current(ws, name, state):
             raise NotAllowed("Die Objektliste, eine angehängte Datei oder die Instanz wurde seit dem Trockenlauf geändert. "
                              "Bitte den Trockenlauf wiederholen und Prüfpunkt E neu freigeben.")
+        approved = (state.data["gates"].get("E") or {}).get("plan")
+        if approved is not None and approved != f"{build.get('dryrun_sha')}@{build.get('dryrun_instance')}":
+            raise NotAllowed("Prüfpunkt E wurde für einen anderen Trockenlauf freigegeben. Bitte den aktuellen Trockenlauf "
+                             "prüfen und neu freigeben.")
         if not confirmed:
             raise NotAllowed("Das Anlegen wurde nicht bestätigt.")
     before = plan_sha(pdir / "structure.json") if action == "trockenlauf" else None

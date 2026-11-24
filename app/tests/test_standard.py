@@ -292,7 +292,7 @@ def test_a_fetch_that_fails_for_a_local_reason_is_not_a_network_problem(origin, 
     real = standard._git
 
     def wrapper(*args, **kwargs):
-        if args and args[0] == "fetch":
+        if args and args[0] in ("fetch", "clone"):      # the new clone made as a repair fails for the same reason
             return 1, "", "error: unable to write file .git/objects/ab/cd: Permission denied"
         return real(*args, **kwargs)
 
@@ -465,3 +465,54 @@ def test_two_updates_at_the_same_time_do_not_break_each_other(origin, tmp_path):
     [t.join() for t in threads]
     assert len(results) == 2 and all(r.fresh or r.kind == "busy" for r in results)
     assert standard.update(tmp_path / "ws3", clone=clone, url=str(origin)).fresh
+
+
+def test_a_clone_that_cannot_be_brought_up_to_date_is_made_anew(origin, tmp_path):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    first = standard.update(ws, clone=clone, url=str(origin))
+    (clone / ".git" / "index").write_bytes(b"xx")          # a truncated index: git cannot check anything out any more
+    commit_change(origin)
+    up = standard.update(ws, clone=clone, url=str(origin))
+    assert up.fresh and up.sha != first.sha and len(list(tmp_path.glob("clone.kaputt-*"))) == 1
+    assert standard.update(ws, clone=clone, url=str(origin)).fresh
+
+
+def test_dubious_ownership_while_updating_is_not_repaired_by_a_new_clone(origin, tmp_path, monkeypatch):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    real = standard._git
+
+    def wrapper(*args, **kwargs):
+        if args[:1] == ("fetch",):
+            return 128, "", "fatal: detected dubious ownership in repository at 'x'"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(standard, "_git", wrapper)
+    up = standard.update(ws, clone=clone, url=str(origin))
+    assert not up.fresh and up.kind == "clone" and "dubious ownership" in up.detail
+    assert (clone / ".git").exists() and not list(tmp_path.glob("clone.kaputt-*"))
+    assert "löschen" in up.reason
+
+
+def test_a_broken_clone_is_repaired_only_once_per_call(origin, tmp_path, monkeypatch):
+    ws, clone = tmp_path / "arbeitsordner", tmp_path / "clone"
+    standard.update(ws, clone=clone, url=str(origin))
+    real = standard._git
+
+    def wrapper(*args, **kwargs):
+        if args[:1] == ("checkout",):
+            return 1, "", "fatal: nicht zu reparieren"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(standard, "_git", wrapper)
+    up = standard.update(ws, clone=clone, url=str(origin))
+    assert not up.fresh and up.kind == "clone" and len(list(tmp_path.glob("clone.kaputt-*"))) == 1
+
+
+def test_the_default_clone_is_looked_up_when_updating(origin, tmp_path, monkeypatch):
+    patched = tmp_path / "patched" / "bam-masterdata"
+    monkeypatch.setattr(backend, "STANDARD_CLONE", patched)
+    up = standard.update(tmp_path / "arbeitsordner", url=str(origin))
+    assert up.fresh and (patched / ".git").exists()
+    assert standard.clone_commit() == up.sha == standard.catalog_commit(tmp_path / "arbeitsordner")
+    assert standard.clone_commit(tmp_path / "gibt-es-nicht") == ""
