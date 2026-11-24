@@ -2759,7 +2759,7 @@ Schnittstelle (`Part`, `TaskSpec`, `Ctx`, `TaskResult`, `run_task`) ist unverän
 | Gegenprüfung las die Eingaben aus dem Ordner des geprüften Laufs (den der Anbieter ändern kann) | Eingaben werden aus den Quellen neu aufgebaut |
 | Gegenprüfung kannte den Änderungswunsch der Person nicht | `in/aenderungswunsch.md` und ein Hinweis in `AUFGABE.md` |
 | Abbrüche: BOM in `befunde.json`, Anbieter löscht `out/`, `next_part` liefert sofort `None`, Prüfung wirft eine andere Ausnahme, Namensgleichheit von Arbeitsordnern | Alle Fälle enden in einem `TaskResult`; `setup_problem`, wenn es nicht an der KI liegt |
-| Keine Obergrenze für Teilläufe | `MAX_PARTS = 12` |
+| Keine Obergrenze für Teilläufe | `MAX_PARTS` (zuerst 12, mit Task 14 auf 40 angehoben: ein Teil je Objekttyp oder Serie) |
 | Alte Hinweise der Gegenprüfung blieben im Status | Nach einer Gegenprüfung ohne Hinweise gelöscht |
 
 Arbeitsordner heißen jetzt `.work/<NNN>-<Aufgabe, höchstens 12 Zeichen>` und enthalten zusätzlich `lauf.json`
@@ -2778,6 +2778,17 @@ Die Nachprüfung fand einen weiteren Weg derselben Art und einige kleinere Punkt
 
 Für Plan 1c folgt daraus: Adapter schreiben ihr Protokoll über `write_log` (dort Task 3, Step 0).
 
+Die dritte Prüfrunde hat das Modul freigegeben und vier kleinere Punkte benannt; Commit `46be737` schließt sie:
+
+| Befund | Jetzt |
+|---|---|
+| Schreibgeschützte Projektdatei: Die Kopie im Arbeitsordner war ebenfalls schreibgeschützt, ein Änderungswunsch wurde stillschweigend nicht umgesetzt | Eingaben und Ausgangsstand werden mit `shutil.copyfile` kopiert (nur Inhalt) |
+| Schreibgeschützte Datei vom Anbieter ließ sich nicht löschen und beendete die Aufgabe | `_delete`, `_rmtree` heben den Schreibschutz auf |
+| Sicherung `<name>.alt` blieb nach erfolgreicher Übernahme liegen und blockierte den nächsten Lauf, ohne dass die Person es erfuhr | `finish()` meldet, was blieb; `TaskResult.notes` (neu) trägt den Hinweis, das Protokoll im Status einen Eintrag |
+| Statusdateien wurden direkt zurückgeschrieben | über `<name>.restore` und `_replace` |
+
+`TaskResult.notes` ist eine Liste von Texten für die Person, auch nach einem erfolgreichen Lauf. Plan 1b reicht sie weiter (`Flow.notes`).
+
 Offen für eine spätere Baustufe: Aufräumregel für `.work/` (etwa 2 MB je Lauf) und eine Prüfung der Pfadlänge unter Windows.
 
 ---
@@ -2785,8 +2796,28 @@ Offen für eine spätere Baustufe: Aufräumregel für `.work/` (etwa 2 MB je Lau
 ### Task 14: `catalog.py` und die Anweisungen
 
 **Files:**
+- Modify: `app/bam_app/tasks.py` (`MAX_PARTS`)
 - Create: `app/bam_app/catalog.py`, `app/bam_app/prompts/_regeln.md`, `app/bam_app/prompts/gegenpruefung.md` und je eine Datei für `interview_runde`, `prd`, `inventar_auswertung`, `anforderungen`, `struktur`, `abgleich`, `datenmodell`, `antragstexte`, `nachfrage`, `objektliste`
 - Test: `app/tests/test_catalog.py`
+
+**Zusatz (nach der Prüfung von Task 11 bis 13):** `parts_struktur` liefert zwei Teile plus einen je Objekttyp. Die
+Obergrenze `MAX_PARTS = 12` aus `tasks.py` wäre ab elf Objekttypen erreicht. Deshalb in diesem Task `MAX_PARTS` auf 40
+anheben und mit diesem Test in `app/tests/test_catalog.py` absichern (dann `7 passed` statt `6 passed`):
+
+```python
+def test_a_large_project_fits_into_the_cap_on_parts(tmp_path):
+    out = tmp_path / "o1"
+    out.mkdir()
+    types = [{"code": f"SAMPLE.T{i:02d}"} for i in range(30)]
+    (out / "design.json").write_text(json.dumps({"object_types": types, "layout": {"collections": [{"code": f"C{i}"} for i in range(30)]}}),
+                                     encoding="utf-8")
+    for parts in (parts_struktur, parts_datenmodell, parts_objektliste):
+        outs = []
+        while parts(out, outs) is not None:
+            outs.append(out)
+            assert len(outs) < 100, parts.__name__
+        assert len(outs) <= tasks.MAX_PARTS, (parts.__name__, len(outs))
+```
 
 - [ ] **Step 1: Test schreiben**
 
@@ -3184,7 +3215,7 @@ Expected: `6 passed`. Scheitert `test_replayed_fixture_passes_the_real_checks[st
 - [ ] **Step 6: Commit**
 
 ```bash
-git add app/bam_app/catalog.py app/bam_app/prompts app/tests/test_catalog.py
+git add app/bam_app/catalog.py app/bam_app/tasks.py app/bam_app/prompts app/tests/test_catalog.py
 git commit -m "app: the ten workflow tasks with instructions, checks and parts"
 ```
 

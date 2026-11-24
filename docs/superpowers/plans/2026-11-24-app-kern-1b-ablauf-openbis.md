@@ -960,6 +960,7 @@ class Flow:
     session: openbis.Session | None = None
     refresh_standard: Callable[[], standard.Update] | None = None   # None: work with the catalog that is there
     confirm_apply: bool = False
+    notes: list[str] = field(default_factory=list)      # for the person since the last stop; the caller shows and clears them
 
 
 def _done(s: State, n: int) -> bool:
@@ -997,6 +998,7 @@ def _division(f: Flow) -> str:
 
 def _task(f: Flow, task_id: str, **kw) -> Stop | None:
     res = tasks.run_task(f.ctx, SPECS[task_id], **kw)
+    f.notes += res.notes
     if res.ok:
         return None
     return Stop("fehler", "\n".join(res.errors),
@@ -1795,6 +1797,9 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
     """Run until done (0), an error or a refused answer (1), or waiting for the Data Store team (2)."""
     while True:
         stop = steps.advance(f)
+        for note in f.notes:
+            say(f"\n[hinweis] {note}")
+        f.notes.clear()
         say(f"\n[{stop.kind}] {stop.text}".rstrip())
         if stop.kind == "fertig":
             return 0
