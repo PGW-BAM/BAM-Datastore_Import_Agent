@@ -435,6 +435,46 @@ git commit -m "app: file tools for API providers, confined to the task folder"
 
 ---
 
+### Nacharbeit zu Task 1 und 2 (nach Grenztests und Qualitätsprüfung)
+
+Die Grenztests zu `file_tools.py` zeigten Lücken im Code von Task 2 (Auflisten und Suchen durch Verknüpfungen, Lesen
+und Schreiben durch harte Links). Das Modul wurde ersetzt und nach der Qualitätsprüfung ergänzt (Commits `8ed785e`,
+`3b0fa2c`), `models.py` gehärtet (`7f17024`). **Maßgeblich sind die Dateien im Repository, nicht die Codeblöcke oben.**
+
+| Befund | Jetzt |
+|---|---|
+| `liste` und `suche` liefen durch Verknüpfungen, `lies` und `schreibe` durch harte Links | Ein Pfad wird zuerst an seinen Teilen beurteilt; kein Teil des Weges darf eine Verknüpfung sein; nur gewöhnliche Dateien ohne zweiten Namen; Schreiben ersetzt den Eintrag über eine Zwischendatei |
+| Ein Suchmuster konnte den ganzen Prozess minutenlang anhalten | Die Suche läuft in einem eigenen Prozess und wird nach `SEARCH_SECONDS` beendet (kostet etwa eine halbe Sekunde je Aufruf) |
+| Zeilen wurden ohne Hinweis bei 2000 Zeichen gekürzt; keine Obergrenze je Aufruf | Hinweis mit Fortsetzung (`spalte`), `MAX_RESULT_CHARS`, höchstens 500 Dateien in `liste` |
+| Modellnamen aus dem Profil gingen ungeprüft in die Kommandozeile der CLI | `models.model_for` lässt nur zu, was wie ein Modellname aussieht; `load()` prüft die Tabelle; `cost` wirft nie |
+
+Neue Schnittstelle: `lies` kennt das Argument `spalte`; `models.model_for`, `models.effort` und `models.load` werfen
+`ValueError` mit deutschem Text (die Adapter müssen das in `probe()` und `run()` abfangen).
+
+### Zusätze zu Task 3 bis 6 (gelten zusätzlich zu den Codeblöcken dort)
+
+**Task 3 und 4 (CLI-Adapter):**
+- Ein gemeinsamer Helfer `run_cli` in `providers/base.py` startet die CLI: Ausgabe in Dateien statt Pipes (sonst greift
+  die Zeitgrenze unter Windows nicht, wenn ein Kindprozess die Pipe offen hält), beim Überschreiten der Zeit wird der
+  ganze Prozessbaum beendet, die Eingabe kommt aus einer Datei oder ist geschlossen, und der Helfer wirft nie.
+- `probe()` wirft nie (auch nicht bei einer Tabelle der Modelle, die nicht lädt, oder einer CLI, die hängt).
+- Der Bericht von Vibe (`vibe/export.json`) liegt in einem Ordner, in den das Modell schreiben kann. Kosten und Ergebnis
+  daraus sind eine Angabe, keine Tatsache; über Erfolg entscheidet die Prüfung der App.
+- Von Hand zu klären (Task 8): Darf das Lese-Werkzeug der Claude-CLI Dateien außerhalb des Arbeitsordners lesen? Wenn
+  ja, kann ein Modell beliebige Dateien des Rechners an den Anbieter senden; dann braucht der Aufruf eine Einstellung,
+  die das Lesen auf den Arbeitsordner begrenzt, oder der Anbieter bleibt für vertrauliche Arbeit gesperrt.
+
+**Task 5 und 6 (API-Adapter):**
+- Kosten mit Zwischenspeicher: `usage.input_tokens` enthält die Token aus `cache_creation_input_tokens` und
+  `cache_read_input_tokens` nicht. Alle drei zählen als Eingabe (zum vollen Preis: lieber zu hoch als zu niedrig,
+  sonst greift die Kostengrenze nicht). Gerechnet wird mit dem Modell, das geantwortet hat (`response.model`).
+- Angaben des Servers können fehlen oder eine andere Form haben: Token-Zahlen, die `None` sind, zählen als 0; die
+  Eingabe eines Werkzeugaufrufs wird unverändert an `file_tools.execute` gereicht (das prüft sie), auch wenn sie kein
+  Objekt ist; fürs Protokoll wird `pfad` nur gelesen, wenn die Eingabe ein Objekt ist.
+- Der API-Schlüssel steht nie in einem Protokoll, einer Fehlermeldung oder `anbieter.json`.
+
+---
+
 ### Task 3: Adapter `claude_cli.py`
 
 **Files:**
