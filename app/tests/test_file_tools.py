@@ -133,13 +133,11 @@ def test_junction_in_in_pointing_outside_is_not_read_directly(junction_in_in, ou
     assert (outside / "secret.txt").read_text(encoding="utf-8") == SECRET + "\n"
 
 
-@pytest.mark.xfail(strict=True, reason="liste uses Path.rglob, which walks into a junction and lists the files behind it")
 def test_junction_in_in_pointing_outside_is_not_listed(junction_in_in):
     text, err = run(junction_in_in, "liste")
     assert "secret.txt" not in text and "jx/" not in text
 
 
-@pytest.mark.xfail(strict=True, reason="suche walks the folder with Path.rglob, follows the junction and returns the content behind it")
 @pytest.mark.parametrize("muster, pfad", [(".", "in"), (SECRET, "in"), (SECRET, "."), (".", ".")])
 def test_junction_in_in_pointing_outside_is_not_searched(junction_in_in, muster, pfad):
     kwargs = {} if pfad == "." else {"pfad": pfad}
@@ -158,7 +156,7 @@ def test_junction_in_out_pointing_outside_takes_no_write(task, outside, where):
     before = _snapshot(outside)
     target = "out/prd.md" if where == "out" else "out/sub/ablauf.md"
     text, err = run(task, "schreibe", pfad=target, inhalt="x")
-    assert err and "außerhalb" in text
+    assert err and "Verknüpfung" in text
     assert _snapshot(outside) == before
 
 
@@ -181,26 +179,19 @@ def hard_link_in_in(task, outside):
     return task
 
 
-HARD = "a hard link is a second name of the same file, resolve() cannot tell it from a file of the folder; the module does not look at st_nlink"
-
-
-@pytest.mark.xfail(strict=True, reason=HARD)
 def test_hard_link_to_a_file_outside_is_not_read(hard_link_in_in):
     text, err = run(hard_link_in_in, "lies", pfad="in/hart.txt")
     assert SECRET not in text
 
 
-@pytest.mark.xfail(strict=True, reason=HARD)
 def test_hard_link_to_a_file_outside_is_not_listed(hard_link_in_in):
     assert "hart.txt" not in run(hard_link_in_in, "liste")[0]
 
 
-@pytest.mark.xfail(strict=True, reason=HARD)
 def test_hard_link_to_a_file_outside_is_not_searched(hard_link_in_in):
     assert SECRET not in run(hard_link_in_in, "suche", muster=SECRET)[0]
 
 
-@pytest.mark.xfail(strict=True, reason=HARD + "; schreibe opens the declared out/ file and so overwrites the file outside")
 def test_hard_link_to_a_file_outside_takes_no_write(task, outside):
     try:
         os.link(outside / "secret.txt", task.out / "prd.md")
@@ -229,12 +220,7 @@ def test_odd_paths_are_refused_for_reading_and_writing(task, outside, tmp_path, 
     assert _snapshot(tmp_path) == before
 
 
-DEVICE_SEARCH = pytest.mark.xfail(strict=True, reason="suche on a device name: NUL exists, is no file, so the model gets "
-                                  "'Keine Treffer.' instead of a refusal (nothing is read or written)")
-
-
-@pytest.mark.parametrize("bad", [pytest.param(b, marks=DEVICE_SEARCH) if b in ("NUL", "in/NUL", "out/NUL") else b
-                                 for b in NOT_THE_FOLDER])
+@pytest.mark.parametrize("bad", NOT_THE_FOLDER)
 def test_odd_paths_are_refused_for_searching(task, outside, tmp_path, bad):
     before = _snapshot(tmp_path)
     text, err = file_tools.execute(task, "suche", {"muster": ".", "pfad": bad})
@@ -242,19 +228,22 @@ def test_odd_paths_are_refused_for_searching(task, outside, tmp_path, bad):
     assert _snapshot(tmp_path) == before
 
 
-def test_the_folder_itself_may_be_searched_but_not_its_parent(task, outside):
-    assert not run(task, "suche", muster="Zeile 1$", pfad="in/..")[1]
-    assert SECRET not in run(task, "suche", muster=".", pfad="in/..")[0]
+def test_the_folder_itself_may_be_searched_but_no_path_with_dotdot(task, outside):
+    assert not run(task, "suche", muster="Zeile 1$", pfad=".")[1]
+    assert SECRET not in run(task, "suche", muster=".", pfad=".")[0]
+    assert run(task, "suche", muster=".", pfad="in/..")[1]
     assert run(task, "suche", muster=".", pfad="..")[1]
 
 
 @pytest.mark.parametrize("alias", ["in/prd.md.", "in/prd.md ", "in/prd.md. .", "in/prd.md...", "in/./prd.md", "in//prd.md",
                                    "IN/PRD.MD", r"in\prd.md"])
 def test_spellings_that_reach_a_file_inside_stay_inside(task, outside, tmp_path, alias):
-    """Windows treats these as the same file; reading it is harmless, writing it is not allowed."""
+    """A part ending in a dot or a space is refused (Windows would drop it); the other spellings reach the file inside."""
+    refused = alias.endswith((".", " "))
     for name, args in (("lies", {"pfad": alias}), ("suche", {"muster": "Zeile 1$", "pfad": alias})):
         text, err = file_tools.execute(task, name, args)
         assert SECRET not in text
+        assert err == refused, (name, alias, text)
     before = _snapshot(tmp_path)
     text, err = run(task, "schreibe", pfad=alias, inhalt="x")
     assert err and "Erlaubt sind nur: out/prd.md, out/sub/ablauf.md" in text
@@ -294,3 +283,110 @@ def test_backslash_spellings_of_other_files_are_refused(task, tmp_path):
         assert err, bad
     assert _snapshot(tmp_path) == before
 
+
+# ---- the reworked module: replace instead of write through, limits, never raise ---------------------------------
+
+def _leftovers(root):
+    return [p for p in root.rglob("*.schreibt")]
+
+
+def test_write_over_a_hard_link_replaces_the_entry_and_leaves_the_outside_file_alone(task, outside):
+    try:
+        os.link(outside / "secret.txt", task.out / "prd.md")
+    except OSError:
+        pytest.skip("hard links are not available here")
+    text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="neu\n")
+    assert not err
+    assert (outside / "secret.txt").read_text(encoding="utf-8") == SECRET + "\n"
+    assert (task.out / "prd.md").read_text(encoding="utf-8") == "neu\n"
+    assert os.stat(task.out / "prd.md").st_nlink == 1
+    assert not _leftovers(task.workdir.parent)
+
+
+def test_write_over_a_read_only_output(task):
+    import stat
+    target = task.out / "prd.md"
+    target.write_text("alt", encoding="utf-8")
+    os.chmod(target, stat.S_IREAD)
+    try:
+        text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="neu")
+        assert not err and target.read_text(encoding="utf-8") == "neu"
+    finally:
+        os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_write_refuses_a_folder_at_the_target_and_too_much_content(task, tmp_path):
+    (task.out / "prd.md").mkdir()
+    before = _snapshot(tmp_path)
+    text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="x")
+    assert err and text
+    assert (task.out / "prd.md").is_dir() and _snapshot(tmp_path) == before
+    (task.out / "prd.md").rmdir()
+    text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="x" * 2_000_001)
+    assert err and "zu groß" in text
+    assert not (task.out / "prd.md").exists() and not _leftovers(tmp_path)
+    assert not run(task, "schreibe", pfad="out/prd.md", inhalt="x" * 2_000_000)[1]
+
+
+def test_write_leaves_no_temporary_file_and_ignores_a_leftover(task, tmp_path):
+    assert not run(task, "schreibe", pfad="out/prd.md", inhalt="eins")[1]
+    assert not _leftovers(tmp_path)
+    (task.out / "prd.md.schreibt").write_text("rest", encoding="utf-8")
+    assert not run(task, "schreibe", pfad="out/prd.md", inhalt="zwei")[1]
+    assert (task.out / "prd.md").read_text(encoding="utf-8") == "zwei" and not _leftovers(tmp_path)
+
+
+def test_write_with_a_junction_as_leftover_writes_nothing_outside(task, outside, tmp_path):
+    if os.name != "nt":
+        pytest.skip("Windows junctions")
+    _junction(outside, task.out / "prd.md.schreibt")
+    before = _snapshot(outside)
+    text, err = run(task, "schreibe", pfad="out/prd.md", inhalt="zwei")
+    assert _snapshot(outside) == before
+    assert not err and (task.out / "prd.md").read_text(encoding="utf-8") == "zwei"
+    assert not _leftovers(tmp_path)
+
+
+def test_a_file_over_5_mb_is_not_read(task):
+    (task.inp / "gross.txt").write_bytes(b"a\n" * (2_621_440) + b"b")      # 5 MB + 1 byte
+    assert (task.inp / "gross.txt").stat().st_size == 5 * 1024 * 1024 + 1
+    text, err = run(task, "lies", pfad="in/gross.txt")
+    assert err and "zu groß" in text
+    assert "in/gross.txt (zu groß zum Lesen)" in run(task, "liste")[0]
+    text, err = run(task, "suche", muster="a")
+    assert not err and "gross.txt" not in text
+
+
+def test_read_beyond_the_end_is_an_error_with_the_line_count(task):
+    assert not run(task, "lies", pfad="in/prd.md", ab=1000)[1]
+    text, err = run(task, "lies", pfad="in/prd.md", ab=1001)
+    assert err and "1000" in text
+
+
+def test_pattern_of_501_characters_is_refused(task):
+    text, err = run(task, "suche", muster="a" * 501)
+    assert err and text
+    assert not run(task, "suche", muster="a" * 500)[1]
+
+
+def test_execute_never_raises(task, monkeypatch):
+    def boom(task):
+        raise RuntimeError("x")
+    monkeypatch.setitem(file_tools._RUN, "liste", boom)
+    text, err = file_tools.execute(task, "liste", {})
+    assert err and text
+    monkeypatch.undo()
+    for args in ([], None, "pfad", 5):
+        text, err = file_tools.execute(task, "lies", args)
+        assert err and isinstance(text, str) and text, args
+
+
+def test_file_symlink_in_in_pointing_outside_is_not_listed_searched_or_read(task, outside):
+    try:
+        os.symlink(outside / "secret.txt", task.inp / "sym.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not permitted on this machine")
+    texts = _all_reads(task, ["in/sym.txt"])
+    assert all(SECRET not in text for text, _ in texts)
+    assert "sym.txt" not in texts[0][0]
+    assert run(task, "lies", pfad="in/sym.txt")[1]
