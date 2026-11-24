@@ -1,11 +1,19 @@
-"""bam-masterdata is a living project: fetch it fresh from GitHub, rebuild the catalog, compare with last time."""
+"""bam-masterdata is a living project: fetch it fresh from GitHub, rebuild the catalog, compare with last time.
+
+The clone belongs to the app. Nothing here trusts its state: local changes are thrown away, a broken clone is set
+aside and made anew, and whatever goes wrong ends in an Update that says what kind of problem it is. update() never
+raises; the workspace keeps working with the catalog it has.
+"""
 
 from __future__ import annotations
 
-import importlib.util
 import json
+import os
+import re
 import subprocess
-import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,83 +21,271 @@ from pathlib import Path
 from . import backend
 
 URL = "https://github.com/BAMresearch/bam-masterdata.git"
-CLONE = Path.home() / ".bam_app" / "bam-masterdata"
+CLONE = backend.STANDARD_CLONE
 MAX_AGE_CHECK = 3600        # seconds: do not ask GitHub again within the hour
 MAX_AGE_SEND = 24 * 3600    # seconds: checkpoint D needs a check at most this old
+RETRY_AFTER = 600           # seconds: after a failed check, wait this long before the next automatic one
+LOCK_WAIT = 120             # seconds to wait for another window of the app that is updating the clone
+LOCK_STALE = 1800           # seconds after which a lock file counts as left behind by a crash
+
+# what the app's git may see of the person's environment: enough to reach GitHub through the institute's proxy,
+# nothing that is a key or a token
+ENV_KEEP = frozenset({
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+    "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "XDG_CONFIG_HOME",
+})
+# git never asks, never runs a hook or a helper of the person, and gives up on a connection that stands still
+GIT = ["git", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.fsmonitor=false",
+       "-c", f"core.hooksPath={os.devnull}", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+       "-c", "advice.detachedHead=false"]
+
+REASONS = {
+    "git": "Git ist auf diesem Rechner nicht installiert oder nicht im Suchpfad. Ohne Git kann die App den Standard "
+           "nicht von GitHub holen.",
+    "network": "GitHub ist nicht erreichbar (Netz, Proxy oder Zeitüberschreitung).",
+    "ref": "Den Stand „{ref}“ gibt es in bam-masterdata nicht, weder als Zweig noch als Marke.",
+    "clone": "Die lokale Kopie von bam-masterdata lässt sich nicht aktualisieren ({clone}).",
+    "busy": "Ein anderes Fenster der App aktualisiert den Standard gerade. Bitte gleich noch einmal versuchen.",
+    "build": "Der neue Stand von bam-masterdata lässt sich nicht auswerten. Die App arbeitet mit dem bisherigen "
+             "Katalog weiter.",
+}
 
 
 @dataclass
 class Update:
-    fresh: bool           # True: GitHub answered and the checkout is on the newest state of ref
+    fresh: bool           # True: GitHub answered, the checkout is on the newest state of ref and the catalog matches it
     ref: str
-    sha: str = ""
+    sha: str = ""         # the commit the catalog of the workspace was made from, as far as known
     date: str = ""        # commit date
     checked_at: str = ""  # when GitHub answered (UTC, ISO); empty when it did not
     rebuilt: bool = False
-    reason: str = ""      # why it is not fresh
+    kind: str = ""        # why it is not fresh: git | network | ref | clone | busy | build
+    reason: str = ""      # the same for the person, a whole German sentence
+    detail: str = ""      # what git or the builder said, for the log
+
+
+class _Stop(Exception):
+    def __init__(self, kind: str, detail: str = ""):
+        super().__init__(kind)
+        self.kind, self.detail = kind, detail
 
 
 def _env() -> dict:
-    """Environment for git and pip: no token, key or password of the person."""
-    with backend._LOCK:
-        return backend._tool_env()
+    with backend._LOCK:        # a tool run may be changing os.environ right now
+        env = {k: v for k, v in os.environ.items() if k.upper() in ENV_KEEP}
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_ASKPASS="", SSH_ASKPASS="", LC_ALL="C")
+    return env
 
 
-def _git(clone: Path, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True, timeout=timeout, env=_env())
+def _git(*args: str, clone: Path | None = None, timeout: int = 180) -> tuple[int, str, str]:
+    """Run git. (exit code, stdout, stderr). Output goes to files, not pipes: on Windows a helper process that
+    survives the timeout would otherwise keep the pipe open and the app waiting."""
+    cmd = GIT + (["-C", str(clone)] if clone is not None else []) + list(args)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, env=_env()).returncode
+        except FileNotFoundError:
+            raise _Stop("git") from None
+        except subprocess.TimeoutExpired:
+            raise _Stop("network", f"git {args[0]}: keine Antwort nach {timeout} Sekunden") from None
+        except OSError as e:
+            raise _Stop("clone", f"git {args[0]}: {e}") from None
+        texts = []
+        for stream in (out, err):
+            stream.seek(0)
+            texts.append(stream.read().decode("utf-8", errors="replace").strip())
+    return code, texts[0], texts[1]
+
+
+def _usable(clone: Path) -> bool:
+    return (clone / ".git").exists() and _git("rev-parse", "--git-dir", clone=clone)[0] == 0
 
 
 def _head(clone: Path) -> tuple[str, str]:
-    if not (Path(clone) / ".git").exists():
-        return "", ""
-    return _git(clone, "rev-parse", "HEAD").stdout.strip(), _git(clone, "log", "-1", "--format=%cs").stdout.strip()
-
-
-def fetch(clone: Path, ref: str, url: str = URL) -> tuple[bool, str]:
-    """Clone or fetch, then check out the newest state of a branch or a tag. (ok, reason)"""
-    clone = Path(clone)
+    """(commit, commit date) of the checkout, or ("", "") when there is none that git can read."""
     try:
-        if not (clone / ".git").exists():
-            clone.parent.mkdir(parents=True, exist_ok=True)
-            r = subprocess.run(["git", "clone", "--quiet", url, str(clone)], capture_output=True, text=True, timeout=600,
-                               env=_env())
-        else:
-            r = _git(clone, "fetch", "--quiet", "--tags", "--prune", "origin")
-        if r.returncode:
-            return False, (r.stderr or r.stdout).strip() or "git meldet einen Fehler"
-        branch = _git(clone, "rev-parse", "--verify", "--quiet", f"origin/{ref}").returncode == 0
-        r = _git(clone, "checkout", "--quiet", "--detach", f"origin/{ref}" if branch else ref)
-        if r.returncode:
-            return False, f"Den Stand „{ref}“ gibt es in bam-masterdata nicht."
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return False, str(e)
-    return True, ""
+        if not (Path(clone) / ".git").exists():
+            return "", ""
+        code, sha, _ = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", clone=clone)
+        if code != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            return "", ""
+        return sha, _git("log", "-1", "--format=%cs", clone=clone)[1]
+    except _Stop:
+        return "", ""
+
+
+@contextmanager
+def _locked(clone: Path):
+    """One update of the clone at a time, across all windows and workspaces of the person."""
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    path, waited = clone.parent / (clone.name + ".lock"), 0.0
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime > LOCK_STALE:
+                    path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if waited >= LOCK_WAIT:
+                raise _Stop("busy") from None
+            time.sleep(0.5)
+            waited += 0.5
+        except OSError as e:
+            raise _Stop("clone", f"Sperrdatei {path}: {e}") from None
+    try:
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        yield
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def fetch(clone: Path, ref: str, url: str = URL) -> str:
+    """Bring the clone to the newest state of a branch or a tag of the remote. Returns the commit. Raises _Stop.
+
+    Only what the remote has counts: a local branch that happens to have the name is never used, local changes and
+    stray files are thrown away, and a folder that is no usable clone is set aside and cloned anew.
+    """
+    clone = Path(clone)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", ref or ""):
+        raise _Stop("ref", f"unzulässiger Name: {ref!r}")
+    if os.path.lexists(clone) and not _usable(clone):
+        aside = clone.with_name(f"{clone.name}.kaputt-{datetime.now():%Y%m%d-%H%M%S}")
+        try:
+            os.replace(clone, aside)
+        except OSError as e:
+            raise _Stop("clone", f"{clone} ist keine brauchbare Kopie und lässt sich nicht beiseitelegen: {e}") from None
+    if not os.path.lexists(clone):
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        code, _, err = _git("clone", "--quiet", "--no-checkout", "--", url, str(clone), timeout=600)
+        if code:
+            raise _Stop("network", err)
+    else:
+        code, _, err = _git("remote", "set-url", "origin", "--", url, clone=clone)
+        if code:
+            raise _Stop("clone", err)
+        code, _, err = _git("fetch", "--prune", "--prune-tags", "--force", "--tags", "origin", clone=clone)
+        if code:
+            raise _Stop("network", err)
+    sha = ""
+    for name in (f"refs/remotes/origin/{ref}", f"refs/tags/{ref}"):
+        code, out, _ = _git("rev-parse", "--verify", "--quiet", name + "^{commit}", clone=clone)
+        if code == 0 and out:
+            sha = out
+            break
+    if not sha:
+        raise _Stop("ref")
+    _checkout(clone, sha)
+    return sha
+
+
+def _checkout(clone: Path, sha: str) -> None:
+    code, _, err = _git("checkout", "--quiet", "--force", "--detach", sha, clone=clone)
+    if code == 0:
+        code, _, err = _git("clean", "-ffdq", clone=clone)     # not -x: what git ignores may stay
+    if code:
+        raise _Stop("clone", err)
 
 
 def age(checked_at: str, now: datetime | None = None) -> float:
-    return ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(checked_at)).total_seconds()
+    """Seconds since a check. A missing or unreadable time counts as never checked."""
+    try:
+        return ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(checked_at)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _catalog_sha(cat_file: Path) -> str | None:
+    """The commit a workspace catalog was made from; None when there is no catalog that can be read."""
+    try:
+        data = json.loads(Path(cat_file).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data.get("sha") if isinstance(data, dict) and isinstance(data.get("types"), list) else None
 
 
 def update(ws_root: Path, clone: Path = CLONE, ref: str = backend.STANDARD_REF, url: str = URL, build=None,
            now: datetime | None = None) -> Update:
-    """Make the workspace catalog match the newest standard. Rebuilds only when the commit changed."""
-    ok, reason = fetch(clone, ref, url)
-    sha, date = _head(clone)
-    if not ok:
-        return Update(fresh=False, ref=ref, sha=sha, date=date, reason=reason)
-    cat_file = Path(ws_root) / "generated" / "catalog.json"
-    have = json.loads(cat_file.read_text(encoding="utf-8")).get("sha") if cat_file.is_file() else None
-    rebuilt = have != sha
-    if rebuilt:
-        (build or backend.build_catalog)(clone, ws_root)
-    return Update(fresh=True, ref=ref, sha=sha, date=date, rebuilt=rebuilt,
-                  checked_at=(now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
+    """Make the workspace catalog match the newest standard. Rebuilds only when the commit changed. Never raises."""
+    clone, cat_file = Path(clone), Path(ws_root) / "generated" / "catalog.json"
+    build = build or backend.build_catalog
+
+    def failed(kind: str, detail: str = "", rebuilt: bool = False) -> Update:
+        sha, date = _head(clone)
+        return Update(fresh=False, ref=ref, sha=sha, date=date, rebuilt=rebuilt, kind=kind, detail=detail,
+                      reason=REASONS[kind].format(ref=ref, clone=clone))
+
+    try:
+        with _locked(clone):
+            have = _catalog_sha(cat_file)
+            try:
+                sha = fetch(clone, ref, url)
+            except _Stop as e:
+                # No connection, but there is a clone from earlier (it is shared by all workspaces of the person):
+                # a workspace whose catalog is missing or older than that clone still gets a catalog of it.
+                head, rebuilt = _head(clone)[0], False
+                if e.kind == "network" and head and have != head:
+                    try:
+                        _checkout(clone, head)      # a clone that was never checked out has no files to read
+                        build(clone, ws_root)
+                        rebuilt = True
+                    except Exception:  # noqa: BLE001
+                        pass
+                return failed(e.kind, e.detail, rebuilt)
+            if have != sha:
+                try:
+                    build(clone, ws_root)
+                except Exception as e:  # noqa: BLE001 - the newest state of a living project may be broken
+                    if have:
+                        try:
+                            _checkout(clone, have)      # clone and catalog agree again
+                        except _Stop:
+                            pass
+                    return failed("build", f"{type(e).__name__}: {e}")
+            date = _head(clone)[1]
+            return Update(fresh=True, ref=ref, sha=sha, date=date, rebuilt=have != sha,
+                          checked_at=(now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
+    except _Stop as e:
+        return failed(e.kind, e.detail)
+    except Exception as e:  # noqa: BLE001 - the workflow goes on with the catalog it has
+        return failed("clone", f"{type(e).__name__}: {e}")
+
+
+# --------------------------------------------------------------------------------------------
+# what changed, and whether it concerns a project
 
 
 def index(catalog: dict) -> dict[str, list[str]]:
-    """code -> codes of its properties and terms. Small enough to keep one per project."""
-    return {t["code"]: sorted({p["code"] for p in t.get("properties") or []} | {x["code"] for x in t.get("terms") or []})
-            for t in catalog["types"] if t.get("code")}
+    """code of a type or vocabulary -> what is compared about it. Small enough to keep one per project.
+
+    "prop CODE|data type|vocabulary|mandatory" for every property, own and inherited, and "term CODE" for every term:
+    a property that changes its type or becomes mandatory, and a property added to a parent type, show as a change.
+    """
+    out: dict[str, list[str]] = {}
+    for t in catalog.get("types") or []:
+        if not isinstance(t, dict) or not t.get("code"):
+            continue
+        items = set()
+        for p in list(t.get("properties") or []) + list(t.get("inherited_properties") or []):
+            if isinstance(p, dict) and p.get("code"):
+                target = p.get("vocabulary_code") or p.get("object_code") or ""
+                items.add(f"prop {p['code']}|{p.get('data_type') or ''}|{target}|{int(bool(p.get('mandatory')))}")
+        items |= {f"term {x['code']}" for x in t.get("terms") or [] if isinstance(x, dict) and x.get("code")}
+        out[t["code"]] = sorted(items)
+    return out
+
+
+def _properties(idx: dict[str, list[str]]) -> set[str]:
+    return {e[5:].split("|")[0] for entries in idx.values() for e in entries if e.startswith("prop ")}
 
 
 def diff(old: dict[str, list[str]], new: dict[str, list[str]]) -> dict:
@@ -98,38 +294,46 @@ def diff(old: dict[str, list[str]], new: dict[str, list[str]]) -> dict:
         added, removed = sorted(set(new[code]) - set(old[code])), sorted(set(old[code]) - set(new[code]))
         if added or removed:
             changed.append({"code": code, "added": added, "removed": removed})
-    return {"added": sorted(new.keys() - old.keys()), "removed": sorted(old.keys() - new.keys()), "changed": changed}
+    return {"added": sorted(new.keys() - old.keys()), "removed": sorted(old.keys() - new.keys()), "changed": changed,
+            "properties_added": sorted(_properties(new) - _properties(old))}
+
+
+def _json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _codes(items) -> set[str]:
+    return {x["code"] for x in items if isinstance(x, dict) and isinstance(x.get("code"), str)} if isinstance(items, list) else set()
 
 
 def touches(changes: dict, pdir: Path) -> dict:
     """Which changes of the standard concern this project.
 
-    now_in_standard: the project wants to request it as new, and now it exists
+    now_in_standard: the project plans it as new (a type, a vocabulary or a property), and now the standard has it
     used_changed:    the project uses it, and it changed or disappeared
     """
     pdir = Path(pdir)
-    text = "".join((pdir / n).read_text(encoding="utf-8") for n in ("design.json", "gap-report.md", "spec.json")
-                   if (pdir / n).is_file())
-    wanted: set[str] = set()
+    text, wanted, wanted_props = "", set(), set()
+    for n in ("design.json", "gap-report.md", "spec.json"):
+        try:
+            text += (pdir / n).read_text(encoding="utf-8-sig")
+        except (OSError, ValueError):
+            pass
     for n in ("design.json", "spec.json"):
-        if (pdir / n).is_file():
-            data = json.loads((pdir / n).read_text(encoding="utf-8"))
-            wanted |= {x["code"] for key in ("object_types", "vocabularies") for x in data.get(key) or []}
+        data = _json(pdir / n)
+        if not isinstance(data, dict):
+            continue
+        wanted |= _codes(data.get("object_types")) | _codes(data.get("vocabularies"))
+        for t in data.get("object_types") if isinstance(data.get("object_types"), list) else []:
+            if isinstance(t, dict):
+                wanted_props |= _codes(t.get("properties"))
 
     def used(code: str) -> bool:
         return f'"{code}"' in text or f"`{code}`" in text
 
-    moved = [c["code"] for c in changes["changed"]] + changes["removed"]
-    return {"now_in_standard": sorted(set(changes["added"]) & wanted),
-            "used_changed": sorted(c for c in moved if used(c) and c not in wanted)}
-
-
-def ensure_installed(clone: Path = CLONE, run=subprocess.run) -> str:
-    """bam_masterdata must be importable from the clone (editable install), so that import test and checker
-    use the same state as the catalog. Returns "" or the reason why the install failed."""
-    spec = importlib.util.find_spec("bam_masterdata")
-    if spec and spec.origin and Path(clone).resolve() in Path(spec.origin).resolve().parents:
-        return ""
-    r = run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-             "-e", str(clone), "pybis==1.37.4"], capture_output=True, text=True, env=_env())
-    return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()
+    moved = [c["code"] for c in changes.get("changed") or []] + list(changes.get("removed") or [])
+    new = (set(changes.get("added") or []) & wanted) | (set(changes.get("properties_added") or []) & wanted_props)
+    return {"now_in_standard": sorted(new), "used_changed": sorted(c for c in moved if used(c) and c not in wanted)}
