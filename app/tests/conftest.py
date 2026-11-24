@@ -23,6 +23,15 @@ def no_real_standard_clone(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "STANDARD_CLONE", tmp_path / "kein-standard")
 
 
+@pytest.fixture(autouse=True)
+def no_real_settings_or_keys(tmp_path, monkeypatch):
+    """The person's own settings file and key store must never change what a test sees. A test that needs a settings
+    file writes it to the path below; a test that needs a key replaces settings._keyring or sets an environment variable."""
+    from bam_app import settings
+    monkeypatch.setattr(settings, "FILE", tmp_path / "kein-bam_app" / "config.toml")
+    monkeypatch.setattr(settings, "_keyring", lambda name: None)
+
+
 @pytest.fixture
 def root(tmp_path) -> Path:
     """Workspace root with projects/synthese, generated/catalog.json and schemas/."""

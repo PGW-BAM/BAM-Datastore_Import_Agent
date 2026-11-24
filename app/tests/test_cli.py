@@ -60,9 +60,10 @@ def test_new_command_creates_a_project(root, capsys):
     assert code == 0 and cfg["space"] == "ANNA" and "korrosion" in capsys.readouterr().out
 
 
-def test_run_without_a_provider_explains_what_is_missing(root, capsys):
-    assert main(["--workspace", str(root), "run", "synthese"]) == 2
-    assert "--replay" in capsys.readouterr().out
+def test_run_with_an_unknown_provider_is_refused(root):
+    with pytest.raises(SystemExit):
+        main(["--workspace", str(root), "run", "synthese", "--provider", "gibt_es_nicht"])
+
 
 def test_size_command_moves_the_class_and_records_the_deviation(root, capsys):
     from bam_app.state import State
