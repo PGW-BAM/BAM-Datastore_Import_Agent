@@ -39,6 +39,8 @@ if "vibe_link_to" in sc and "--output-dir" in args:      # the model replaced th
         import _winapi; _winapi.CreateJunction(sc["vibe_link_to"], str(d))
     else:
         os.symlink(sc["vibe_link_to"], d)
+while sc.get("flood"):
+    sys.stdout.write("x" * 1000 + "\n"); sys.stdout.flush()
 time.sleep(sc.get("sleep", 0))
 sys.stderr.write(sc.get("stderr", ""))
 print(sc["stdout"] if "stdout" in sc else json.dumps(sc.get("result", {})))

@@ -136,3 +136,10 @@ def test_a_program_that_cannot_be_started_is_not_installed(tmp_path):
     r = ClaudeCli(command=["dieses-programm-gibt-es-nicht-xyz"]).run(stubs.task(tmp_path))
     assert r.error is ProviderError.NOT_INSTALLED
     assert ClaudeCli(command=["dieses-programm-gibt-es-nicht-xyz"]).probe().state == "nicht installiert"
+
+
+def test_a_program_that_floods_its_output_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr("bam_app.providers.base.MAX_CLI_OUTPUT", 2000)
+    cmd, _ = stubs.make(tmp_path, flood=True)
+    r = ClaudeCli(command=cmd).run(stubs.task(tmp_path))
+    assert not r.ok and r.error is ProviderError.OTHER and "zu viel ausgegeben" in r.message

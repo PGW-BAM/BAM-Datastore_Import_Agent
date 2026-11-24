@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -101,9 +102,13 @@ class CliRun:
     stderr: str = ""
     timed_out: bool = False
     missing: bool = False   # the program was not found
+    too_much: bool = False  # the program wrote far more than is kept and was stopped
 
 
 MAX_CLI_OUTPUT = 10 * 1024 * 1024      # bytes kept of each of stdout and stderr
+OUTPUT_STOP_FACTOR = 4                 # a program whose output file grows beyond this many times the kept size is stopped
+POLL_SECONDS = 0.25                    # the wait for the program is done in slices of this length
+CMD_UNSAFE = set("&|<>^%\"!()")        # what cmd.exe reads as something other than text
 
 
 def _stop_tree(proc: subprocess.Popen) -> None:
@@ -132,6 +137,80 @@ def _stop_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Outside Windows: whatever of the program's process group is left. Never raises."""
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _job_for(proc: subprocess.Popen):
+    """Windows: a job object that ends every process in it when its handle is closed, with the program in it.
+    Returns the handle, or None when it cannot be made (the caller then goes on without; never raises)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", IoCounters),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = ExtendedLimits()
+        info.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ...ExtendedLimitInformation
+            k.CloseHandle(job)
+            return None
+        if not k.AssignProcessToJobObject(job, int(proc._handle)):
+            k.CloseHandle(job)
+            return None
+        return job
+    except Exception:                  # noqa: BLE001 - without the job the process-tree kill remains
+        return None
+
+
+def _close_job(job) -> None:
+    if job:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CloseHandle.argtypes = [wintypes.HANDLE]
+            k.CloseHandle(job)         # ends every process still in the job
+        except Exception:              # noqa: BLE001
+            pass
+
+
+def _size(path: Path) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
 def _read_capped(path: Path) -> str:
     try:
         with open(path, "rb") as f:
@@ -149,10 +228,15 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
     """
     if cwd is not None and not Path(cwd).is_dir():
         return CliRun(None, stderr=f"Der Arbeitsordner {cwd} fehlt.")
+    if os.name == "nt" and args and str(args[0]).lower().endswith((".cmd", ".bat")):
+        for arg in args[1:]:           # cmd.exe would read these as something other than text
+            if any(c.isspace() or c in CMD_UNSAFE for c in str(arg)):
+                return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt dieses Argument nicht: {arg}")
     try:
         tmp = Path(tempfile.mkdtemp(prefix="bam_cli_"))
     except OSError as e:
         return CliRun(None, stderr=str(e))
+    proc = job = None
     try:
         out_p, err_p, in_p = tmp / "stdout.txt", tmp / "stderr.txt", tmp / "stdin.txt"
         if stdin_text is not None:
@@ -165,23 +249,47 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
                 try:
                     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=fin if fin else subprocess.DEVNULL,
                                             stdout=fout, stderr=ferr, **popen_extra)
-                except FileNotFoundError:      # the work folder was checked above: the program is what is missing
+                except FileNotFoundError:
+                    if cwd is not None and not Path(cwd).is_dir():     # the folder vanished since the check above
+                        return CliRun(None, stderr=f"Der Arbeitsordner {cwd} fehlt.")
                     return CliRun(None, missing=True)
                 except (OSError, ValueError) as e:
                     return CliRun(None, stderr=str(e))
-                timed_out = False
+                job = _job_for(proc)
+                timed_out = too_much = False
+                limit = MAX_CLI_OUTPUT * OUTPUT_STOP_FACTOR
+                deadline = time.monotonic() + timeout
                 try:
-                    proc.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                    while proc.poll() is None:
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        if any(_size(p) > limit for p in (out_p, err_p)):
+                            too_much = True
+                            break
+                        try:
+                            proc.wait(POLL_SECONDS)       # returns at once when the program ends
+                        except subprocess.TimeoutExpired:
+                            pass
+                except BaseException:          # Ctrl+C, a cancelled worker: the program must not go on unwatched
+                    _stop_tree(proc)
+                    raise
+                if timed_out or too_much:
                     _stop_tree(proc)
             finally:
                 if fin:
                     fin.close()
-        return CliRun(None if timed_out else proc.returncode, _read_capped(out_p), _read_capped(err_p), timed_out)
-    except Exception as e:             # noqa: BLE001 - run_cli never raises
+        stderr = _read_capped(err_p)
+        if too_much:
+            stderr = stderr.rstrip("\n") + "\nDie Ausgabe des Programms war zu groß und wurde abgeschnitten."
+        stopped = timed_out or too_much
+        return CliRun(None if stopped else proc.returncode, _read_capped(out_p), stderr, timed_out, too_much=too_much)
+    except Exception as e:             # noqa: BLE001 - run_cli never raises (Ctrl+C passes through, after cleanup)
         return CliRun(None, stderr=str(e))
     finally:
+        _close_job(job)                # ends whatever of the program's tree is still running, also after a normal exit
+        if proc is not None:
+            _kill_group(proc)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

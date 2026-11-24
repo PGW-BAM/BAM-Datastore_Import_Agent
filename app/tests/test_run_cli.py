@@ -93,3 +93,111 @@ def test_time_limit_stops_the_whole_process_tree(tmp_path):
     while _process_runs(pid) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert not _process_runs(pid)
+
+
+# --- the runner stops the program on every way out ---------------------------------------------------------------
+
+import os  # noqa: E402
+import subprocess  # noqa: E402
+
+import pytest  # noqa: E402
+
+from bam_app.providers import base  # noqa: E402
+
+
+def wait_gone(pid: int, seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while _process_runs(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return not _process_runs(pid)
+
+
+def test_ctrl_c_stops_the_program_and_cleans_up(tmp_path, monkeypatch):
+    pidfile = tmp_path / "prog.pid"
+    cmd = script(tmp_path, f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(120)\n")
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    real = subprocess.Popen
+
+    class Interrupted(real):
+        def wait(self, timeout=None):
+            if timeout == base.POLL_SECONDS and pidfile.exists() and pidfile.read_text():
+                raise KeyboardInterrupt
+            return super().wait(timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_cli(cmd, timeout=60)
+    monkeypatch.undo()
+    assert wait_gone(int(pidfile.read_text()))
+    assert [p for p in tmp_path.glob("tmp/*")] == []
+
+
+def test_a_quick_program_returns_without_a_fixed_delay(tmp_path):
+    cmd = script(tmp_path, "pass")
+    run_cli(cmd)                                   # warm up
+    t0 = time.monotonic()
+    r = run_cli(cmd, timeout=30)
+    assert r.code == 0 and time.monotonic() - t0 < 1.0
+
+
+def test_too_much_output_stops_the_program(tmp_path, monkeypatch):
+    monkeypatch.setattr(base, "MAX_CLI_OUTPUT", 2000)
+    cmd = script(tmp_path, "import sys\nwhile True:\n    sys.stdout.write('x' * 1000 + '\\n'); sys.stdout.flush()\n")
+    t0 = time.monotonic()
+    r = run_cli(cmd, timeout=60)
+    assert r.too_much and r.code is None and not r.timed_out and not r.missing
+    assert time.monotonic() - t0 < 30
+    assert len(r.stdout) <= 2000 and r.stderr.rstrip().endswith("abgeschnitten.")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_a_grandchild_that_outlives_its_parent_dies_with_the_run(tmp_path):
+    pidfile = tmp_path / "grandchild.pid"
+    middle = ("import subprocess, sys\n"
+              "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+              f"open({str(pidfile)!r}, 'w').write(str(g.pid))\n")
+    code = ("import subprocess, sys\n"
+            f"subprocess.Popen([sys.executable, '-c', {middle!r}]).wait()\n")
+    r = run_cli(script(tmp_path, code), timeout=60)
+    assert r.code == 0
+    assert wait_gone(int(pidfile.read_text()))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_grandchild_is_killed_after_a_normal_exit_too(tmp_path):
+    pidfile = tmp_path / "grandchild.pid"
+    code = ("import subprocess, sys\n"
+            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(g.pid))\n")
+    assert run_cli(script(tmp_path, code), timeout=60).code == 0
+    assert wait_gone(int(pidfile.read_text()))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe reads the arguments of a .cmd file")
+def test_a_cmd_program_gets_no_argument_cmd_would_misread(tmp_path):
+    marker = tmp_path / "ran.txt"
+    prog = tmp_path / "shim.cmd"
+    prog.write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
+    for bad in ("a&b", "50%", "x y", '"q"', "a|b", "a^b", "(x)", "a!b", "a<b"):
+        r = run_cli([str(prog), "--ok", bad])
+        assert r.code is None and not r.missing and ".cmd" in r.stderr and bad in r.stderr, bad
+        assert not marker.exists(), bad
+    assert run_cli([str(prog), "-p", "--max-turns", "30", "claude-sonnet-5-5"]).code == 0
+    assert marker.exists()
+
+
+def test_a_vanished_folder_is_not_reported_as_a_missing_program(tmp_path, monkeypatch):
+    folder = tmp_path / "w"
+    folder.mkdir()
+
+    def vanishing(*a, **k):                  # the folder is gone between the check and the start
+        folder.rmdir()
+        raise FileNotFoundError("weg")
+
+    monkeypatch.setattr(subprocess, "Popen", vanishing)
+    r = run_cli([sys.executable, "-c", "pass"], cwd=folder)
+    assert not r.missing and r.code is None and "Arbeitsordner" in r.stderr
+
+

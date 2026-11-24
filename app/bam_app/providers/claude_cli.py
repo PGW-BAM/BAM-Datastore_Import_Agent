@@ -96,6 +96,8 @@ class ClaudeCli:
             return RunResult(False, ProviderError.NOT_INSTALLED, "Claude Code ist nicht installiert.")
         if proc.timed_out:
             return RunResult(False, ProviderError.TIMEOUT, f"Claude hat die Zeitgrenze von {task.time_limit} Sekunden überschritten.")
+        if proc.too_much:
+            return RunResult(False, ProviderError.OTHER, "Das Programm hat zu viel ausgegeben und wurde beendet.")
         if proc.code is None:
             return RunResult(False, ProviderError.OTHER, f"Claude ließ sich nicht starten: {proc.stderr.strip()[:400]}")
         log = self._log(task, proc.stdout)
