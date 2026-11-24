@@ -1,10 +1,13 @@
-"""The work folder: projects/ and profiles/. May be the repo, a shared drive or a git clone."""
+"""The work folder: projects/ and profiles/. May be a folder on a shared drive or a git clone."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import socket
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,11 +17,19 @@ import yaml
 
 from . import backend
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+NAME_RE = re.compile(r"[a-z][a-z0-9_]{1,40}")
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+STARTER_FILES = ("interview.md", "ablauf.md")   # everything else in templates/ the app writes when its step comes
 
 
 class Locked(RuntimeError):
-    """Someone else is running a task in this project. args[0]: {"user": ..., "since": ...}."""
+    """Someone is running a task in this project. args[0]: {"user": ..., "since": ..., "host": ..., "pid": ...}."""
+
+
+def _text(value, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field}: Text erwartet")
+    return value.strip()
 
 
 @dataclass(frozen=True)
@@ -34,12 +45,16 @@ class Workspace:
         return Path(self.root) / "profiles"
 
     def project_dir(self, name: str) -> Path:
+        """Folder of a project. Names are single path segments; everything else is refused here, once."""
+        if not isinstance(name, str) or not name or Path(name).name != name or name.startswith((".", "-")):
+            raise ValueError(f"Ungültiger Projektname: {name!r}")
         return self.projects_dir / name
 
     def project_names(self) -> list[str]:
         if not self.projects_dir.is_dir():
             return []
-        return sorted(p.name for p in self.projects_dir.iterdir() if (p / "project.yaml").is_file())
+        return sorted(p.name for p in self.projects_dir.iterdir()
+                      if p.is_dir() and not p.name.startswith(".") and (p / "project.yaml").is_file())
 
     def load(self, name: str) -> dict:
         """Paths and settings of one project (tools/openbis_bridge.load_project)."""
@@ -47,39 +62,86 @@ class Workspace:
 
     def create_project(self, name: str, *, title: str, title_en: str, division: str, instance: str, space: str,
                        project: str, inventory_projects: list[str] | tuple[str, ...] = (), summary_en: str = "") -> Path:
-        if not NAME_RE.match(name):
-            raise ValueError(f"Projektname „{name}“: nur Kleinbuchstaben, Ziffern und Unterstrich, beginnend mit einem Buchstaben")
+        """Create projects/<name>/ with project.yaml and the starter files. Nothing is left behind when it fails."""
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in RESERVED:
+            raise ValueError(f"Projektname „{name}“: 2 bis 41 Zeichen, nur Kleinbuchstaben, Ziffern und Unterstrich, beginnend "
+                             "mit einem Buchstaben; keine von Windows reservierten Namen wie „con“ oder „nul“")
+        if isinstance(inventory_projects, str):
+            raise ValueError("inventory_projects: Liste erwartet, nicht ein einzelner Text")
         pdir = self.project_dir(name)
         if pdir.exists():
             raise FileExistsError(f"Projekt „{name}“ gibt es schon")
-        shutil.copytree(backend.REPO / "templates", pdir)
+        title_en = _text(title_en, "title_en")
         cfg = {
-            "name": name, "title": title, "title_en": title_en, "division": division,
-            "summary_en": summary_en or title_en, "instance": instance.rstrip("/"), "space": space.upper(),
-            "project": project.upper(), "inventory_projects": [p.upper() for p in inventory_projects],
+            "name": name, "title": _text(title, "title"), "title_en": title_en, "division": _text(division, "division"),
+            "summary_en": _text(summary_en, "summary_en") or title_en, "instance": _text(instance, "instance").rstrip("/"),
+            "space": _text(space, "space").upper(), "project": _text(project, "project").upper(),
+            "inventory_projects": [_text(p, "inventory_projects").rstrip("/").upper() for p in inventory_projects],
             "bam_masterdata": f"{backend.STANDARD_REF} (noch nicht geprüft)",
         }
-        (pdir / "project.yaml").write_text(
-            "# Projekt-Einstellungen, angelegt von der App. Keine Zugangsdaten hier eintragen.\n"
-            + yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        problems = backend.schema_errors(cfg, "project")
+        if problems:
+            raise ValueError("Die Angaben zum Projekt passen nicht: " + "; ".join(problems))
+        self.projects_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.projects_dir / f".neu-{name}-{uuid.uuid4().hex[:8]}"   # built aside, then renamed into place
+        try:
+            tmp.mkdir()
+            for rel in STARTER_FILES:
+                text = (backend.REPO / "templates" / rel).read_text(encoding="utf-8")
+                (tmp / rel).write_text(text.replace("<name>", name), encoding="utf-8")
+            (tmp / "project.yaml").write_text(
+                "# Projekt-Einstellungen, angelegt von der App. Keine Zugangsdaten hier eintragen.\n"
+                + yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            os.rename(tmp, pdir)     # atomic; fails when someone else created the project in the meantime
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
         return pdir
 
     def locked_by(self, name: str) -> dict | None:
+        """Who holds the lock, or None. A lock file that cannot be read (crash while writing) still counts as a lock."""
         path = self.project_dir(name) / ".lock"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            pass
+        try:
+            since = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+        except OSError:
+            return None
+        return {"user": "?", "since": since}
 
     def clear_lock(self, name: str) -> None:
+        """Remove a lock left behind by a crash. The caller asks the person first."""
         (self.project_dir(name) / ".lock").unlink(missing_ok=True)
 
     @contextmanager
     def lock(self, name: str, user: str):
-        path = self.project_dir(name) / ".lock"
+        """Hold the project while a task runs. Not re-entrant: a second call, also by the same person, raises Locked.
+
+        Released only if the lock is still ours: when someone cleared a stale lock and took it, theirs is left alone.
+        """
+        pdir = self.project_dir(name)
+        if not pdir.is_dir():
+            raise FileNotFoundError(f"Projekt „{name}“ gibt es nicht")
+        path, token = pdir / ".lock", uuid.uuid4().hex
+        body = json.dumps({"user": user, "since": datetime.now().isoformat(timespec="seconds"),
+                           "host": socket.gethostname(), "pid": os.getpid(), "token": token})
         try:
-            with open(path, "x", encoding="utf-8") as f:
-                json.dump({"user": user, "since": datetime.now().isoformat(timespec="seconds")}, f)
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            raise Locked(self.locked_by(name)) from None
+            raise Locked(self.locked_by(name) or {"user": "?", "since": ""}) from None
+        try:
+            os.write(fd, body.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         try:
             yield
         finally:
-            path.unlink(missing_ok=True)
+            if (self.locked_by(name) or {}).get("token") == token:
+                path.unlink(missing_ok=True)

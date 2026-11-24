@@ -86,3 +86,7 @@ def test_stdout_is_restored_and_calls_do_not_mix(root, name):
     for t in threads:
         t.join()
     assert errors == [] and sys.stdout is before
+
+
+def test_schema_errors_of_a_plain_dict():
+    assert backend.schema_errors({"name": "x"}, "project")            # required fields missing

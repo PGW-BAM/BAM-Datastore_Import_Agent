@@ -64,6 +64,11 @@ def check_project(root: Path, name: str, kinds=_check_files.KINDS, required=()) 
     return _check_files.check_project(Path(root), _safe(name), tuple(kinds), tuple(required))
 
 
+def schema_errors(data, kind: str) -> list[str]:
+    """Problems of a dict against schemas/<kind>.schema.json (kind: project | design | structure)."""
+    return _check_files._schema_errors(data, kind)
+
+
 def render_review(root: Path, name: str, view: str) -> Path:
     """Write review/<view>.html and .md. view: prd | struktur | antrag | trockenlauf."""
     _safe(name)
