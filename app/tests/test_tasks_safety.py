@@ -106,7 +106,7 @@ def test_takeover_is_all_or_nothing(root, name, monkeypatch):
     real = tasks._replace
 
     def flaky(src, dst):
-        if dst.name == "b.md":
+        if str(src).endswith("b.md.neu"):       # the swap only; the rollback must be able to restore b.md
             raise PermissionError("gesperrt")
         return real(src, dst)
 
@@ -240,6 +240,7 @@ def test_case_of_names_is_corrected(root, name):
     ctx = make_ctx(root, name, lambda t: (t.out / "Note.md").write_text("ok", encoding="utf-8"))
     res = run_task(ctx, SPEC)
     assert res.ok
+    assert os.listdir(ctx.provider.calls[0].out) == ["note.md"]
     assert [n for n in os.listdir(ctx.pdir) if n.lower() == "note.md"] == ["note.md"]
 
 
@@ -260,3 +261,281 @@ def test_failing_state_save_rolls_everything_back(root, name):
     assert res.setup_problem and not res.ok
     assert not (ctx.pdir / "note.md").exists()
     assert ctx.state.data == before
+    assert not (ctx.pdir / "status.json.tmp").exists() and no_leftovers(ctx.pdir)
+
+
+def no_leftovers(pdir):
+    return [p for p in pdir.rglob("*") if ".work" not in p.parts and p.suffix in (".neu", ".alt")] == []
+
+
+def tree(pdir):
+    return {p.relative_to(pdir).as_posix() for p in pdir.rglob("*") if ".work" not in p.parts}
+
+
+# ---- second rework ------------------------------------------------------------------------------
+
+@needs_nt
+def test_a_junction_at_the_check_scratch_folder(root, name, tmp_path):
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+
+    def check(d):
+        scratch = d.work / "check"
+        (scratch / "projects").mkdir(parents=True, exist_ok=True)
+        (scratch / "projects" / "x.txt").write_text("y", encoding="utf-8")
+        return []
+
+    ctx = make_ctx(root, name, lambda t: (write_note(t), junction(fremd, t.workdir / "check")))
+    res = run_task(ctx, TaskSpec(id="prd", inputs=(), outputs=("note.md",), check=check))
+    assert res.ok
+    assert fremd.is_dir() and list(fremd.iterdir()) == []
+    scratch = ctx.provider.calls[0].workdir / "check"
+    assert not tasks._is_link(scratch) and (scratch / "projects" / "x.txt").is_file()
+
+
+@needs_nt
+def test_b_junction_at_check_with_the_real_validator(root, name):
+    from bam_app import validators
+    spec = TaskSpec(id="struktur", inputs=(), outputs=("design.json", "design.md"), check=validators.design)
+
+    def handler(t):
+        (t.out / "design.json").write_text(json.dumps({"object_types": [], "vocabularies": [], "variants": [], "EVIL": 1}),
+                                           encoding="utf-8")
+        (t.out / "design.md").write_text("# x", encoding="utf-8")
+        junction(root, t.workdir / "check")
+
+    ctx = make_ctx(root, name, handler)
+    py, dj = ctx.pdir / "project.yaml", ctx.pdir / "design.json"
+    py_before = py.read_bytes()
+    dj_before = dj.read_bytes() if dj.exists() else None
+    top = {p.name for p in root.iterdir()}
+    before = tree(ctx.pdir)
+    run_task(ctx, spec)
+    assert py.read_bytes() == py_before
+    assert (dj.read_bytes() if dj.exists() else None) in (dj_before, b'{"object_types": [], "vocabularies": [], "variants": [], "EVIL": 1}')
+    assert {p.name for p in root.iterdir()} == top
+    assert tree(ctx.pdir) - before <= {"design.json", "design.md", "status.json", "STATUS.md"}
+
+
+@needs_nt
+def test_c_no_link_survives_a_run(root, name, tmp_path):
+    outside = {}
+    for n in ("x", "y", "z"):
+        outside[n] = tmp_path / f"fremd_{n}"
+        outside[n].mkdir()
+        (outside[n] / "f.txt").write_text(n, encoding="utf-8")
+
+    def handler(t):
+        write_note(t)
+        (t.inp / "sub").mkdir()
+        junction(outside["x"], t.workdir / "x")
+        junction(outside["y"], t.inp / "y")
+        junction(outside["z"], t.inp / "sub" / "z")
+
+    ctx = make_ctx(root, name, handler)
+    assert run_task(ctx, SPEC).ok
+    work = ctx.provider.calls[0].workdir
+    for link in (work / "x", work / "in" / "y", work / "in" / "sub" / "z"):
+        assert not os.path.lexists(link)
+    assert all((outside[n] / "f.txt").read_text(encoding="utf-8") == n for n in outside)
+
+
+def test_d_provider_removes_its_work_folder(root, name):
+    from bam_app.providers.base import ProviderError
+    ctx = make_ctx(root, name, lambda t: shutil.rmtree(t.workdir))
+    res = run_task(ctx, SPEC)
+    assert not res.ok and res.provider_error is ProviderError.OTHER and "Arbeitsordner" in res.errors[0]
+
+
+def two_files(t):
+    for n in ("a.md", "b.md"):
+        (t.out / n).write_text("neu", encoding="utf-8")
+
+
+TWO = TaskSpec(id="prd", inputs=(), outputs=("a.md", "b.md"))
+
+
+def old_two(ctx):
+    for n in ("a.md", "b.md"):
+        (ctx.pdir / n).write_text("alt " + n, encoding="utf-8")
+
+
+def test_e_failing_rollback_says_what_is_left(root, name, monkeypatch):
+    ctx = make_ctx(root, name, two_files)
+    old_two(ctx)
+    real = tasks._replace
+
+    def broken(src, dst):
+        if str(src).endswith("b.md.neu") or str(src).endswith("a.md.alt"):
+            raise PermissionError("gesperrt")
+        return real(src, dst)
+
+    monkeypatch.setattr(tasks, "_replace", broken)
+    res = run_task(ctx, TWO)
+    assert res.setup_problem and "nichts geändert" not in res.errors[0]
+    assert "a.md" in res.errors[0] and "a.md.alt" in res.errors[0]
+    assert (ctx.pdir / "b.md").read_text(encoding="utf-8") == "alt b.md"
+    assert any("nicht zurückgesetzt" in e["text"] for e in ctx.state.data["log"])
+    monkeypatch.setattr(tasks, "_replace", real)
+    calls = len(ctx.provider.calls)
+    again = run_task(ctx, TWO)
+    assert again.setup_problem and "Reste einer abgebrochenen Übernahme" in again.errors[0] and "a.md.alt" in again.errors[0]
+    assert len(ctx.provider.calls) == calls
+
+
+@pytest.mark.parametrize("leftover", ["note.md.alt", "note.md.neu"])
+def test_f_leftovers_stop_the_task_before_the_provider(root, name, leftover):
+    ctx = make_ctx(root, name, write_note)
+    (ctx.pdir / "note.md").write_text("alt", encoding="utf-8")
+    (ctx.pdir / leftover).write_text("rest", encoding="utf-8")
+    res = run_task(ctx, SPEC)
+    assert res.setup_problem and not res.ok and ctx.provider.calls == []
+    assert (ctx.pdir / leftover).read_text(encoding="utf-8") == "rest"
+    assert (ctx.pdir / "note.md").read_text(encoding="utf-8") == "alt"
+
+
+def test_g_non_oserror_in_save_is_rolled_back(root, name):
+    spec = TaskSpec(id="prd", inputs=(), outputs=("a.md",))
+    ctx = make_ctx(root, name, lambda t: (t.out / "a.md").write_text("neu", encoding="utf-8"))
+    (ctx.pdir / "a.md").write_text("alt", encoding="utf-8")
+    before = copy.deepcopy(ctx.state.data)
+
+    def bad():
+        raise TypeError("kaputt")
+
+    ctx.state.save = bad
+    res = run_task(ctx, spec)
+    assert res.setup_problem and "TypeError" in res.errors[0]
+    assert (ctx.pdir / "a.md").read_text(encoding="utf-8") == "alt"
+    assert no_leftovers(ctx.pdir) and ctx.state.data == before
+
+
+def test_h_interruption_in_save_rolls_back_and_passes_through(root, name):
+    spec = TaskSpec(id="prd", inputs=(), outputs=("a.md",))
+    ctx = make_ctx(root, name, lambda t: (t.out / "a.md").write_text("neu", encoding="utf-8"))
+    (ctx.pdir / "a.md").write_text("alt", encoding="utf-8")
+    before = copy.deepcopy(ctx.state.data)
+
+    def stop():
+        raise KeyboardInterrupt
+
+    ctx.state.save = stop
+    with pytest.raises(KeyboardInterrupt):
+        run_task(ctx, spec)
+    assert (ctx.pdir / "a.md").read_text(encoding="utf-8") == "alt"
+    assert no_leftovers(ctx.pdir) and ctx.state.data == before
+
+
+def fail_status_once(ctx):
+    real = ctx.state.status_md
+    calls = []
+
+    def md():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("voll")
+        return real()
+
+    ctx.state.status_md = md
+
+
+def test_i_state_files_come_back_byte_for_byte(root, name):
+    ctx = make_ctx(root, name, write_note)
+    ctx.state.save()
+    ctx.state.save()
+    names = ("status.json", "status.json.bak", "STATUS.md")
+    before = {n: (ctx.pdir / n).read_bytes() for n in names}
+    fail_status_once(ctx)
+    res = run_task(ctx, SPEC)
+    assert res.setup_problem
+    assert {n: (ctx.pdir / n).read_bytes() for n in names} == before
+    assert not (ctx.pdir / "status.json.tmp").exists()
+    assert not (ctx.pdir / "note.md").exists()
+
+
+def test_i_fresh_project_stays_without_state_files(root, name):
+    ctx = make_ctx(root, name, write_note)
+    for n in ("status.json", "status.json.bak", "STATUS.md"):
+        assert not (ctx.pdir / n).exists()
+    fail_status_once(ctx)
+    res = run_task(ctx, SPEC)
+    assert res.setup_problem
+    for n in ("status.json", "status.json.bak", "STATUS.md", "status.json.tmp"):
+        assert not (ctx.pdir / n).exists()
+
+
+def test_j_staging_failure_leaves_nothing(root, name, monkeypatch):
+    ctx = make_ctx(root, name, two_files)
+    old_two(ctx)
+    real = shutil.copyfile
+
+    def copyfile(src, dst, *a, **k):
+        if str(dst).endswith("b.md.neu"):
+            raise OSError("voll")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(tasks.shutil, "copyfile", copyfile)
+    res = run_task(ctx, TWO)
+    assert res.setup_problem
+    assert [(ctx.pdir / n).read_text(encoding="utf-8") for n in ("a.md", "b.md")] == ["alt a.md", "alt b.md"]
+    assert no_leftovers(ctx.pdir)
+
+
+def test_k_result_changed_after_the_check(root, name):
+    def check(d):
+        (d.out / "note.md").unlink()
+        (d.out / "note.md").mkdir()
+        return []
+
+    ctx = make_ctx(root, name, write_note)
+    res = run_task(ctx, TaskSpec(id="prd", inputs=(), outputs=("note.md",), check=check))
+    assert res.setup_problem and "fehlt im geprüften Ergebnis" in res.errors[0]
+    assert not (ctx.pdir / "note.md").exists()
+
+
+def test_l_unknown_size_class(root, name):
+    ctx = make_ctx(root, name, write_note)
+    ctx.state.data["size"] = {"class": "riesig"}
+    res = run_task(ctx, SPEC)
+    assert res.setup_problem and "riesig" in res.errors[0] and ctx.provider.calls == []
+    ctx.state.data["size"] = "kaputt"
+    res = run_task(ctx, SPEC)
+    assert res.setup_problem and "Interner Fehler" in res.errors[0]
+
+
+def test_m_hard_link_is_not_taken_over(root, name):
+    calls = []
+
+    def handler(t):
+        calls.append(t)
+        if len(calls) == 1:
+            try:
+                os.link(t.workdir.parent.parent / "prd.md", t.out / "note.md")
+            except OSError:
+                pytest.skip("no hard links")
+        else:
+            write_note(t)
+
+    ctx = make_ctx(root, name, handler)
+    before = (ctx.pdir / "prd.md").read_bytes()
+    res = run_task(ctx, SPEC)
+    assert res.ok and res.runs == 2
+    assert "Datei fehlt" in (calls[1].inp / "pruefung.md").read_text(encoding="utf-8")
+    assert (ctx.pdir / "prd.md").read_bytes() == before
+
+
+def test_n_clean_out_collision_on_a_case_sensitive_fs(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "Note.md").write_text("falsch", encoding="utf-8")
+    (out / "note.md").write_text("richtig", encoding="utf-8")
+    if len(os.listdir(out)) != 2:
+        pytest.skip("case-insensitive file system")
+    tasks._clean_out(out, ("note.md",))
+    assert os.listdir(out) == ["note.md"] and (out / "note.md").read_text(encoding="utf-8") == "richtig"
+
+
+def test_n_has_exact(tmp_path):
+    (tmp_path / "Note.md").write_text("x", encoding="utf-8")
+    assert not tasks._has_exact(tmp_path / "note.md")
+    assert tasks._has_exact(tmp_path / "Note.md")

@@ -5,6 +5,7 @@ Three rules hold on every path through this module:
 
 - Nothing reaches the project before the checks pass, and then all files of the result or none.
 - A run that fails for any reason leaves the project and its state as they were, so every task can be repeated.
+  Where that cannot be kept (a file is locked while the engine puts things back), the result says exactly what is left.
 - What the provider leaves in the work folder is untrusted. The engine never follows a link there (symbolic link,
   Windows junction), never trusts in/ after a run, and takes over only the file names the task declares.
 """
@@ -25,6 +26,7 @@ from typing import Callable
 from . import backend, tiers, validators
 from . import profile as profiles
 from .providers.base import Provider, ProviderError, RunResult, Task
+from .state import FILE as STATE_FILE
 from .state import State
 from .validators import RunDirs
 from .workspace import Workspace
@@ -32,10 +34,12 @@ from .workspace import Workspace
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 MAX_FIXES = 2      # correction runs per task
 MAX_PARTS = 12     # partial runs per task; more means a bug in a TaskSpec, and every part costs money
+OLD, NEW = ".alt", ".neu"     # what was there before a takeover, and what is about to be swapped in
 FIX_NOTE = ("Der letzte Stand hat die Prüfung nicht bestanden. Lesen Sie in/pruefung.md und beheben Sie genau diese "
             "Punkte. Der letzte Stand liegt bereits unter out/; ändern Sie nur, was nötig ist.")
 REVIEW_FEEDBACK_NOTE = ("Die Person hat Änderungen verlangt: in/aenderungswunsch.md. Was dort verlangt ist, ist kein "
                         "Fehler, auch wenn es vom PRD abweicht.")
+UNCHANGED = "Am Projekt wurde nichts geändert."
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,15 @@ def _remove_link(path) -> None:
         os.unlink(path)
 
 
+def _strip_links(folder: Path) -> None:
+    """Remove every link below a folder, unfollowed. After a run nothing in a work folder may lead out of it."""
+    for entry in list(os.scandir(folder)):
+        if _is_link(entry.path):
+            _remove_link(entry.path)
+        elif entry.is_dir(follow_symlinks=False):
+            _strip_links(Path(entry.path))
+
+
 def _files(folder: Path) -> list[Path]:
     """The regular files below a folder, sorted. Links are neither listed nor followed."""
     found: list[Path] = []
@@ -121,12 +134,21 @@ def _files(folder: Path) -> list[Path]:
     return found
 
 
+def _has_exact(path: Path) -> bool:
+    """Is there an entry with exactly this spelling? (Path.exists does not tell on Windows.)"""
+    try:
+        return path.name in os.listdir(path.parent)
+    except OSError:
+        return False
+
+
 def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
     """Leave under out/ only regular files the task asked for.
 
-    Links of any kind are removed unfollowed, foreign files and emptied folders are deleted, and a file whose name
-    differs from the expected one only in upper and lower case gets the expected spelling (Windows does not tell
-    them apart, the takeover does).
+    Links of any kind are removed unfollowed. Foreign files, hard links to files elsewhere and emptied folders are
+    deleted. A file whose name differs from the expected one only in upper and lower case gets the expected
+    spelling (Windows does not tell them apart, the takeover does); if the expected spelling is there as well, the
+    variant is deleted.
     """
     if _is_link(out):
         _remove_link(out)
@@ -142,26 +164,33 @@ def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
                 clean(Path(entry.path), name + "/")
                 if not any(os.scandir(entry.path)):
                     os.rmdir(entry.path)
-            elif name.casefold() not in wanted:
+            elif name.casefold() not in wanted or os.lstat(entry.path).st_nlink > 1:
                 os.unlink(entry.path)
             elif name != wanted[name.casefold()]:
                 target = out / wanted[name.casefold()]
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(entry.path, target)
+                if _has_exact(target):
+                    os.unlink(entry.path)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(entry.path, target)
 
     clean(out, "")
 
 
-def _replace(src: Path, dst: Path) -> None:
-    """os.replace with a short retry: on Windows a virus scanner may hold a file for a moment."""
+def _retry(action: Callable, *args) -> None:
+    """Run a file operation with a short retry: on Windows a virus scanner may hold a file for a moment."""
     for attempt in range(5):
         try:
-            os.replace(src, dst)
+            action(*args)
             return
         except PermissionError:
             if attempt == 4:
                 raise
             time.sleep(0.1)
+
+
+def _replace(src: Path, dst: Path) -> None:
+    _retry(os.replace, src, dst)
 
 
 # --------------------------------------------------------------------------------------------
@@ -291,12 +320,33 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
     res.runs += 1
     res.workdirs.append(work)
     res.cost += r.cost or 0.0
+    if _is_link(work) or not work.is_dir():      # the work folder itself was replaced or removed: nothing in it counts
+        if _is_link(work):
+            _remove_link(work)
+        res.provider_error = ProviderError.OTHER
+        res.errors = ["Der KI-Anbieter hat seinen Arbeitsordner entfernt oder durch eine Verknüpfung ersetzt."]
+        return None
+    _strip_links(work)       # before anything of the engine (checks, review, a later seed) touches the folder again
     if not r.ok:
         res.provider_error = r.error or ProviderError.OTHER
         res.errors = [r.message or f"Der KI-Anbieter hat die Aufgabe nicht beendet ({res.provider_error.value})."]
         return None
     _clean_out(work / "out", spec.writable)
     return work / "out"
+
+
+def _check_dirs(ctx: Ctx, final: Path) -> RunDirs:
+    """What a check gets to see. Its scratch folder <work>/check is made new by the engine: whatever a provider
+    left under that name is removed first, a link unfollowed. Checks write there, so it must not lead anywhere."""
+    scratch = final.parent / "check"
+    if _is_link(scratch):
+        _remove_link(scratch)
+    elif scratch.is_dir():
+        shutil.rmtree(scratch)
+    elif os.path.lexists(scratch):
+        os.unlink(scratch)
+    scratch.mkdir()
+    return RunDirs(pdir=ctx.pdir, work=final.parent, out=final)
 
 
 # --------------------------------------------------------------------------------------------
@@ -323,7 +373,7 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
         return None
     unusable = [{"art": "hinweis", "stelle": "", "regel": "",
                  "text": "Die Gegenprüfung lieferte kein gültiges Ergebnis und wurde nicht berücksichtigt."}]
-    if not (out / "befunde.json").is_file() or review.check(RunDirs(pdir=ctx.pdir, work=out.parent, out=out)):
+    if not (out / "befunde.json").is_file() or review.check(_check_dirs(ctx, out)):
         return [], unusable
     try:
         found = json.loads((out / "befunde.json").read_text(encoding="utf-8-sig"))["befunde"]
@@ -333,15 +383,29 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
     return errors, [b for b in found if b["art"] == "hinweis"]
 
 
+def _leftovers(pdir: Path, spec: TaskSpec) -> list[str]:
+    """Files a takeover that was cut off (power, crash) left next to the files of this task."""
+    found = []
+    for rel in spec.writable:
+        for suffix in (OLD, NEW):
+            path = (pdir / rel).with_name(Path(rel).name + suffix)
+            if os.path.lexists(path):
+                found.append(path.relative_to(pdir).as_posix())
+    return found
+
+
 class _Takeover:
     """Copy a checked result into the project: all files or none.
 
     apply() first stages every file next to its target (<name>.neu), then swaps them in and keeps what was there as
     <name>.alt until finish(). Optional outputs that the new result does not contain are removed from the project,
-    so that no leftover of an older result stays next to files it was never checked with. rollback() undoes apply().
+    so that no leftover of an older result stays next to files it was never checked with. rollback() undoes apply()
+    and returns what it could not put back.
     """
 
     def __init__(self, final: Path, pdir: Path, spec: TaskSpec):
+        self.pdir = pdir
+        self.required = [final / rel for rel in spec.outputs]
         self.pairs = [(final / rel, pdir / rel) for rel in spec.writable if (final / rel).is_file()]
         self.stale = [pdir / rel for rel in spec.optional_outputs if not (final / rel).is_file() and (pdir / rel).is_file()]
         self.staged: list[Path] = []
@@ -351,14 +415,19 @@ class _Takeover:
     def _aside(target: Path) -> Path | None:
         if not target.exists():
             return None
-        backup = target.with_name(target.name + ".alt")
+        backup = target.with_name(target.name + OLD)
         _replace(target, backup)
         return backup
 
     def apply(self) -> None:
+        for src in self.required:       # the checks ran on these files; they must still be what was checked
+            if _is_link(src) or not src.is_file():
+                raise OSError(f"{src.name} fehlt im geprüften Ergebnis oder ist keine gewöhnliche Datei mehr")
         for src, target in self.pairs:
+            if _is_link(src) or not stat.S_ISREG(os.lstat(src).st_mode):     # checked once more right before the copy
+                raise OSError(f"{src.name} ist keine gewöhnliche Datei")
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(target.name + ".neu")
+            tmp = target.with_name(target.name + NEW)
             self.staged.append(tmp)
             shutil.copyfile(src, tmp)
         for (_src, target), tmp in zip(self.pairs, self.staged):
@@ -369,29 +438,64 @@ class _Takeover:
             backup = self._aside(target)
             self.done.append((target, backup))
 
-    def rollback(self) -> None:
+    def rollback(self) -> list[str]:
+        left = []
         for target, backup in reversed(self.done):
+            rel = target.relative_to(self.pdir).as_posix()
             try:
                 if backup is not None:
-                    os.replace(backup, target)      # the old file back over whatever is there now
-                elif target.exists():
-                    target.unlink()
+                    _replace(backup, target)        # the old file back over whatever is there now
+                elif os.path.lexists(target):
+                    _retry(os.unlink, target)
             except OSError:
-                pass
+                left.append(f"{rel} (der alte Stand liegt in {backup.name})" if backup is not None
+                            else f"{rel} (neu, gehört nicht ins Projekt)")
         for tmp in self.staged:
             try:
-                tmp.unlink(missing_ok=True)
+                if os.path.lexists(tmp):
+                    _retry(os.unlink, tmp)
             except OSError:
-                pass
+                left.append(tmp.relative_to(self.pdir).as_posix())
         self.done.clear()
+        return left
 
     def finish(self) -> None:
         for _target, backup in self.done:
             if backup is not None:
                 try:
-                    backup.unlink(missing_ok=True)
+                    if os.path.lexists(backup):
+                        _retry(os.unlink, backup)
                 except OSError:
-                    pass
+                    pass       # the next run of the task finds it (_leftovers) and says so
+
+
+class _StateFiles:
+    """The state files of a project as they are on disk, to put them back byte for byte when a takeover fails.
+    Saving the restored state instead would rotate the unwanted state into the backup file."""
+
+    NAMES = (STATE_FILE, STATE_FILE + ".bak", "STATUS.md")
+
+    def __init__(self, pdir: Path):
+        self.pdir = pdir
+        self.kept = {n: (pdir / n).read_bytes() if (pdir / n).is_file() else None for n in self.NAMES}
+
+    def restore(self) -> list[str]:
+        left = []
+        for n, content in self.kept.items():
+            path = self.pdir / n
+            try:
+                if content is None:
+                    if os.path.lexists(path):
+                        _retry(os.unlink, path)
+                elif not path.is_file() or path.read_bytes() != content:
+                    _retry(path.write_bytes, content)
+            except OSError:
+                left.append(n)
+        try:
+            (self.pdir / (STATE_FILE + ".tmp")).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return left
 
 
 # --------------------------------------------------------------------------------------------
@@ -401,14 +505,19 @@ class _Takeover:
 def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None) -> TaskResult:
     """Run a task to the end. The caller holds the project lock.
 
-    Never raises for what can go wrong with files, checks or the provider: the result says what happened.
+    Never raises for what can go wrong with files, checks, the provider or the engine itself: the result says what
+    happened. Only an interruption (Ctrl+C, a cancelled worker) passes through, after the project was put back.
     """
     res = TaskResult()
     try:
         _run(ctx, spec, extra, feedback, res)
-    except OSError as e:
+    except OSError as e:           # before the takeover the engine writes only below .work/
         res.ok = False
-        res.errors, res.setup_problem = [f"Dateifehler im Arbeitsordner des Projekts: {e}"], True
+        res.errors, res.setup_problem = [f"Dateifehler im Arbeitsordner des Projekts: {e}. {UNCHANGED}"], True
+    except Exception as e:  # noqa: BLE001 - a defect of the engine must not take the app down
+        res.ok = False
+        res.errors = [f"Interner Fehler der App bei der Aufgabe „{spec.id}“ ({type(e).__name__}: {e}). {UNCHANGED}"]
+        res.setup_problem = True
     return res
 
 
@@ -423,6 +532,14 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
         res.errors = [f"Der Fachbereich lässt den KI-Anbieter „{ctx.provider.id}“ nicht zu."]
         return None
     size = (ctx.state.data.get("size") or {}).get("class", "klein")
+    if size not in tiers.FACTOR:
+        return _stop(res, f"Im Status des Projekts steht eine unbekannte Projektgröße („{size}“). Erwartet wird "
+                          f"{', '.join(tiers.FACTOR)}.")
+    left = _leftovers(ctx.pdir, spec)
+    if left:                                           # before any money is spent on a result that could not be taken over
+        return _stop(res, f"Im Projekt liegen Reste einer abgebrochenen Übernahme: {', '.join(left)}. „{OLD}“ ist der Stand "
+                          f"vor der Übernahme, „{NEW}“ ein neuer Stand, der nicht übernommen wurde. Bitte prüfen Sie die "
+                          "Dateien, löschen Sie sie oder benennen Sie sie zurück, und wiederholen Sie dann die Aufgabe.")
     tier = tiers.tier(spec.id, size)
     split = spec.next_part is not None and tiers.is_split(spec.id, size) and not feedback
     outs: list[Path] = []
@@ -445,8 +562,9 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
         if not errors:
+            dirs = _check_dirs(ctx, final)
             try:
-                errors = spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+                errors = spec.check(dirs)
             except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
                 return _stop(res, str(e))
             except Exception as e:  # noqa: BLE001 - a faulty check must not take the app down
@@ -469,7 +587,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
             return None
         outs.append(out)
 
-    snapshot = copy.deepcopy(ctx.state.data)
+    snapshot, on_disk = copy.deepcopy(ctx.state.data), _StateFiles(ctx.pdir)
     take = _Takeover(final, ctx.pdir, spec)
     try:
         take.apply()
@@ -480,16 +598,24 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
                 ctx.state.data["notes"].pop(spec.id, None)
         ctx.state.log(f"{spec.id}: übernommen nach {res.runs} {'Lauf' if res.runs == 1 else 'Läufen'}")
         ctx.state.save()
-    except OSError as e:
-        take.rollback()
+    except BaseException as e:      # also an interruption must not leave half a result in the project
+        left = take.rollback() + on_disk.restore()
         ctx.state.data.clear()
         ctx.state.data.update(snapshot)
+        if not isinstance(e, Exception):
+            raise
+        why = str(e) if isinstance(e, OSError) else f"{type(e).__name__}: {e}"
+        if not left:
+            return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({why}). Ist eine der Dateien in einem "
+                              f"anderen Programm geöffnet? {UNCHANGED}")
+        ctx.state.log(f"{spec.id}: Übernahme abgebrochen, nicht zurückgesetzt: {'; '.join(left)}")
         try:
-            ctx.state.save()       # bring the file on disk back in line with the restored state
+            ctx.state.save()
         except OSError:
             pass
-        return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({e}). Ist eine der Dateien in einem anderen "
-                          "Programm geöffnet? Am Projekt wurde nichts geändert.")
+        return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({why}), und das Zurücksetzen ist nicht "
+                          f"vollständig gelungen. Bitte prüfen Sie diese Dateien, bevor Sie die Aufgabe wiederholen: "
+                          f"{'; '.join(left)}.")
     take.finish()
     res.ok = True
     return None
