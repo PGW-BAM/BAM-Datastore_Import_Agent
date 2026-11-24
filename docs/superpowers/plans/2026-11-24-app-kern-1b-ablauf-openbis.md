@@ -2372,6 +2372,27 @@ git commit -m "app: terminal loop and commands new / run"
 
 ---
 
+### Nacharbeit nach der Gesamtprüfung von Plan 1b
+
+Die Gesamtprüfung fand einen Blocker und mehrere Punkte dazu, wie die Person aus einem hängenden oder abgebrochenen Lauf
+herauskommt. Behoben in `c2e41fb` und `f236acf`; maßgeblich ist das Repository.
+
+| Befund | Jetzt |
+|---|---|
+| `python -m bam_app` tat nichts: der Startaufruf am Ende von `__main__.py` fehlte (die Tests rufen `main()` direkt) | Startaufruf ergänzt; ein Test startet das Programm als eigenen Prozess |
+| Ein beendeter Lauf ließ die Projektsperre liegen, jeder weitere Start meldete „wird gerade bearbeitet“ | `Workspace.lock_is_stale`; das Terminal fragt, ob die Sperre aufgehoben werden soll, und nennt sonst die Datei |
+| Strg+C oder geschlossene Eingabe endeten in einer englischen Fehlerausgabe | Ein Satz, wie es weitergeht, und Rückgabewert 130; vor der Prüfung des Standards erscheint eine Zeile |
+| Ein Klon, den git öffnen, aber nicht aktualisieren kann, blieb für immer kaputt | Er wird beiseitegelegt und neu geholt |
+| Katalog und geladener Code von bam-masterdata konnten von verschiedenen Ständen stammen | Weicht der Stand des Klons vom Katalog ab, wird der Standard sofort geprüft |
+| Export einer anderen Instanz zählte für Schritt 3; Freigabe von E war nur im Ablauf an den Trockenlauf gebunden | `openbis.same_instance`; die Freigabe von E trägt den Plan, `openbis.run` vergleicht ihn |
+| Tippfehler beim Issue-Link oder bei der Wahl des Vorprojekts beendeten oder veränderten den Lauf | Das Terminal fragt erneut |
+
+Bewusst offen: Beim Anlegen plant die Brücke gegen den aktuellen Stand der Instanz neu; wurde seit dem Trockenlauf dort
+etwas gelöscht, kann mehr angelegt werden, als die Rückfrage nannte (immer innerhalb der freigegebenen Objektliste).
+Aufrufe an openBIS haben kein eigenes Zeitlimit.
+
+---
+
 ### Task 8: Gesamtlauf und der Standard gegen das echte GitHub
 
 - [ ] **Step 1: Alle Tests**
@@ -2401,6 +2422,30 @@ python -m bam_app --workspace <derselbe Ordner> run demo --replay tools/tests/fi
 ```
 
 Erwartet: Der Standard wird geholt, die erste Interview-Frage erscheint. Nach den Antworten hält der Lauf bei Prüfpunkt A mit dem Pfad der Prüfseite. Weiter als bis zur Anmeldung an openBIS muss die Vorführung nicht gehen.
+
+- [ ] **Step 4b: Was sich nur im BAM-Netz und an einer echten Instanz klären lässt (von Hand)**
+
+Diese Punkte konnte kein Test und keine Prüfung auf dem Entwicklungsrechner beantworten. Vor der ersten echten Nutzung
+einmal durchgehen und das Ergebnis hier eintragen:
+
+1. `python -m bam_app --help` zeigt die Befehle (frische Installation).
+2. Git kommt mit der eingeschränkten Umgebung durch den Proxy zu GitHub (Step 3). Braucht der Proxy Zugangsdaten aus dem
+   Git Credential Manager, scheitert der Abruf; dann muss `http.proxy` in der Git-Konfiguration der Person stehen. Wie
+   lange dauert der erste Klon (Grenze: 600 Sekunden)?
+3. Anmeldung an der Instanz: Vertraut pybis dem Zertifikat der Instanz (pybis nutzt nicht den Zertifikatsspeicher von
+   Windows)? Beendet das Abmelden am Ende eines Laufs ein persönliches Zugriffstoken? Dann darf die App bei
+   Token-Anmeldung nicht abmelden.
+4. Rollenabfrage (Task 3 Step 5): Dürfen Nicht-Admins `searchRoleAssignments` aufrufen, wie sieht die Antwort aus, und
+   welche Rolle braucht das Anlegen eines Projekts im eigenen Space?
+5. Wortlaut des Fehlers bei abgelaufener Sitzung, und was passiert, wenn das VPN mitten in einem Aufruf abbricht (hängt
+   die App, während das Projekt gesperrt ist?).
+6. Die Adressen von Test- und Haupt-Instanz: Unterscheidet sich der erste Namensteil? Danach heißt die Exportdatei.
+7. Lädt der aktuelle Stand von bam-masterdata (`main`) mit den Paketen, die die veröffentlichte Fassung mitbringt, und
+   liegt das Programm `bam_masterdata` neben dem benutzten Python (der checker braucht es)? Ein Python mit
+   `._pth`-Datei beachtet `PYTHONPATH` nicht und lädt die installierte Fassung statt des Klons.
+8. Konsole: Fenster schließen während eines Laufs (bleibt die Sperre liegen, fragt der nächste Start danach?),
+   Passwort-Eingabe und Umlaute in der bei der BAM üblichen Konsole.
+9. Arbeitsordner in OneDrive oder auf einem Netzlaufwerk: Sperren, Synchronisationskonflikte bei `status.json`.
 
 - [ ] **Step 5: Commit**
 

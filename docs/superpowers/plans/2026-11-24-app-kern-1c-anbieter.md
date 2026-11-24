@@ -163,6 +163,7 @@ In `app/pyproject.toml` die Paketdaten und Extras ersetzen:
 ```toml
 [project.optional-dependencies]
 openbis = ["pybis==1.37.4"]
+standard = ["bam-masterdata"]
 anthropic = ["anthropic>=1.0"]
 openai = ["openai>=1.40"]
 keys = ["keyring>=24"]
@@ -1893,7 +1894,7 @@ def test_run_with_an_unknown_provider_is_refused(root):
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_registry.py app/tests/test_cli.py -q`
-Expected: `13 passed`
+Expected: `27 passed`
 
 - [ ] **Step 5: Commit**
 
