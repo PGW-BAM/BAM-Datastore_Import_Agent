@@ -1879,7 +1879,7 @@ ersetzen durch
             return 2
 ```
 
-Im selben Zweig die beiden Zeilen, die `division` und `prof` noch einmal bestimmen, löschen, und in der Zeile mit `steps.open_flow(...)` `FakeProvider(replay(a.replay))` durch `provider` ersetzen.
+Im selben Zweig die beiden Zeilen im Block `if not a.offline:`, die `division` und `prof` noch einmal bestimmen, löschen. Ebenso entfällt die Zeile `provider = FakeProvider(replay(a.replay))` vor dem Aufruf von `_locked(...)`: `provider` kommt jetzt aus dem Block oben, und `_run(ws, a, refresh, ask, provider)` bekommt ihn bereits als Parameter (seit der Nacharbeit zu Plan 1b).
 
 Der Test `test_run_without_a_provider_explains_what_is_missing` aus Plan 1b passt nicht mehr und wird in `app/tests/test_cli.py` ersetzt durch:
 
@@ -1894,7 +1894,7 @@ def test_run_with_an_unknown_provider_is_refused(root):
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_registry.py app/tests/test_cli.py -q`
-Expected: `27 passed`
+Expected: `35 passed`
 
 - [ ] **Step 5: Commit**
 

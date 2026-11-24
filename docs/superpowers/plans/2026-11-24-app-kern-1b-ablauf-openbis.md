@@ -2387,6 +2387,8 @@ herauskommt. Behoben in `c2e41fb` und `f236acf`; maßgeblich ist das Repository.
 | Export einer anderen Instanz zählte für Schritt 3; Freigabe von E war nur im Ablauf an den Trockenlauf gebunden | `openbis.same_instance`; die Freigabe von E trägt den Plan, `openbis.run` vergleicht ihn |
 | Tippfehler beim Issue-Link oder bei der Wahl des Vorprojekts beendeten oder veränderten den Lauf | Das Terminal fragt erneut |
 
+Die Nachprüfung hat das Programm als eigenen Prozess gestartet (Hilfe, unbekannter Befehl, geschlossene Eingabe, hart beendeter Lauf) und alles bestätigt. Ein Nebeneffekt zweier Korrekturen ist mit `7f5f5e0` behoben: Ein Klon, der dauerhaft scheitert, wurde bei jedem Schritt neu geholt; die Wartezeit nach einem Fehlschlag gilt jetzt auch dann, wenn Klon und Katalog voneinander abweichen.
+
 Bewusst offen: Beim Anlegen plant die Brücke gegen den aktuellen Stand der Instanz neu; wurde seit dem Trockenlauf dort
 etwas gelöscht, kann mehr angelegt werden, als die Rückfrage nannte (immer innerhalb der freigegebenen Objektliste).
 Aufrufe an openBIS haben kein eigenes Zeitlimit.
