@@ -205,9 +205,8 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
     # the clone is shared by all workspaces of the person: when another window moved it, the catalog of this
     # workspace and the code the tools load are from different commits, and the check is due at once
     moved = standard.clone_commit()
-    if moved and moved != standard.catalog_commit(f.ctx.ws.root):
-        force = True
-    if not force and last.get("checked_at") and standard.age(last["checked_at"]) < standard.MAX_AGE_CHECK:
+    differs = bool(moved) and moved != standard.catalog_commit(f.ctx.ws.root)      # overrides the hourly limit only
+    if not force and not differs and last.get("checked_at") and standard.age(last["checked_at"]) < standard.MAX_AGE_CHECK:
         return None
     if not force and last.get("tried_at") and standard.age(last["tried_at"]) < standard.RETRY_AFTER:
         return None                                   # the last attempt just failed: do not hold up every step again

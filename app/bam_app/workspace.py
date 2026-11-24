@@ -148,10 +148,10 @@ class Workspace:
         try:
             data = json.loads((self.project_dir(name) / ".lock").read_text(encoding="utf-8"))
             pid = data["pid"]
-            if not isinstance(data, dict) or data.get("host") != socket.gethostname() or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            if not isinstance(data, dict) or data.get("host") != socket.gethostname() or isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid < 2**32:
                 return False
             return not _process_runs(pid)
-        except (OSError, ValueError, KeyError, TypeError):
+        except Exception:  # noqa: BLE001 - any doubt, also about the process check itself: the lock counts as held
             return False
 
     def clear_lock(self, name: str) -> None:

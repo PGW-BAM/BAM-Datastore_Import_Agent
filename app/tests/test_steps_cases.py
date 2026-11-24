@@ -315,3 +315,32 @@ def test_the_approval_of_e_names_the_plan_it_was_given_for(root, openbis, monkey
     build = flow.ctx.state.data["build"]
     assert flow.ctx.state.data["gates"]["E"]["plan"] == f"{build['dryrun_sha']}@{build['dryrun_instance']}"
     assert kit.drive(flow).kind == "fertig" and "/TEST_SPACE/AG_NANO/AG-01" in openbis.samples
+
+
+def moved_flow(root, monkeypatch):
+    std = Standard(root)
+    std.change("a" * 40, lambda types: None)
+    flow = kit.make_flow(root, refresh_standard=std)
+    steps.advance(flow)
+    assert std.calls == 1
+    monkeypatch.setattr(standard, "clone_commit", lambda clone=None: "b" * 40)      # differs from the catalog
+    return std, flow
+
+
+def test_a_differing_clone_does_not_skip_the_back_off_after_a_failed_attempt(root, monkeypatch):
+    std, flow = moved_flow(root, monkeypatch)
+    st = flow.ctx.state.data["standard"]
+    st["tried_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(timespec="seconds")
+    st["checked_at"] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec="seconds")
+    steps.advance(flow)
+    assert std.calls == 1
+    st["tried_at"] = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat(timespec="seconds")
+    steps.advance(flow)
+    assert std.calls == 2
+
+
+def test_a_differing_clone_skips_the_hourly_limit_after_a_good_check(root, monkeypatch):
+    std, flow = moved_flow(root, monkeypatch)
+    age_check(flow, 0.01)
+    steps.advance(flow)
+    assert std.calls == 2

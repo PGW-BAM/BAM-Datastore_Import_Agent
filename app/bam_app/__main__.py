@@ -35,14 +35,14 @@ def ensure_ignore(root: Path) -> None:
         path.write_text(WORKSPACE_IGNORE, encoding="utf-8")
 
 
-def _who(e: Locked) -> tuple[str, str]:
+def _who(e: Locked) -> tuple[str, str, str]:
     who = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
-    return who.get("user", "unbekannt"), who.get("since", "unbekannt")
+    return who.get("user") or "unbekannt", who.get("host") or "unbekannt", who.get("since") or "unbekannt"
 
 
 def _busy(e: Locked, name: str) -> int:
-    user, since = _who(e)
-    print(f"Das Projekt wird gerade bearbeitet (von {user} seit {since}). Bitte später erneut versuchen. "
+    user, host, since = _who(e)
+    print(f"Das Projekt wird gerade bearbeitet (von {user} auf {host} seit {since}). Bitte später erneut versuchen. "
           f"Läuft sicher kein anderes Fenster der App mehr, können Sie die Datei projects/{name}/.lock löschen.")
     return 3
 
@@ -54,8 +54,8 @@ def _locked(ws: Workspace, name: str, ask: Callable[[str], str], work: Callable[
     except Locked as e:
         if not ws.lock_is_stale(name):
             return _busy(e, name)
-        user, since = _who(e)
-        print(f"Das Projekt ist noch gesperrt, aber der Lauf dazu (von {user} seit {since}) ist auf diesem Rechner nicht mehr aktiv.")
+        user, host, since = _who(e)
+        print(f"Das Projekt ist noch gesperrt, aber der Lauf dazu (von {user} auf {host} seit {since}) ist auf diesem Rechner nicht mehr aktiv.")
         if ask("Sperre aufheben und fortfahren? (ja/nein)\n> ").strip().lower() != "ja":
             return 3
         ws.clear_lock(name)
@@ -86,11 +86,11 @@ def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
     return 0
 
 
-def _run(ws: Workspace, a, refresh, ask) -> int:
+def _run(ws: Workspace, a, refresh, ask, provider) -> int:
     user, flow = getpass.getuser(), None
     try:
         with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
-            flow = steps.open_flow(ws, a.name, FakeProvider(replay(a.replay)), user=user, refresh_standard=refresh)
+            flow = steps.open_flow(ws, a.name, provider, user=user, refresh_standard=refresh)
             return cli.loop(flow, ask=ask, login=_login)
     finally:
         if flow is not None and flow.session is not None:
@@ -154,7 +154,8 @@ def main(argv=None, ask=input) -> int:
             return standard.update(ws.root, ref=ref)
     ensure_ignore(ws.root)
     try:
-        return _locked(ws, a.name, ask, lambda: _run(ws, a, refresh, ask))
+        provider = FakeProvider(replay(a.replay))
+        return _locked(ws, a.name, ask, lambda: _run(ws, a, refresh, ask, provider))
     except (KeyboardInterrupt, EOFError):       # Ctrl+C or a closed input: a sentence, not a traceback
         print("\nAbgebrochen. Der Stand des Projekts ist gespeichert; weiter mit: "
               f"python -m bam_app --workspace {a.workspace} run {a.name}")

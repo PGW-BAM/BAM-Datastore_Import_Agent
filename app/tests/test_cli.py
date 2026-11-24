@@ -177,7 +177,8 @@ def test_a_left_behind_lock_is_lifted_only_when_the_person_says_yes(root, tmp_pa
     argv = ["--workspace", str(root), "run", "neu", "--replay", str(tmp_path / "replay"), "--offline"]
     lock = write_lock(root, "neu", ended_pid())
     assert main(argv, ask=question_then_eof("nein")) == 3
-    assert lock.exists() and "nicht mehr aktiv" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert lock.exists() and "nicht mehr aktiv" in out and f" auf {socket.gethostname()} seit " in out
     # yes: the lock is lifted, the run goes on up to the first question (where the input ends) and lets the lock go
     assert main(argv, ask=question_then_eof("ja")) == 130
     assert not lock.exists() and "Abgebrochen. Der Stand des Projekts ist gespeichert" in capsys.readouterr().out
@@ -285,3 +286,22 @@ def test_three_wrong_choices_of_the_model_project_end_the_loop(root, monkeypatch
     asked = []
     assert cli.loop(flow, ask=lambda p: asked.append(p) or "0", say=lambda s: None) == 1
     assert len(asked) == 3
+
+
+@pytest.mark.parametrize("pid", [2**40, 0, -5, "abc", None, True, 1.5])
+def test_a_damaged_lock_file_counts_as_held_without_an_error(root, pid):
+    from bam_app.workspace import Workspace
+
+    write_lock(root, "synthese", pid)
+    assert Workspace(root).lock_is_stale("synthese") is False
+
+
+def test_the_lock_message_names_the_machine(root, capsys):
+    path = write_lock(root, "synthese", os.getpid(), host="rechner-17")
+    assert main(["--workspace", str(root), "size", "synthese", "größer", "--reason", "x"], ask=lambda p: pytest.fail(p)) == 3
+    assert "von anna auf rechner-17 seit 2026-11-24T10:00:00" in capsys.readouterr().out
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["host"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert main(["--workspace", str(root), "size", "synthese", "größer", "--reason", "x"], ask=lambda p: pytest.fail(p)) == 3
+    assert "auf unbekannt seit" in capsys.readouterr().out
