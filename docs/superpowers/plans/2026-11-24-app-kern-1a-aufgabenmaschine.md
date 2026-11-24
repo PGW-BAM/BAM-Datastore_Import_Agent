@@ -2745,6 +2745,28 @@ git add app/bam_app/tasks.py app/tests/test_tasks_review.py
 git commit -m "app: independent review run for medium and large projects"
 ```
 
+### Nacharbeit zu Task 11 bis 13 (nach der Qualitätsprüfung)
+
+Die Qualitätsprüfung hat `app/bam_app/tasks.py` in der Fassung der Tasks 11 bis 13 zurückgewiesen. Das Modul wurde als
+Ganzes ersetzt (Commit `e2b2c64`). **Maßgeblich ist die Datei im Repository, nicht mehr die Codeblöcke oben.** Die
+Schnittstelle (`Part`, `TaskSpec`, `Ctx`, `TaskResult`, `run_task`) ist unverändert. Geändert hat sich:
+
+| Befund | Jetzt |
+|---|---|
+| Verknüpfungen im Arbeitsordner (Windows-Junction, symbolischer Link) wurden verfolgt; die App hätte Dateien außerhalb von `out/` gelöscht oder von dort übernommen | `_is_link`, `_files`, `_clean_out`: Verknüpfungen werden nie verfolgt und unverfolgt entfernt |
+| Übernahme mehrerer Dateien war nicht „alles oder nichts“ | `_Takeover`: erst alle Dateien als `<name>.neu` daneben, dann tauschen mit `<name>.alt` als Rückweg; schlägt etwas fehl (auch das Speichern des Status), stehen Dateien und Status wie vorher |
+| Optionale Ausgaben eines älteren Ergebnisses blieben liegen | Bei der Übernahme entfernt, wenn das neue Ergebnis sie nicht enthält |
+| Gegenprüfung las die Eingaben aus dem Ordner des geprüften Laufs (den der Anbieter ändern kann) | Eingaben werden aus den Quellen neu aufgebaut |
+| Gegenprüfung kannte den Änderungswunsch der Person nicht | `in/aenderungswunsch.md` und ein Hinweis in `AUFGABE.md` |
+| Abbrüche: BOM in `befunde.json`, Anbieter löscht `out/`, `next_part` liefert sofort `None`, Prüfung wirft eine andere Ausnahme, Namensgleichheit von Arbeitsordnern | Alle Fälle enden in einem `TaskResult`; `setup_problem`, wenn es nicht an der KI liegt |
+| Keine Obergrenze für Teilläufe | `MAX_PARTS = 12` |
+| Alte Hinweise der Gegenprüfung blieben im Status | Nach einer Gegenprüfung ohne Hinweise gelöscht |
+
+Arbeitsordner heißen jetzt `.work/<NNN>-<Aufgabe, höchstens 12 Zeichen>` und enthalten zusätzlich `lauf.json`
+(Aufgabe, Teil, Stufe, Anbieter, Beginn). Die Regressionstests stehen in `app/tests/test_tasks_safety.py`.
+
+Offen für eine spätere Baustufe: Aufräumregel für `.work/` (etwa 2 MB je Lauf) und eine Prüfung der Pfadlänge unter Windows.
+
 ---
 
 ### Task 14: `catalog.py` und die Anweisungen
@@ -3129,6 +3151,7 @@ Schreiben Sie out/structure.json nach in/structure.schema.json. Muster: in/beisp
 Sie prüfen das Ergebnis einer anderen Bearbeitung unabhängig. Sie ändern nichts am Ergebnis und schreiben nur Befunde.
 
 1. in/aufgabe_geprueft.md ist die Anweisung, nach der gearbeitet wurde. Die Eingaben liegen unter in/, das Ergebnis unter in/ergebnis/.
+   Gibt es in/aenderungswunsch.md, hat die Person diese Änderungen verlangt: Was dort verlangt ist, ist kein Fehler, auch wenn es vom PRD abweicht.
 2. Formale Fehler (Schema, fehlende Pflichtfelder, Importfehler) hat die App schon geprüft. Suchen Sie, was nur ein Leser findet:
    - eine Angabe oder fachliche Entscheidung aus dem PRD, die im Ergebnis fehlt oder verändert ist,
    - etwas im Ergebnis, das in keiner Eingabe steht und nicht als Vorschlag gekennzeichnet ist,
