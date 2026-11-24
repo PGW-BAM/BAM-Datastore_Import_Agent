@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -19,6 +20,7 @@ TOOLS = REPO / "tools"
 if not (TOOLS / "openbis_bridge.py").is_file():
     raise ImportError(f"bam_app needs the repository's tools/ folder next to app/ (looked in {TOOLS}). Install with: pip install -e app")
 STANDARD_REF = "main"  # bam-masterdata is a living project: the app follows this branch, never a frozen release
+STANDARD_CLONE = Path.home() / ".bam_app" / "bam-masterdata"      # the app's checkout of it
 # The tools are plain scripts imported by bare name (bruecke, check_files, ...), so the app must never add
 # top-level modules with those names.
 if str(TOOLS) not in sys.path:
@@ -102,9 +104,22 @@ def _is_secret(key: str) -> bool:
     return any(mark in key.upper() for mark in SECRET_MARKS)
 
 
+def _standard_path(current: str | None) -> str | None:
+    """PYTHONPATH with the app's checkout of bam-masterdata in front, so that tools import the state the catalog was
+    made from. Unchanged when there is no checkout."""
+    if not (Path(STANDARD_CLONE) / "bam_masterdata").is_dir():
+        return current
+    parts = (current or "").split(os.pathsep) if current else []
+    return os.pathsep.join([str(STANDARD_CLONE)] + [p for p in parts if p != str(STANDARD_CLONE)])
+
+
 def _tool_env() -> dict:
     """The environment for code that loads generated modules: no token, key or password of the person."""
-    return {k: v for k, v in os.environ.items() if not _is_secret(k)}
+    env = {k: v for k, v in os.environ.items() if not _is_secret(k)}
+    path = _standard_path(env.get("PYTHONPATH"))
+    if path is not None:
+        env["PYTHONPATH"] = path
+    return env
 
 
 def _drop_bytecode(folder: Path) -> None:
@@ -137,6 +152,10 @@ def _tool_context():
     hide the secrets and run in an empty working directory while they run. Paths handed in must be absolute."""
     with _LOCK:
         hidden = {k: os.environ.pop(k) for k in [k for k in os.environ if _is_secret(k)]}
+        python_path = os.environ.get("PYTHONPATH")
+        path = _standard_path(python_path)
+        if path is not None:
+            os.environ["PYTHONPATH"] = path
         before = os.getcwd()
         try:
             with tempfile.TemporaryDirectory() as empty:
@@ -147,6 +166,10 @@ def _tool_context():
                     os.chdir(before)
         finally:
             os.environ.update(hidden)
+            if python_path is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = python_path
 
 
 def checker(datamodel: Path, scratch: Path) -> dict:
@@ -192,11 +215,31 @@ def bridge_run(project: dict, action: str, call, yes: bool = False, ask=None) ->
     return _quiet(_bruecke.run, project, action, call, yes=yes, ask=ask or (lambda _question: "nein"))
 
 
+def _replace(tmp: Path, target: Path) -> None:
+    for attempt in range(5):        # a virus scanner or an open viewer may hold the file for a moment
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1)
+
+
 def build_catalog(clone: Path, root: Path) -> dict:
-    """Catalog of the standard from a bam-masterdata checkout, written to <root>/generated/. Only datamodel/v0."""
-    cat = _build_catalog.build(Path(clone))
-    out = Path(root) / "generated"
+    """Catalog of the standard from a bam-masterdata checkout, written to <root>/generated/. Only datamodel/v0.
+    The tool's git calls run without secrets; both files are written whole (catalog.json last: its sha marks the
+    catalog as complete)."""
+    clone, root = Path(clone).resolve(), Path(root).resolve()
+    with _tool_context():
+        cat = _build_catalog.build(clone)
+    if not cat.get("sha"):
+        raise ToolError("Der Stand der lokalen Kopie von bam-masterdata lässt sich nicht bestimmen.")
+    out = root / "generated"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "catalog.json").write_text(json.dumps(cat, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-    (out / "CATALOG.md").write_text(_build_catalog.render_md(cat), encoding="utf-8")
+    for name, text in (("CATALOG.md", _build_catalog.render_md(cat)),
+                       ("catalog.json", json.dumps(cat, indent=1, ensure_ascii=False, sort_keys=True))):
+        tmp = out / (name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        _replace(tmp, out / name)
     return cat

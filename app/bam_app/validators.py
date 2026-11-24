@@ -545,9 +545,10 @@ def datamodel(d: RunDirs) -> Errors:
         return errors
     spec, err = backend.export_spec(d.out / "datamodel")
     if spec is None:
-        if "No module named 'bam_masterdata'" in err:
-            raise NotCheckable("bam-masterdata ist auf diesem Rechner nicht eingerichtet; ohne es lassen sich neue Klassen "
-                               "nicht prüfen. Bitte die App neu starten: sie richtet es beim Laden des Standards ein.")
+        missing = re.search(r"No module named '([^']+)'", err)
+        if missing and not missing.group(1).startswith("bam_masterdata."):
+            raise NotCheckable(f"Auf diesem Rechner fehlt das Python-Paket „{missing.group(1)}“, das für die Prüfung neuer "
+                               "Klassen gebraucht wird. Bitte einmalig einrichten: python -m pip install bam-masterdata")
         last = [line for line in err.strip().splitlines() if line.strip()][-1:] or ["ohne Meldung"]
         return [f"datamodel: Importtest gescheitert: {last[0]}"]
     res = backend.checker(d.out / "datamodel", d.work / "check")

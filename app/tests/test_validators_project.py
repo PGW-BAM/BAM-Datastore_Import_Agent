@@ -234,6 +234,16 @@ def test_missing_bam_masterdata_is_a_setup_problem_and_tracebacks_are_cut(d, mon
     assert validators.datamodel(d) == ["datamodel: Importtest gescheitert: NameError: name 'Sampel' is not defined"]
 
 
+def test_a_missing_python_package_is_a_setup_problem_a_missing_submodule_is_the_ais_error(d, monkeypatch):
+    (d.out / "datamodel").mkdir()
+    for pkg in ("pint", "bam_masterdata"):
+        monkeypatch.setattr(backend, "export_spec", lambda dm, pkg=pkg: (None, f"Traceback ...\nModuleNotFoundError: No module named '{pkg}'"))
+        with pytest.raises(validators.NotCheckable, match=f"„{pkg}“.*pip install bam-masterdata"):
+            validators.datamodel(d)
+    monkeypatch.setattr(backend, "export_spec", lambda dm: (None, "ModuleNotFoundError: No module named 'bam_masterdata.datamodel.v0.gibt_es_nicht'"))
+    assert validators.datamodel(d) == ["datamodel: Importtest gescheitert: ModuleNotFoundError: No module named 'bam_masterdata.datamodel.v0.gibt_es_nicht'"]
+
+
 def test_placeholders_but_not_html_links_code_or_comments(d):
     (d.out / "request").mkdir()
     (d.out / "request" / "issue.md").write_text(
