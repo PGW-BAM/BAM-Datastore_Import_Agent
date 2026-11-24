@@ -26,5 +26,11 @@ def test_the_prompt_has_the_new_wording(fname):
     assert len(text) > 200
 
 
+def test_the_review_prompt_knows_the_reason_of_a_revision():
+    text = (PROMPTS / "gegenpruefung.md").read_text(encoding="utf-8")
+    assert ("   Gibt es in/anlass_ueberarbeitung.md, wurde das Ergebnis aus diesem Anlass überarbeitet; es muss zum jetzigen "
+            "Stand der Eingaben passen.") in text
+
+
 def test_old_wording_is_gone():
     assert "Einzige Ausnahme" not in (PROMPTS / "antragstexte.md").read_text(encoding="utf-8")

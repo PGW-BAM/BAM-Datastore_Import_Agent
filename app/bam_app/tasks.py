@@ -274,7 +274,8 @@ def _workdir(pdir: Path, task_id: str) -> Path:
     return work
 
 
-def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: str | None) -> None:
+def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: str | None,
+          revision: str | None = None) -> None:
     for src, rel, optional in _sources(ctx, spec):
         if not src.is_file():
             if optional:
@@ -295,6 +296,8 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
                            encoding="utf-8")
     if feedback:
         (work / "in" / "feedback.md").write_text(feedback, encoding="utf-8")
+    if revision:
+        (work / "in" / "revision.md").write_text(revision, encoding="utf-8")
 
 
 def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
@@ -309,6 +312,9 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
     if (work / "in" / "feedback.md").exists():
         lines += ["## Änderungswünsche", "", "Die Person hat Änderungen verlangt: in/feedback.md. Der bisherige Stand "
                   "liegt unter out/. Ändern Sie nur, was verlangt ist.", ""]
+    if (work / "in" / "revision.md").exists():
+        lines += ["## Überarbeitung", "", "Der bisherige Stand liegt unter out/. Der Anlass der Überarbeitung steht in "
+                  "in/revision.md. Ändern Sie nur, was dafür nötig ist.", ""]
     lines += ["## Regeln", "", read("_regeln.md"), ""]
     rec = profiles.recommendations_md(ctx.profile)
     if rec:
@@ -321,12 +327,12 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
 
 
 def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: TaskResult, *,
-              extra: dict | None = None, feedback: str | None = None, seed: Path | None = None,
-              seed_project: bool = False) -> Path | None:
+              extra: dict | None = None, feedback: str | None = None, revision: str | None = None,
+              seed: Path | None = None, seed_project: bool = False) -> Path | None:
     """One provider run. Returns its cleaned out/ folder, or None when it could not run or failed (res says why)."""
     work = _workdir(ctx.pdir, spec.id)
     try:
-        _fill(ctx, spec, work, extra, feedback)
+        _fill(ctx, spec, work, extra, feedback, revision)
     except FileNotFoundError as e:      # the project is not ready for this task: nothing a provider could do
         res.errors, res.setup_problem = [str(e)], True
         return None
@@ -388,7 +394,7 @@ def _check_dirs(ctx: Ctx, final: Path) -> RunDirs:
 
 
 def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: TaskResult,
-            extra: dict | None, feedback: str | None) -> tuple[list[str], list[dict]] | None:
+            extra: dict | None, feedback: str | None, revision: str | None = None) -> tuple[list[str], list[dict]] | None:
     """A second run with a fresh context reads inputs and result and writes findings only.
 
     Its inputs are built again from the sources, not taken from the folder of the run it reviews: a provider can
@@ -400,6 +406,8 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
     files["aufgabe_geprueft.md"] = PROMPTS / f"{spec.id}.md"
     if feedback:
         files["aenderungswunsch.md"] = feedback
+    if revision:
+        files["anlass_ueberarbeitung.md"] = revision
     inputs = spec.inputs if {"prd.md", "prd.md?"} & set(spec.inputs) else (*spec.inputs, "prd.md?")
     review = TaskSpec(id="gegenpruefung", inputs=inputs, outputs=("befunde.json",), check=validators.findings)
     part = Part(f"zu {spec.id}", REVIEW_FEEDBACK_NOTE if feedback else "")
@@ -546,7 +554,8 @@ class _StateFiles:
 # the engine
 
 
-def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None) -> TaskResult:
+def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None,
+             revision: str | None = None) -> TaskResult:
     """Run a task to the end. The caller holds the project lock.
 
     Never raises for what can go wrong with files, checks, the provider or the engine itself: the result says what
@@ -554,7 +563,7 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
     """
     res = TaskResult()
     try:
-        _run(ctx, spec, extra, feedback, res)
+        _run(ctx, spec, extra, feedback, revision, res)
     except OSError as e:           # before the takeover the engine writes only below .work/
         res.ok = False
         res.errors, res.setup_problem = [f"Dateifehler im Arbeitsordner des Projekts: {e}. {UNCHANGED}"], True
@@ -569,7 +578,8 @@ def _stop(res: TaskResult, message: str) -> None:
     res.errors, res.setup_problem = [message], True
 
 
-def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res: TaskResult) -> None:
+def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, revision: str | None,
+         res: TaskResult) -> None:
     if ctx.rule is not None and ctx.rule.problem:      # the rule cannot be determined: fail closed, and say why
         return _stop(res, ctx.rule.problem)
     if ctx.rule is not None and not ctx.rule.permits(ctx.provider.id):
@@ -585,7 +595,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
                           f"vor der Übernahme, „{NEW}“ ein neuer Stand, der nicht übernommen wurde. Bitte prüfen Sie die "
                           "Dateien, löschen Sie sie oder benennen Sie sie zurück, und wiederholen Sie dann die Aufgabe.")
     tier = tiers.tier(spec.id, size)
-    split = spec.next_part is not None and tiers.is_split(spec.id, size) and not feedback
+    split = spec.next_part is not None and tiers.is_split(spec.id, size) and not feedback and not revision
     outs: list[Path] = []
     part = spec.next_part(ctx.pdir, outs) if split else Part()
     if part is None:                                   # nothing to split after all
@@ -595,7 +605,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
             return _stop(res, f"Die Aufgabe „{spec.id}“ wurde in mehr als {MAX_PARTS} Teile zerlegt. So große Projekte teilt "
                               "die App noch nicht weiter auf; an Ihren Eingaben liegt es nicht.")
         out = _run_once(ctx, spec, part, tier, size, res, extra=extra, feedback=feedback,
-                        seed=outs[-1] if outs else None, seed_project=bool(feedback))
+                        revision=revision, seed=outs[-1] if outs else None, seed_project=bool(feedback or revision))
         if out is None:
             return None
         outs.append(out)
@@ -615,7 +625,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
                 return _stop(res, f"Interner Fehler in der Prüfung von „{spec.id}“ ({type(e).__name__}: {e}).")
         if not errors and not reviewed and tiers.needs_review(spec.id, size):
             reviewed = True   # once per task: after a correction only the deterministic checks run again
-            verdict = _review(ctx, spec, final, tier, size, res, extra, feedback)
+            verdict = _review(ctx, spec, final, tier, size, res, extra, feedback, revision)
             if verdict is None:
                 return None
             errors, res.hints = verdict
@@ -625,7 +635,8 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
             res.errors = errors
             return None
         fixes += 1
-        out = _run_once(ctx, spec, Part("Korrektur", FIX_NOTE), tier, size, res, feedback=feedback, seed=final,
+        out = _run_once(ctx, spec, Part("Korrektur", FIX_NOTE), tier, size, res, feedback=feedback,
+                        revision=revision, seed=final,
                         extra={**(extra or {}), "pruefung.md": "\n".join(f"- {e}" for e in errors)})
         if out is None:
             return None
