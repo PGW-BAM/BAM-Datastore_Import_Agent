@@ -7,6 +7,7 @@ project), which no correction run of the AI can fix.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import re
@@ -344,8 +345,115 @@ def gap_report(d: RunDirs) -> Errors:
     return errors
 
 
+DEFINITIONS = "bam_masterdata.metadata.definitions"
+BASE_MODULES = ("bam_masterdata.datamodel.", "bam_masterdata.metadata.entities")
+
+
+def _literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return all(_literal(e) for e in node.elts)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        return isinstance(node.operand, ast.Constant)
+    return False
+
+
+def declarative(path: Path) -> Errors:
+    """Is a generated module nothing but imports from bam_masterdata and classes of definitions?
+
+    The app loads these modules to test them. This check comes first, so that loading cannot run anything of the
+    provider's: no functions, no calls other than the definition classes, no expressions, no other imports."""
+    text, errors = _text(path)
+    if errors:
+        return errors
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        return [f"{path.name}: kein gültiges Python (Zeile {e.lineno}: {e.msg})"]
+    defs: set[str] = set()
+    bases: set[str] = set()
+    out: Errors = []
+
+    def bad(node: ast.AST, what: str) -> None:
+        out.append(f"{path.name} Zeile {node.lineno}: {what}. Erlaubt sind nur Importe aus bam_masterdata und Klassen "
+                   "mit Feld-Definitionen.")
+
+    def docstring(node: ast.AST) -> bool:
+        return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+
+    for node in tree.body:
+        if docstring(node):
+            continue
+        if isinstance(node, ast.ImportFrom):
+            module, names = node.module or "", {a.asname or a.name for a in node.names}
+            if node.level == 0 and module == DEFINITIONS and "*" not in names:
+                defs |= names
+            elif node.level == 0 and module.startswith(BASE_MODULES) and "*" not in names:
+                bases |= names
+            else:
+                bad(node, f"Import aus „{module or '.'}“")
+        elif isinstance(node, ast.ClassDef):
+            if node.decorator_list or node.keywords or not all(isinstance(b, ast.Name) and b.id in bases for b in node.bases):
+                bad(node, f"Klasse {node.name}: Die Basisklasse ist nicht aus bam_masterdata importiert")
+            for item in node.body:
+                if docstring(item) or isinstance(item, ast.Pass):
+                    continue
+                ok = (isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name)
+                      and not item.targets[0].id.startswith("__")
+                      and isinstance(item.value, ast.Call) and isinstance(item.value.func, ast.Name)
+                      and item.value.func.id in defs and all(_literal(a) for a in item.value.args)
+                      and all(k.arg is not None and _literal(k.value) for k in item.value.keywords))
+                if not ok:
+                    bad(item, f"Klasse {node.name}: Anweisung, die keine Feld-Definition ist")
+            bases.add(node.name)
+        else:
+            bad(node, f"{type(node).__name__} auf Modulebene")
+    return out
+
+
+def _extend_shape(path: Path) -> Errors:
+    """extend.json as tools/build_request.py reads it: a list of {vocabulary, terms: [{code, label, ...}]}."""
+    text, errors = _text(path)
+    if errors:
+        return errors
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        return [f"extend.json: kein gültiges JSON (Zeile {e.lineno}: {e.msg})"]
+    if not isinstance(data, list):
+        return ["extend.json: ganz oben muss eine Liste stehen"]
+
+    def filled(value) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    out: Errors = []
+    for i, entry in enumerate(data, 1):
+        if not isinstance(entry, dict):
+            out.append(f"extend.json: Eintrag {i} muss ein Objekt sein")
+            continue
+        if not filled(entry.get("vocabulary")):
+            out.append(f"extend.json: Eintrag {i}: „vocabulary“ fehlt oder ist leer")
+        terms = entry.get("terms")
+        if not isinstance(terms, list) or not terms:
+            out.append(f"extend.json: Eintrag {i}: „terms“ fehlt oder ist leer")
+            continue
+        for j, term in enumerate(terms, 1):
+            if not isinstance(term, dict) or not filled(term.get("code")) or not filled(term.get("label")):
+                out.append(f"extend.json: Eintrag {i}, Begriff {j}: „code“ und „label“ müssen Text sein")
+    return out
+
+
 @_validator
 def datamodel(d: RunDirs) -> Errors:
+    folder = d.out / "datamodel"
+    errors: Errors = []
+    for path in sorted(folder.rglob("*.py")):
+        errors += declarative(path)
+    if (folder / "extend.json").exists():
+        errors += _extend_shape(folder / "extend.json")
+    if errors:
+        return errors
     spec, err = backend.export_spec(d.out / "datamodel")
     if spec is None:
         if "No module named 'bam_masterdata'" in err:
