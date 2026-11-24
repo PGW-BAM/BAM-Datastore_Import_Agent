@@ -26,9 +26,30 @@ def _norm(division) -> str:
     return "".join(str(division or "").casefold().split())
 
 
-def _yaml(path: Path) -> dict | None:
+TOP_KEYS = ("division", "bam_oe", "maintainers", "instances", "inventory_projects", "standard", "recommendations",
+            "precedents", "glossary", "interview_extra", "llm", "notes")
+LLM_KEYS = ("allowed", "binding", "default", "models")
+ENDINGS = (".yaml", ".yml")
+
+
+class _Strict(yaml.SafeLoader):
+    """SafeLoader that refuses a mapping with the same key twice."""
+
+
+def _no_duplicates(loader, node, deep=False):
+    keys = [repr(loader.construct_object(k, deep=True)) for k, _ in node.value]
+    if len(keys) != len(set(keys)):
+        raise yaml.constructor.ConstructorError(None, None, "doppelter Schlüssel", node.start_mark)
+    return loader.construct_mapping(node, deep)
+
+
+_Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates)
+
+
+def _yaml(path: Path, strict: bool = False) -> dict | None:
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig"))
+        text = Path(path).read_text(encoding="utf-8-sig")
+        data = yaml.load(text, Loader=_Strict) if strict else yaml.safe_load(text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError, TypeError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -43,9 +64,28 @@ def _json(path: Path) -> dict | None:
 
 
 def _files(ws: Workspace) -> list[Path]:
+    """Profile files: *.yaml and *.yml, whatever the case of the ending."""
     if not ws.profiles_dir.is_dir():
         return []
-    return sorted([*ws.profiles_dir.glob("*.yaml"), *ws.profiles_dir.glob("*.yml")])
+    return sorted(p for p in ws.profiles_dir.iterdir() if p.is_file() and p.suffix.casefold() in ENDINGS)
+
+
+def _misnamed(ws: Workspace) -> list[str]:
+    """Files that were meant as profiles but are not read, e.g. fb72.yaml.txt as some editors save it."""
+    if not ws.profiles_dir.is_dir():
+        return []
+    return sorted(p.name for p in ws.profiles_dir.iterdir() if p.is_file() and p.suffix.casefold() not in ENDINGS
+                  and any(e in p.name.casefold() for e in ENDINGS))
+
+
+def _unknown_keys(data: dict) -> list[str]:
+    """Entries the app does not know. A misspelled or misplaced key could hide the binding provider list,
+    so an unknown entry makes the provider rule undeterminable."""
+    out = [f"unbekannter Eintrag „{k}“" for k in data if k not in TOP_KEYS]
+    llm = data.get("llm")
+    if isinstance(llm, dict):
+        out += [f"unbekannter Eintrag „llm.{k}“" for k in llm if k not in LLM_KEYS]
+    return out
 
 
 def _part(profile: Profile | None, key: str, kind: type = dict):
@@ -56,12 +96,14 @@ def _part(profile: Profile | None, key: str, kind: type = dict):
 
 def problems(ws: Workspace) -> list[str]:
     """What is wrong with the profile files, for the person who maintains them."""
-    out, seen = [], {}
+    out, seen = [f"{n}: wird nicht gelesen (falsche Dateiendung, erwartet .yaml)" for n in _misnamed(ws)], {}
     for path in _files(ws):
-        data = _yaml(path)
+        data = _yaml(path, strict=True)
         if data is None:
             out.append(f"{path.name}: nicht lesbar (kein gültiges YAML oder kein Objekt)")
             continue
+        out += [f"{path.name}: {fault}; erlaubt sind {', '.join(TOP_KEYS)} und unter llm {', '.join(LLM_KEYS)}"
+                for fault in _unknown_keys(data)]
         if not _norm(data.get("division")):
             out.append(f"{path.name}: „division“ fehlt")
         else:
@@ -89,7 +131,7 @@ def for_division(ws: Workspace, division: str) -> Profile | None:
     if not _norm(division):
         return None
     for path in _files(ws):
-        data = _yaml(path)
+        data = _yaml(path, strict=True)
         if data is not None and _norm(data.get("division")) == _norm(division):
             return Profile(path, data)
     return None
@@ -99,15 +141,15 @@ KNOWN_PROVIDERS = ("claude_cli", "vibe_cli", "api_anthropic", "api_openai", "fak
 
 
 def _binding(profile: Profile) -> bool:
-    """Is the provider list binding? Only a missing entry or a plain false leaves it open. A steward who writes
-    "ja" or 1 means yes, and an llm section that is not readable as a mapping is treated as binding too."""
+    """Is the provider list binding? Only a missing llm section, a missing binding key or an explicit false leaves it
+    open. A steward who writes "ja", 1 or an empty "binding:" means yes, and an llm section that is not readable as
+    a mapping is treated as binding too."""
     raw = profile.data.get("llm")
     if raw is None:
         return False
     if not isinstance(raw, dict):
         return True
-    b = raw.get("binding")
-    return not (b is None or b is False)
+    return "binding" in raw and raw["binding"] is not False
 
 
 def _allowed(profile: Profile) -> frozenset[str] | None:
@@ -141,17 +183,27 @@ def provider_rule(ws: Workspace, division: str) -> ProviderRule:
     Fails closed, because the list exists for data protection: an unreadable profile file, or binding rules in the
     work folder that cannot be matched to the project's division, give a problem instead of "everything allowed".
     Several profiles for one division are combined strictly (binding if any is; allowed = what all of them allow).
+    Unknown entries in a profile (typos in a key name) count like an unreadable file for its division, and for every
+    division when the file names none; so do misnamed files such as fb72.yaml.txt.
     """
-    profiles, broken = [], []
+    everyone = [f"{n} (falsche Dateiendung, erwartet .yaml)" for n in _misnamed(ws)]   # problems that concern every division
+    own: list[str] = []                                                                # problems in this division's profile
+    profiles = []
     for path in _files(ws):
-        data = _yaml(path)
+        data = _yaml(path, strict=True)
         if data is None:
-            broken.append(path.name)
-        else:
-            profiles.append(Profile(path, data))
-    if broken:
-        return ProviderRule(problem=f"Ein Fachbereichsprofil ist nicht lesbar ({', '.join(broken)}). Solange ist unklar, "
-                                    "welche KI-Anbieter erlaubt sind. Bitte die Datei korrigieren lassen.")
+            everyone.append(f"{path.name} (nicht lesbar)")
+            continue
+        unknown = _unknown_keys(data)
+        theirs = _norm(data.get("division"))
+        if unknown and not theirs:
+            everyone.append(f"{path.name} ({'; '.join(unknown)})")      # we cannot tell whose profile this is
+        elif unknown and theirs == _norm(division):
+            own.append(f"{path.name} ({'; '.join(unknown)})")
+        profiles.append(Profile(path, data))
+    if everyone or own:
+        return ProviderRule(problem="Ein Fachbereichsprofil lässt sich nicht sicher lesen: " + ", ".join(everyone + own)
+                                    + ". Solange ist unklar, welche KI-Anbieter erlaubt sind. Bitte die Datei korrigieren lassen.")
     mine = [p for p in profiles if _norm(division) and _norm(p.data.get("division")) == _norm(division)]
     if not mine:
         if any(_binding(p) for p in profiles):

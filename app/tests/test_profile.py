@@ -219,3 +219,67 @@ def test_statuses_of_building_blocks(ws, name):
     assert status() == {"geliefert"}
     (ws.project_dir(name) / "spec.json").write_text(json.dumps({"object_types": [{"code": ["X"]}, {"code": " A.B "}, {"code": 7}], "vocabularies": "x"}), encoding="utf-8")
     assert [b["code"] for b in profiles.building_blocks(ws, "FB 0.0")["object_types"] if b["project"] == name] == ["A.B"]
+
+
+RAW = "division: FB 7.2\nllm:\n  binding: true\n  allowed: [api_openai]\n"
+
+
+def rule_for(root, text, filename="fb72.yaml", division="FB 7.2"):
+    ws = Workspace(root)
+    ws.profiles_dir.mkdir(exist_ok=True)
+    (ws.profiles_dir / filename).write_text(text, encoding="utf-8")
+    return ws, profiles.provider_rule(ws, division)
+
+
+def test_raw_yaml_baseline(root):
+    ws, rule = rule_for(root, RAW)
+    assert rule.allowed == frozenset({"api_openai"}) and not rule.problem and profiles.problems(ws) == []
+    assert profiles.for_division(ws, "FB 7.2").data["llm"]["binding"] is True
+
+
+@pytest.mark.parametrize("text", [
+    "division: FB 7.2\nllm:\n  bindend: true\n  allowed: [api_openai]\n",                           # German key
+    "division: FB 7.2\nllm:\n  Binding: true\n  allowed: [api_openai]\n",                           # capitalised key
+    "division: FB 7.2\nLLM:\n  binding: true\n  allowed: [api_openai]\n",                           # capitalised section
+    "division: FB 7.2\nllm:\nbinding: true\nallowed: [api_openai]\n",                               # children not indented
+    "division: FB 7.2\nllm:\n  binding: true\n  allowed: [api_openai]\nllm:\n  models: {}\n",       # second llm block
+    "division: FB 7.2\nllm:\n  binding: true\n  binding: false\n  allowed: [api_openai]\n",         # key twice
+    "divison: FB 7.2\nllm:\n  binding: true\n  allowed: [api_openai]\n",                            # typo in division
+])
+def test_a_typo_never_opens_the_door(root, text):
+    ws, rule = rule_for(root, text)
+    assert rule.problem and "fb72.yaml" in rule.problem
+    assert not rule.permits("claude_cli") and not rule.permits("api_openai")
+    assert any(p.startswith("fb72.yaml:") for p in profiles.problems(ws))
+
+
+def test_empty_binding_counts_as_binding(root):
+    _ws, rule = rule_for(root, "division: FB 7.2\nllm:\n  binding:\n  allowed: [api_openai]\n")
+    assert rule.allowed == frozenset({"api_openai"}) and not rule.permits("claude_cli")
+
+
+def test_misnamed_profile_file_blocks_and_is_reported(root):
+    ws, rule = rule_for(root, RAW, filename="fb72.yaml.txt")
+    assert rule.problem and "fb72.yaml.txt" in rule.problem and not rule.permits("claude_cli")
+    assert any(p.startswith("fb72.yaml.txt: wird nicht gelesen") for p in profiles.problems(ws))
+
+
+def test_upper_case_ending_is_read(root):
+    _ws, rule = rule_for(root, RAW, filename="FB72.YAML")
+    assert rule.allowed == frozenset({"api_openai"}) and not rule.problem
+
+
+def test_typo_in_another_divisions_profile_blocks_only_that_division(root):
+    ws, _ = rule_for(root, RAW)
+    (ws.profiles_dir / "fb11.yaml").write_text("division: FB 1.1\nllm:\n  bindend: true\n", encoding="utf-8")
+    assert profiles.provider_rule(ws, "FB 7.2").allowed == frozenset({"api_openai"}) and not profiles.provider_rule(ws, "FB 7.2").problem
+    assert "fb11.yaml" in profiles.provider_rule(ws, "FB 1.1").problem
+    assert any(p.startswith("fb11.yaml: unbekannter Eintrag „llm.bindend“") for p in profiles.problems(ws))
+
+
+def test_notes_and_all_documented_keys_are_accepted(root):
+    text = ("division: FB 7.2\nbam_oe: X\nmaintainers: [A]\ninstances: {}\ninventory_projects: []\nstandard: {ref: main}\n"
+            "recommendations: []\nprecedents: {}\nglossary: []\ninterview_extra: []\nnotes: frei\n"
+            "llm: {binding: false, allowed: [], default: api_openai, models: {}}\n")
+    ws, rule = rule_for(root, text)
+    assert rule == profiles.ProviderRule() and profiles.problems(ws) == []
