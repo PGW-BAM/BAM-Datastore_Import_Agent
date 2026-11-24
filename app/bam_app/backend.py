@@ -104,8 +104,11 @@ def checker(datamodel: Path, scratch: Path) -> dict:
 
 def export_spec(datamodel: Path) -> tuple[dict | None, str]:
     """Import test and target state of the masterdata. Runs in its own process: generated code is imported."""
-    r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUTF8": "1"})
+    try:
+        r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUTF8": "1"}, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, "Zeitüberschreitung beim Laden der Klassen (120 Sekunden)"
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()
     try:

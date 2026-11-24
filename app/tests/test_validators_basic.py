@@ -30,7 +30,8 @@ def test_runde(d):
 
 def test_broken_json_is_one_clear_error(d):
     write(d, "runde.json", "{nicht json")
-    assert validators.runde(d) == ["runde.json: kein gültiges JSON"]
+    assert validators.runde(d)[0].startswith("runde.json: kein gültiges JSON (Zeile 1")
+    assert len(validators.runde(d)) == 1
 
 
 def test_requirements(d):
@@ -68,3 +69,50 @@ def test_inventory_md(d):
                                           "inventory.md: Abschnitt „Altbestand“ fehlt",
                                           "inventory.md: Abschnitt „Geräte“ fehlt",
                                           "inventory.md: Abschnitt „Vergebene Codes“ fehlt"]
+
+
+def test_no_validator_raises_on_missing_wrong_or_undecodable_files(d):
+    assert validators.runde(d) == ["runde.json: Datei fehlt"]
+    assert validators.prd(d) == ["prd.md: Datei fehlt", "ablauf.md: Datei fehlt"]
+    assert validators.inventory_md(d) == ["inventory.md: Datei fehlt"]
+    (d.out / "runde.json").write_bytes(b"\xff\xfe\x00kaputt")
+    (d.out / "prd.md").write_bytes(b"\xff\xfe\x00kaputt")
+    assert validators.runde(d) == ["runde.json: nicht als UTF-8 gespeichert"]
+    assert "prd.md: nicht als UTF-8 gespeichert" in validators.prd(d)
+    for wrong in ("[]", '"text"', "3", "null"):
+        write(d, "runde.json", wrong)
+        write(d, "requirements.json", wrong)
+        write(d, "befunde.json", wrong)
+        for check in (validators.runde, validators.requirements, validators.findings):
+            assert check(d)[0].endswith("ganz oben muss ein JSON-Objekt stehen"), (check.__name__, wrong)
+
+
+def test_byte_order_mark_is_not_an_error(d):
+    (d.out / "runde.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"fertig": True, "fragen": []}).encode("utf-8"))
+    assert validators.runde(d) == []
+
+
+def test_messages_are_short_and_few(d):
+    write(d, "runde.json", {"fertig": False, "fragen": [{"id": str(i), "frage": "Frage " * 50} for i in range(500)]})
+    problems = validators.runde(d)
+    assert problems == ["runde.json: fragen: höchstens 5 Einträge, es sind 500"]
+    write(d, "befunde.json", {"befunde": [{"art": "schlimm"} for _ in range(60)]})
+    problems = validators.findings(d)
+    assert len(problems) == validators.MAX_PROBLEMS + 1 and problems[-1].startswith("… und ")
+    assert all(len(p) <= validators.MAX_CHARS + 2 for p in problems)
+    assert any("Pflichtangabe fehlt: stelle, regel, text" in p for p in problems) and any("erlaubt ist nur: fehler, hinweis" in p for p in problems)
+
+
+def test_unfinished_round_needs_a_question(d):
+    write(d, "runde.json", {"fertig": False, "fragen": []})
+    assert validators.runde(d) == ["runde.json: fragen: mindestens 1 Einträge"]
+    write(d, "runde.json", {"fertig": True, "fragen": []})
+    assert validators.runde(d) == []
+
+
+def test_empty_template_row_does_not_count_as_a_workflow(d):
+    body = "\n".join(f"## {n}. Abschnitt\n\nText\n" for n in range(1, 10))
+    write(d, "prd.md", "# PRD: Test (FB 0.0)\n\n" + body + "\n| Nr. | Schritt |\n|---|---|\n| 01 | | | | |\n")
+    write(d, "ablauf.md", "| Nr. | Schritt |\n|---|---|\n| 01 | | | |\n")
+    problems = validators.prd(d)
+    assert len(problems) == 2 and all("ausgefüllte" in p for p in problems)

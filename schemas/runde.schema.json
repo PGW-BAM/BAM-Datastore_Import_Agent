@@ -3,6 +3,8 @@
  "title": "Eine Interview-Runde (Schritt 2, App)",
  "type": "object",
  "required": ["fertig", "fragen"],
+ "if": {"properties": {"fertig": {"const": false}}, "required": ["fertig"]},
+ "then": {"properties": {"fragen": {"minItems": 1}}},
  "properties": {
   "fertig": {"type": "boolean", "description": "true: alle Ablaufschritte und der Querschnitt sind geklärt"},
   "schritt": {"type": "string", "description": "Ablaufschritt dieser Runde, z. B. '02 Synthese / Synthesis'"},

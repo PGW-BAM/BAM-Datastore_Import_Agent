@@ -2,6 +2,7 @@ import json
 import shutil
 
 import pytest
+import yaml
 
 from bam_app import backend, validators
 from bam_app.validators import RunDirs
@@ -119,3 +120,143 @@ def test_followup_names_every_missing_item(d):
     (d.out / "request").mkdir()
     (d.out / "request" / "nachfrage.md").write_text("Es fehlt noch nichts.", encoding="utf-8")
     assert validators.followup(d) == ["nachfrage.md: SAMPLE.NANOPARTICLE_BATCH wird nicht genannt"]
+
+
+HEAD = "| Element | Art | Beleg | Auf der Instanz | Bemerkung |\n|---|---|---|---|---|\n"
+
+
+def codes_of(d):
+    design = json.loads((d.pdir / "design.json").read_text(encoding="utf-8"))
+    return [x["code"] for key in ("object_types", "vocabularies") for x in design[key]]
+
+
+def report(d, heading="## NEU", head=HEAD, summary="## Zusammenfassung\n\nNEU\n"):
+    rows = "".join(f"| `{c}` | Typ | – | fehlt | |\n" for c in codes_of(d))
+    return f"# Abgleich\n\n{heading}\n\n{head}{rows}\n{summary}"
+
+
+@pytest.mark.parametrize("heading", ["## NEU", "## NEU (4)", "### NEU", "## **NEU**", "## NEU: neue Typen", "## 3. NEU",
+                                     "##NEU", "## CREATE", "## Create (NEU)", "## neu ##", " ## NEU"])
+def test_new_types_are_recognised_under_every_realistic_heading(d, heading):
+    text = report(d, heading)
+    (d.out / "gap-report.md").write_text(text, encoding="utf-8")
+    assert validators.gap_report(d) == []
+    assert validators.gap_classes(text)["NEU"] == len(codes_of(d)) and validators.needs_request(text)
+
+
+@pytest.mark.parametrize("heading,cls", [("## ERWEITERN (EXTEND)", "ERWEITERN"), ("## Extend", "ERWEITERN"),
+                                         ("## NACHZIEHEN", "NACHZIEHEN"), ("## Instance sync", "NACHZIEHEN")])
+def test_other_request_classes_and_aliases(heading, cls):
+    text = f"{heading}\n\n{HEAD}| `X.Y` | Typ | a.py:3 | fehlt | |\n"
+    assert validators.gap_classes(text)[cls] == 1 and validators.needs_request(text)
+
+
+def test_non_breaking_space_alignment_rows_and_other_header_names():
+    text = ("## GERÄT\u00a0FEHLT\n\n| Code | Art |\n|:---|---:|\n| `/A/B/C` | Gerät |\n\n"
+            "## NUTZEN\n\n| Code | Art | Beleg |\n| :--- | :--- | :--- |\n| `X` | Typ | a.py:1 |\n")
+    assert validators.gap_classes(text) == {"NUTZEN": 1, "ERWEITERN": 0, "NEU": 0, "NACHZIEHEN": 0, "GERÄT FEHLT": 1, "ALTBESTAND": 0}
+    assert not validators.needs_request(text)
+
+
+@pytest.mark.parametrize("text", ["", "# Abgleich\n\nAlles ist neu: SAMPLE.X.\n", "## Ergebnis\n\n" + HEAD + "| `X` | Typ | – | fehlt | |\n",
+                                  "## NUTZEN\n\n" + HEAD + "| `X` | Typ | a.py:1 | da | |\n\n## Neue Typen\n\n" + HEAD + "| `Y` | Typ | – | fehlt | |\n"])
+def test_a_report_the_app_cannot_read_never_means_nothing_to_request(text):
+    assert validators.needs_request(text)
+
+
+def test_unknown_heading_codes_only_in_prose_and_weak_citations_are_problems(d):
+    codes = codes_of(d)
+    text = ("# Abgleich\n\n## Neue Typen\n\n" + HEAD + "".join(f"| `{c}` | Typ | – | fehlt | |\n" for c in codes)
+            + "\n## NUTZEN\n\n" + HEAD + "| `SAMPLE` | Typ | object_types.py: siehe Katalog | da | |\n| `STEP` | Typ | unconfirmed | da | |\n"
+            + "\n## Zusammenfassung\n\nAuch geprüft: " + ", ".join(codes) + "\n")
+    (d.out / "gap-report.md").write_text(text, encoding="utf-8")
+    problems = validators.gap_report(d)
+    assert any("„NEUE TYPEN“ ist keine Klasse" in p for p in problems)
+    assert all(any(c in p and "in keiner Tabelle" in p for p in problems) for c in codes)
+    assert any("`SAMPLE` (NUTZEN) braucht" in p for p in problems) and not any("`STEP`" in p for p in problems)
+
+
+def test_broken_project_design_cannot_be_fixed_by_the_ai(d):
+    (d.out / "gap-report.md").write_text(report(d), encoding="utf-8")
+    (d.pdir / "design.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(validators.NotCheckable, match="design.json"):
+        validators.gap_report(d)
+    (d.pdir / "design.json").unlink()
+    with pytest.raises(validators.NotCheckable):
+        validators.gap_report(d)
+
+
+@pytest.mark.parametrize("content", ["[]", '"x"', "{kaputt", '{"object_types": ["x"], "vocabularies": [], "variants": []}',
+                                     '{"object_types": null}'])
+def test_design_and_structure_report_wrong_shapes_instead_of_raising(d, content):
+    (d.out / "design.json").write_text(content, encoding="utf-8")
+    (d.out / "design.md").write_text("x", encoding="utf-8")
+    (d.out / "structure.json").write_text(content, encoding="utf-8")
+    assert validators.design(d) and validators.structure(d)
+    (d.out / "design.md").unlink()
+    assert validators.design(d)
+
+
+def test_only_the_declared_files_are_checked_not_a_project_yaml_from_the_ai(d):
+    shutil.copy(d.pdir / "design.json", d.out / "design.json")
+    (d.out / "design.md").write_text("x", encoding="utf-8")
+    (d.out / "project.yaml").write_text("design: anderswo.json\n", encoding="utf-8")
+    assert validators.design(d) == []
+    assert not (d.work / "check" / "projects" / d.pdir.name / "anderswo.json").exists()
+    cfg = yaml.safe_load((d.work / "check" / "projects" / d.pdir.name / "project.yaml").read_text(encoding="utf-8"))
+    assert cfg["instance"].startswith("https://") and "design" not in cfg
+
+
+def test_path_settings_of_a_variant_2_project_do_not_break_the_check(d):
+    cfg = yaml.safe_load((d.pdir / "project.yaml").read_text(encoding="utf-8"))
+    (d.pdir / "project.yaml").write_text(yaml.safe_dump({**cfg, "structure": "../../generated/x/structure.json"}), encoding="utf-8")
+    shutil.copy(d.pdir / "structure.json", d.out / "structure.json")
+    assert validators.structure(d) == []
+
+
+def test_structure_uses_the_export_of_the_projects_instance(d, root, name, openbis):
+    prj = backend.load_project(root, name)
+    backend.bridge.write_json(prj["inventory"], backend.bridge.read_inventory(openbis, prj["instance"], prj["read_projects"]))
+    (d.pdir / "inventory_zzz_andere_instanz.json").write_text('{"objectTypes": []}', encoding="utf-8")   # sorts last, must be ignored
+    shutil.copy(d.pdir / "structure.json", d.out / "structure.json")
+    assert validators.structure(d) == []
+    prj["inventory"].write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(validators.NotCheckable, match="neu lesen"):
+        validators.structure(d)
+
+
+def test_missing_bam_masterdata_is_a_setup_problem_and_tracebacks_are_cut(d, monkeypatch):
+    (d.out / "datamodel").mkdir()
+    monkeypatch.setattr(backend, "export_spec", lambda dm: (None, "Traceback ...\nModuleNotFoundError: No module named 'bam_masterdata'"))
+    with pytest.raises(validators.NotCheckable, match="bam-masterdata"):
+        validators.datamodel(d)
+    monkeypatch.setattr(backend, "export_spec", lambda dm: (None, "Traceback (most recent call last):\n  File \"C:\\x\\y.py\", line 3\nNameError: name 'Sampel' is not defined\n"))
+    assert validators.datamodel(d) == ["datamodel: Importtest gescheitert: NameError: name 'Sampel' is not defined"]
+
+
+def test_placeholders_but_not_html_links_code_or_comments(d):
+    (d.out / "request").mkdir()
+    (d.out / "request" / "issue.md").write_text(
+        "<!-- Titel: <Thema> -->\n## Summary\n\n<division> documents x.<br>Use `<code>` here, <code>ok</code>, "
+        "<https://example.org>, <datastore@bam.de>, label <English//Deutsch>.\n", encoding="utf-8")
+    assert validators.request_texts(d) == ["issue.md: Platzhalter <English//Deutsch> ist noch nicht ersetzt",
+                                           "issue.md: Platzhalter <division> ist noch nicht ersetzt", "mail.txt: Datei fehlt"]
+
+
+def test_followup_matches_codes_not_the_literal_report_text(d):
+    backend.bridge.save_report(d.pdir, "check", {"ready": False, "warnings": [], "info": [], "missing": [
+        {"kind": "term", "what": "NANO.SHAPE: ROD", "who": "admin"},
+        {"kind": "assignment", "what": "SAMPLE.NANOPARTICLE_BATCH: NANO.YIELD (used by AG-01)", "who": "admin"},
+        {"kind": "type", "what": "EXPERIMENTAL_STEP.TEM", "who": "admin"}]})
+    (d.out / "request").mkdir()
+    (d.out / "request" / "nachfrage.md").write_text(
+        "| Art | Code | Was fehlt |\n|---|---|---|\n| term | `NANO.SHAPE` | Begriff `ROD` |\n"
+        "| assignment | `SAMPLE.NANOPARTICLE_BATCH` | Feld `NANO.YIELD` |\n", encoding="utf-8")
+    assert validators.followup(d) == ["nachfrage.md: EXPERIMENTAL_STEP.TEM wird nicht genannt"]
+
+
+def test_followup_without_a_report_is_not_the_ais_fault(d):
+    (d.out / "request").mkdir()
+    (d.out / "request" / "nachfrage.md").write_text("x", encoding="utf-8")
+    with pytest.raises(validators.NotCheckable):
+        validators.followup(d)
