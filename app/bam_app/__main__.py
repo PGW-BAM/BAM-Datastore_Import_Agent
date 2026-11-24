@@ -16,7 +16,7 @@ from . import profile as profiles
 from .providers import registry
 from .providers.base import Task
 from .providers.fake import FakeProvider, replay
-from .state import State
+from .state import State, StateError
 from .workspace import Locked, Workspace
 
 
@@ -105,8 +105,12 @@ def _provider(ws: Workspace, a, division: str, prof) -> tuple[object | None, int
         print(f"Der Fachbereich lässt den KI-Anbieter „{provider_id}“ nicht zu."
               + (f" Erlaubt: {', '.join(allowed)}." if allowed else " Es ist keiner der hier bekannten Anbieter erlaubt."))
         return None, 2
+    url, problem = registry.endpoint(provider_id, cfg, prof, binding=rule.allowed is not None)
+    if problem:
+        print(problem)
+        return None, 2
     try:
-        provider = registry.make(provider_id, cfg, profiles.model_overrides(prof))
+        provider = registry.make(provider_id, cfg, profiles.model_overrides(prof), **({"base_url": url} if url else {}))
         state = provider.probe()
     except Exception as e:             # noqa: BLE001 - only the class: its text might name a secret
         print(f"Der KI-Anbieter {provider_id} ließ sich nicht starten ({type(e).__name__}).\n"
@@ -182,11 +186,43 @@ def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
     return 0
 
 
+LOCAL = "über das auf diesem Rechner installierte Programm"
+
+
+def _disclose(ws: Workspace, name: str, provider, ask) -> int | None:
+    """Once per project, provider and endpoint: say what goes to the provider and let the person agree. None: go on."""
+    url = None if provider.id in registry.CLI_IDS else (getattr(provider, "effective_url", None) or getattr(provider, "base_url", None))
+    where = registry.shown(url) if url else (None if provider.id in registry.CLI_IDS else "unbekannt")
+    key = f"{provider.id}@{where or 'lokal'}"
+    pdir = ws.project_dir(name)
+    try:
+        state = State.load(pdir) or State.new(pdir)
+    except StateError as e:
+        print(str(e))
+        return 1
+    seen = state.data.get("disclosed")
+    if isinstance(seen, list) and key in seen:
+        return None
+    print(f"Diese Angaben gehen bei der Arbeit an den KI-Anbieter {provider.id} ({where or LOCAL}): Ihre Antworten aus dem "
+          "Interview, die Anforderungen (PRD), der Ablauf, der Export der openBIS-Instanz (Typen und die Namen der gelesenen "
+          "Objekte), der Katalog des Standards und die Entwürfe der Struktur. Nicht übertragen werden Zugangsdaten zu openBIS.")
+    if ask("Einverstanden? (ja/nein)\n> ").strip().lower() != "ja":
+        print("Abgebrochen. Es wurde nichts übertragen.")
+        return 1
+    state.data["disclosed"] = (seen if isinstance(seen, list) else []) + [key]
+    state.save()
+    return None
+
+
 def _run(ws: Workspace, a, refresh, ask, provider) -> int:
     user, flow = getpass.getuser(), None
     try:
         with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
-            flow = steps.open_flow(ws, a.name, provider, user=user, refresh_standard=refresh)
+            if a.replay is None:
+                code = _disclose(ws, a.name, provider, ask)
+                if code is not None:
+                    return code
+            flow =steps.open_flow(ws, a.name, provider, user=user, refresh_standard=refresh)
             return cli.loop(flow, ask=ask, login=_login)
     finally:
         if flow is not None and flow.session is not None:

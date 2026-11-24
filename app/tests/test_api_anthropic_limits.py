@@ -133,9 +133,12 @@ def test_only_the_official_api_gets_the_newer_fields(tmp_path, monkeypatch):
     client = Client(reply([text()]))
     ApiAnthropic(client=client, base_url="").run(stubs.task(tmp_path))
     assert client.requests[0]["path"] == "beta"
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://proxy.example")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://proxy.example")      # the adapter always names its address: this is not used
     client = Client(reply([text()]))
     ApiAnthropic(client=client).run(stubs.task(tmp_path))
+    assert client.requests[0]["path"] == "beta"
+    client = Client(reply([text()]))
+    ApiAnthropic(client=client, base_url="https://proxy.example").run(stubs.task(tmp_path))
     first = client.requests[0]
     assert first["path"] == "plain" and "fallbacks" not in first and "eager_input_streaming" not in first["tools"][0]
 

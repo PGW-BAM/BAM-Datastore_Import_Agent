@@ -97,7 +97,7 @@ def test_registry_builds_every_provider_with_its_settings(monkeypatch):
     assert [p.id for p in made.values()] == list(registry.IDS) == ["claude_cli", "vibe_cli", "api_anthropic", "api_openai"]
     assert made["claude_cli"].personal_account is False and made["claude_cli"].overrides == overrides
     assert made["api_openai"].base_url == "https://x.example/v1" and made["api_openai"].has_key
-    assert not made["api_anthropic"].has_key           # no key in the environment: the SDK resolves its own credentials
+    assert not made["api_anthropic"].has_key           # no key of its own: it will not run (no SDK credentials from the environment)
 
 
 def test_registry_names_the_variable_of_the_key_and_never_shows_the_key(monkeypatch):
@@ -291,7 +291,7 @@ def _built(monkeypatch, ready=True, pid="api_openai"):
         def probe(self):
             return Probe(ready, "bereit")
 
-    monkeypatch.setattr(registry, "make", lambda p, cfg, overrides=None: built.append((p, overrides)) or Ready())
+    monkeypatch.setattr(registry, "make", lambda p, cfg, overrides=None, base_url=None: built.append((p, overrides)) or Ready())
     monkeypatch.setattr(entry, "_run", lambda ws, a, refresh, ask, provider: 0)
     return built
 
@@ -349,7 +349,7 @@ def test_run_says_why_a_provider_is_not_ready_and_never_raises(root, monkeypatch
     assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 2
     assert "nicht bereit" in capsys.readouterr().out
 
-    def boom(pid, cfg, overrides=None):
+    def boom(pid, cfg, overrides=None, base_url=None):
         raise RuntimeError("sk-geheim")
 
     monkeypatch.setattr(registry, "make", boom)

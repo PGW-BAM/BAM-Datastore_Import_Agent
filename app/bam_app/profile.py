@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -28,7 +29,7 @@ def _norm(division) -> str:
 
 TOP_KEYS = ("division", "bam_oe", "maintainers", "instances", "inventory_projects", "standard", "recommendations",
             "precedents", "glossary", "interview_extra", "llm", "notes")
-LLM_KEYS = ("allowed", "binding", "default", "models")
+LLM_KEYS = ("allowed", "binding", "default", "models", "endpoints")
 ENDINGS = (".yaml", ".yml")
 
 
@@ -95,6 +96,26 @@ def _part(profile: Profile | None, key: str, kind: type = dict):
     return value if isinstance(value, kind) else kind()
 
 
+def _endpoint_problems(ws: Workspace) -> list[str]:
+    out = []
+    for path in _files(ws):
+        data = _yaml(path, strict=True)
+        llm = data.get("llm") if data else None
+        raw = llm.get("endpoints") if isinstance(llm, dict) else None
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            out.append(f"{path.name}: „llm.endpoints“ ist keine Zuordnung von Anbieter zu Adresse und wird nicht beachtet")
+            continue
+        for key, value in raw.items():
+            if not isinstance(key, str) or key.strip().casefold() not in API_PROVIDERS:
+                out.append(f"{path.name}: „llm.endpoints“ nennt den Anbieter {key!r}, der keinen Endpunkt hat "
+                           f"(möglich: {', '.join(API_PROVIDERS)})")
+            elif _https_address(value) is None:
+                out.append(f"{path.name}: „llm.endpoints.{key}“ ist keine https-Adresse ohne Benutzerangaben und wird nicht beachtet")
+    return out
+
+
 def problems(ws: Workspace) -> list[str]:
     """What is wrong with the profile files, for the person who maintains them."""
     out, seen = [f"{n}: wird nicht gelesen (falsche Dateiendung, erwartet .yaml)" for n in _misnamed(ws)], {}
@@ -123,6 +144,7 @@ def problems(ws: Workspace) -> list[str]:
         for a in allowed if isinstance(allowed, list) else []:
             if not isinstance(a, str) or a.strip().casefold() not in KNOWN_PROVIDERS:
                 out.append(f"{path.name}: „llm.allowed“ nennt den unbekannten Anbieter {a!r} (bekannt: {', '.join(KNOWN_PROVIDERS)})")
+    out += _endpoint_problems(ws)
     out += [f"{', '.join(names)}: mehrere Profile für denselben Fachbereich; für KI-Anbieter gilt die strengste Vorgabe"
             for names in seen.values() if len(names) > 1]
     return out
@@ -161,6 +183,42 @@ def _allowed(profile: Profile) -> frozenset[str] | None:
     if not isinstance(allowed, list):
         return frozenset()
     return frozenset(a.strip().casefold() for a in allowed if isinstance(a, str))
+
+
+def is_binding(profile: Profile | None) -> bool:
+    """Is the provider list of this profile binding? (For several profiles of one division: provider_rule().)"""
+    return bool(profile) and _binding(profile)
+
+
+API_PROVIDERS = ("api_anthropic", "api_openai")      # the providers that have an endpoint
+
+
+def _https_address(value) -> str | None:
+    """An https:// address with a host and without user info, query or fragment; else None."""
+    if not isinstance(value, str) or not value.strip() or any(c.isspace() or ord(c) < 32 for c in value.strip()):
+        return None
+    try:
+        parts = urlsplit(value.strip())
+        parts.port                                  # noqa: B018 - raises ValueError for a bad port
+    except ValueError:
+        return None
+    if parts.scheme.casefold() != "https" or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+        return None
+    return value.strip()
+
+
+def endpoints(profile: Profile | None) -> dict[str, str]:
+    """llm.endpoints: the address each API provider must use. Only entries for a known provider whose address is
+    https:// without user info; the others are named by problems()."""
+    raw = _part(profile, "llm").get("endpoints")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in raw.items():
+        address = _https_address(value)
+        if isinstance(key, str) and key.strip().casefold() in API_PROVIDERS and address:
+            out[key.strip().casefold()] = address
+    return out
 
 
 def provider_allowed(profile: Profile | None, provider_id: str) -> bool:

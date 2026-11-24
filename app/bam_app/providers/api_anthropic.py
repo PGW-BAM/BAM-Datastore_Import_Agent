@@ -13,6 +13,7 @@ pessimistically (the last known input plus, for an unreadable answer, the full M
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -28,6 +29,7 @@ try:
 except ImportError:  # the package is only needed when this provider is used
     anthropic = None
 
+DEFAULT_URL = "https://api.anthropic.com"
 MAX_TOKENS = 64000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 NO_FALLBACK = ("claude-haiku",)     # no server-side fallback for these models
@@ -149,8 +151,23 @@ class ApiAnthropic:
 
     @property
     def has_key(self) -> bool:
-        """Whether the adapter was given a key of its own (the SDK may still find one in the environment)."""
+        """Whether the adapter was given a key of its own."""
         return bool(self._api_key)
+
+    def _missing_key(self) -> bool:
+        """Without a key of its own the adapter builds no client: the SDK would use ANTHROPIC_API_KEY or
+        ANTHROPIC_AUTH_TOKEN from the environment and send it to whatever endpoint is configured. A client that was
+        handed in brings its own key."""
+        return self.client is None and not self._api_key
+
+    def _key_text(self) -> str:
+        return f"Der API-Schlüssel fehlt (erwartet in {self.key_env or 'ANTHROPIC_API_KEY'})."
+
+    @property
+    def effective_url(self) -> str:
+        """The address every request goes to: the configured one, else the official API. Always passed to the SDK, so
+        that ANTHROPIC_BASE_URL in the environment cannot redirect the traffic."""
+        return (self.base_url or "").strip() or DEFAULT_URL
 
     @property
     def table(self) -> dict:
@@ -160,13 +177,19 @@ class ApiAnthropic:
 
     def _client(self):
         if self.client is None:
-            kw = {k: v for k, v in (("api_key", self._api_key), ("base_url", self.base_url)) if v}
-            self.client = anthropic.Anthropic(**kw)   # without arguments: key or profile from the environment
+            # The SDK reads these two at construction when they are not given; neither may take effect here.
+            hidden = {k: os.environ.pop(k) for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL") if k in os.environ}
+            try:
+                self.client = anthropic.Anthropic(api_key=self._api_key, base_url=self.effective_url)
+            finally:
+                os.environ.update(hidden)
         return self.client
 
     def probe(self) -> Probe:
         if anthropic is None:
             return Probe(False, "nicht installiert", "python -m pip install anthropic")
+        if self._missing_key():
+            return Probe(False, "nicht angemeldet", self._key_text())
         try:
             return self._probe()
         except ValueError as e:      # models: broken table or invalid model name (its text is ours, in German)
@@ -197,7 +220,7 @@ class ApiAnthropic:
     def _direct(self) -> bool:
         """The official API: only then the newer fields (eager streaming, fallback beta, top-level caching) are sent.
         Any other endpoint, also one set through ANTHROPIC_BASE_URL, gets the plain request."""
-        return not self.base_url and not os.environ.get("ANTHROPIC_BASE_URL")
+        return self.effective_url.rstrip("/").casefold() == DEFAULT_URL
 
     def _request(self, model: str, tier: str, messages: list, remaining: float):
         direct = self._direct()
@@ -214,6 +237,8 @@ class ApiAnthropic:
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
         if anthropic is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, INSTALL)
+        if self._missing_key():
+            return RunResult(False, ProviderError.NOT_LOGGED_IN, self._key_text())
         try:
             model = models.model_for(self.id, task.tier, self.overrides, self.table)
             self.table      # noqa: B018 - loaded (and checked) before anything is spent

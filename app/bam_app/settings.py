@@ -100,8 +100,11 @@ def _keyring(name: str) -> str | None:
 def api_key(name) -> str | None:
     """Environment variable first, then the operating system's key store (service "bam_app").
 
-    Never raises and never says what the key is. Only a name that looks like a variable name is looked up."""
+    Never raises and never says what the key is. Only a name that looks like a variable name is looked up, and never
+    one that belongs to openBIS or pybis: that token must not be used as an API key, also not by a setting."""
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        return None
+    if any(part in name.upper() for part in ("OPENBIS", "PYBIS")):
         return None
     value = os.environ.get(name, "").strip()
     if value:
