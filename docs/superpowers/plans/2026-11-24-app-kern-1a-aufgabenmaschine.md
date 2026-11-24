@@ -2765,6 +2765,19 @@ Schnittstelle (`Part`, `TaskSpec`, `Ctx`, `TaskResult`, `run_task`) ist unverän
 Arbeitsordner heißen jetzt `.work/<NNN>-<Aufgabe, höchstens 12 Zeichen>` und enthalten zusätzlich `lauf.json`
 (Aufgabe, Teil, Stufe, Anbieter, Beginn). Die Regressionstests stehen in `app/tests/test_tasks_safety.py`.
 
+Die Nachprüfung fand einen weiteren Weg derselben Art und einige kleinere Punkte; Commit `e50179e` schließt sie:
+
+| Befund | Jetzt |
+|---|---|
+| Die Prüfungen schreiben in `<Arbeitsordner>/check`; lag dort eine Verknüpfung, schrieb die Prüfung ins Projekt | `_strip_links` entfernt nach jedem Lauf alle Verknüpfungen im ganzen Arbeitsordner; `_check_dirs` legt `check` vor jeder Prüfung neu an |
+| Ein Zurücksetzen, das selbst scheitert, blieb unbemerkt | `rollback()` meldet, was nicht zurückgesetzt wurde; die Meldung nennt Dateien und den Ort des alten Stands |
+| Reste `.alt`/`.neu` einer abgebrochenen Übernahme | `_leftovers`: Die Aufgabe hält an, bevor ein Anbieter aufgerufen wird |
+| Status nach Fehlschlag neu gespeichert (verschob den falschen Stand in `status.json.bak`) | `_StateFiles`: die drei Statusdateien werden Byte für Byte zurückgeschrieben |
+| Andere Ausnahmen als `OSError`, Unterbrechung (Strg+C) | Auch dann wird zurückgesetzt; `run_task` wirft nur noch bei einer Unterbrechung |
+| Harte Links in `out/`, Namensgleichheit bis auf Groß-/Kleinschreibung, unbekannte Projektgröße, Ergebnis ändert sich nach der Prüfung | Jeweils abgefangen (`_clean_out`, `_has_exact`, Größenprüfung, erneute Prüfung in `_Takeover.apply`) |
+
+Für Plan 1c folgt daraus: Adapter schreiben ihr Protokoll über `write_log` (dort Task 3, Step 0).
+
 Offen für eine spätere Baustufe: Aufräumregel für `.work/` (etwa 2 MB je Lauf) und eine Prüfung der Pfadlänge unter Windows.
 
 ---

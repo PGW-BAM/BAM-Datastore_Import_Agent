@@ -438,7 +438,98 @@ git commit -m "app: file tools for API providers, confined to the task folder"
 
 **Files:**
 - Create: `app/bam_app/providers/claude_cli.py`
-- Test: `app/tests/test_claude_cli.py`, `app/tests/stubs.py`
+- Modify: `app/bam_app/providers/base.py` (`write_log`)
+- Test: `app/tests/test_claude_cli.py`, `app/tests/test_write_log.py`, `app/tests/stubs.py`
+
+- [ ] **Step 0: `write_log` in `providers/base.py` (für alle Adapter)**
+
+Der Anbieter hatte den Arbeitsordner für sich. Schreibt ein Adapter danach sein Protokoll unter einem festen Namen,
+darf dort keine Verknüpfung liegen, durch die die App an eine andere Stelle schreibt (dieselbe Lücke hat die
+Qualitätsprüfung in der Aufgabenmaschine gefunden). Alle Adapter schreiben ihr Protokoll deshalb über `write_log`.
+
+`app/tests/test_write_log.py`:
+
+```python
+import os
+
+import pytest
+
+from bam_app.providers.base import Task, write_log
+
+
+def make(tmp_path):
+    work = tmp_path / "work"
+    (work / "out").mkdir(parents=True)
+    (work / "AUFGABE.md").write_text("x", encoding="utf-8")
+    return Task(id="prd", part="", workdir=work, instructions=work / "AUFGABE.md", writable=("prd.md",), tier="mittel",
+                max_turns=30, max_cost=2.0, time_limit=60)
+
+
+def test_writes_and_replaces(tmp_path):
+    task = make(tmp_path)
+    assert write_log(task, "eins").read_text(encoding="utf-8") == "eins"
+    assert write_log(task, "zwei") == task.workdir / "anbieter.json"
+    assert (task.workdir / "anbieter.json").read_text(encoding="utf-8") == "zwei"
+
+
+def test_a_folder_under_the_name_is_replaced(tmp_path):
+    task = make(tmp_path)
+    (task.workdir / "anbieter.json" / "sub").mkdir(parents=True)
+    assert write_log(task, "ok").read_text(encoding="utf-8") == "ok"
+
+
+def test_hard_link_is_not_written_through(tmp_path):
+    task = make(tmp_path)
+    outside = tmp_path / "fremd.txt"
+    outside.write_text("unberührt", encoding="utf-8")
+    try:
+        os.link(outside, task.workdir / "anbieter.json")
+    except OSError:
+        pytest.skip("hard links are not available here")
+    write_log(task, "protokoll")
+    assert outside.read_text(encoding="utf-8") == "unberührt"
+    assert (task.workdir / "anbieter.json").read_text(encoding="utf-8") == "protokoll"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_junction_is_removed_not_followed(tmp_path):
+    import _winapi
+
+    task = make(tmp_path)
+    outside = tmp_path / "fremd"
+    outside.mkdir()
+    (outside / "bleibt.txt").write_text("unberührt", encoding="utf-8")
+    _winapi.CreateJunction(str(outside), str(task.workdir / "anbieter.json"))
+    write_log(task, "protokoll")
+    assert sorted(os.listdir(outside)) == ["bleibt.txt"]
+    assert (task.workdir / "anbieter.json").is_file()
+```
+
+Run: `python -m pytest app/tests/test_write_log.py -q`
+Expected: FAIL mit `ImportError: cannot import name 'write_log'`
+
+In `app/bam_app/providers/base.py` die Importe `import os` und `import shutil` ergänzen und am Ende anfügen:
+
+```python
+def write_log(task: Task, text: str, name: str = "anbieter.json") -> Path:
+    """Write an adapter's log into the work folder of the task.
+
+    The provider process had the folder to itself. Whatever it left under the log's name is removed first, a link
+    unfollowed, and the file is created anew: a link there must not make the app write somewhere else.
+    """
+    path = task.workdir / name
+    if os.path.lexists(path):
+        try:
+            os.unlink(path)            # a file, a hard link, a symbolic link, a junction
+        except OSError:
+            shutil.rmtree(path)        # a real folder
+    with open(path, "x", encoding="utf-8") as f:
+        f.write(text)
+    return path
+```
+
+Run: `python -m pytest app/tests/test_write_log.py -q`
+Expected: `4 passed` (unter Linux `3 passed, 1 skipped`)
 
 - [ ] **Step 1: Stellvertreter-Programm und Test schreiben**
 
@@ -613,7 +704,7 @@ import subprocess
 from typing import Callable
 
 from . import models
-from .base import Probe, ProviderError, RunResult, Task, scrub_env
+from .base import Probe, ProviderError, RunResult, Task, scrub_env, write_log
 
 TOOLS = "Read,Write,Edit,Glob,Grep"
 KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
@@ -668,13 +759,12 @@ class ClaudeCli:
             args += ["--max-budget-usd", str(task.max_cost)]
         if self.isolate:
             args += ["--setting-sources", "project", "--disable-slash-commands"]
-        log = task.workdir / "anbieter.json"
         try:
             proc = subprocess.run(args, input=PROMPT, cwd=task.workdir, env=self._env(), capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=task.time_limit)
         except subprocess.TimeoutExpired:
             return RunResult(False, ProviderError.TIMEOUT, f"Claude hat die Zeitgrenze von {task.time_limit} Sekunden überschritten.")
-        log.write_text(proc.stdout, encoding="utf-8")
+        log = write_log(task, proc.stdout)
         try:
             data = json.loads(proc.stdout)
         except json.JSONDecodeError:
@@ -698,7 +788,7 @@ Expected: `7 passed`
 - [ ] **Step 5: Commit**
 
 ```bash
-git add app/bam_app/providers/claude_cli.py app/tests/stubs.py app/tests/test_claude_cli.py
+git add app/bam_app/providers/claude_cli.py app/bam_app/providers/base.py app/tests/stubs.py app/tests/test_claude_cli.py app/tests/test_write_log.py
 git commit -m "app: provider for the Claude Code CLI in headless mode"
 ```
 
@@ -815,7 +905,7 @@ import subprocess
 from typing import Callable
 
 from . import models
-from .base import Probe, ProviderError, RunResult, Task, scrub_env
+from .base import Probe, ProviderError, RunResult, Task, scrub_env, write_log
 
 TOOLS = ("read_file", "write_file", "edit", "grep")
 KEY_VARS = ("MISTRAL_API_KEY",)
@@ -874,7 +964,7 @@ class VibeCli:
                                   encoding="utf-8", errors="replace", timeout=task.time_limit + self.grace)
         except subprocess.TimeoutExpired:
             return RunResult(False, ProviderError.TIMEOUT, f"Vibe hat die Zeitgrenze von {task.time_limit} Sekunden überschritten.")
-        (task.workdir / "anbieter.json").write_text(proc.stdout, encoding="utf-8")
+        write_log(task, proc.stdout)
         log = logdir / "export.json"
         try:
             export = json.loads(log.read_text(encoding="utf-8"))
@@ -1120,7 +1210,7 @@ import time
 from typing import Callable
 
 from . import file_tools, models
-from .base import Probe, ProviderError, RunResult, Task
+from .base import Probe, ProviderError, RunResult, Task, write_log
 
 try:
     import anthropic
@@ -1195,9 +1285,8 @@ class ApiAnthropic:
 
         def done(ok: bool, error: ProviderError | None = None, message: str = "") -> RunResult:
             cost = models.cost(model, tokens_in, tokens_out, self.table)
-            log.write_text(json.dumps({"model": model, "input_tokens": tokens_in, "output_tokens": tokens_out,
-                                       "cost_usd": cost, "calls": calls_log, "message": message}, ensure_ascii=False, indent=1),
-                           encoding="utf-8")
+            write_log(task, json.dumps({"model": model, "input_tokens": tokens_in, "output_tokens": tokens_out,
+                                       "cost_usd": cost, "calls": calls_log, "message": message}, ensure_ascii=False, indent=1))
             return RunResult(ok, error, message, cost, log)
 
         for _turn in range(task.max_turns):
@@ -1398,7 +1487,7 @@ import time
 from typing import Callable
 
 from . import file_tools, models
-from .base import Probe, ProviderError, RunResult, Task
+from .base import Probe, ProviderError, RunResult, Task, write_log
 
 try:
     import openai
@@ -1450,9 +1539,9 @@ class ApiOpenAI:
 
         def done(ok: bool, error: ProviderError | None = None, message: str = "") -> RunResult:
             cost = models.cost(model, tokens_in, tokens_out, self.table)
-            log.write_text(json.dumps({"model": model, "base_url": self.base_url, "input_tokens": tokens_in,
+            write_log(task, json.dumps({"model": model, "base_url": self.base_url, "input_tokens": tokens_in,
                                        "output_tokens": tokens_out, "cost_usd": cost, "calls": calls_log, "message": message},
-                                      ensure_ascii=False, indent=1), encoding="utf-8")
+                                      ensure_ascii=False, indent=1))
             return RunResult(ok, error, message, cost, log)
 
         for _turn in range(task.max_turns):
