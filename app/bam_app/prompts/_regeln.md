@@ -1,0 +1,10 @@
+- Nichts erfinden: Ins Ergebnis kommt nur, was in den Eingabedateien steht. Eigene Ideen sind erlaubt, aber immer als „Vorschlag“ gekennzeichnet.
+- Standard zuerst: Vor jedem neuen Typ, Feld oder Vokabular in in/catalog.json suchen, nach Code und nach Bedeutung. Es zählt nur `bam_masterdata/datamodel/v0/`.
+- Codes in GROSSBUCHSTABEN_MIT_UNTERSTRICH; Namensraum mit Punkt nur wie im Standard üblich (z. B. `FATIGUE.LOAD_LEVEL`).
+- Jeder Name auf Deutsch und Englisch. Angezeigt als „Deutsch / Englisch“. In Masterdaten: `property_label` (englisch) und `property_label_de`; Begriffe `label` und `label_de`; Beschreibungen `English//Deutsch` ohne Leerzeichen um `//`.
+- Sektionsnamen englisch, Title Case, nur Buchstaben (keine Ziffern, kein `/` oder `-`). Die deutsche Fassung steht in `section_names_de`.
+- `mandatory` und `section` immer setzen; Einheiten über `units`.
+- Tabellen und Messreihen sind Dateien, keine Felder.
+- Struktur: Space → Projekt → Collection (= Serie) → Objekte. Eltern/Kind für Herkunft und Reihenfolge, Felder vom Typ OBJECT für benutzte Geräte und Hilfsstoffe.
+- Keine Zugangsdaten, Tokens oder Benutzerkennungen in irgendeine Datei schreiben.
+- Arbeiten Sie nur mit den Dateiwerkzeugen in diesem Ordner. Befehle ausführen ist weder möglich noch nötig; die App prüft das Ergebnis selbst.

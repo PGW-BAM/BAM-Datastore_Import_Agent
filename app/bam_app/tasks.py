@@ -34,7 +34,7 @@ from .workspace import Workspace
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
 MAX_FIXES = 2      # correction runs per task
-MAX_PARTS = 12     # partial runs per task; more means a bug in a TaskSpec, and every part costs money
+MAX_PARTS = 40     # partial runs per task (large projects: one per object type or series); more means a bug in a TaskSpec
 OLD, NEW = ".alt", ".neu"     # what was there before a takeover, and what is about to be swapped in
 FIX_NOTE = ("Der letzte Stand hat die Prüfung nicht bestanden. Lesen Sie in/pruefung.md und beheben Sie genau diese "
             "Punkte. Der letzte Stand liegt bereits unter out/; ändern Sie nur, was nötig ist.")
