@@ -5,13 +5,19 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tools"
+if not (TOOLS / "openbis_bridge.py").is_file():
+    raise ImportError(f"bam_app needs the repository's tools/ folder next to app/ (looked in {TOOLS}). Install with: pip install -e app")
 STANDARD_REF = "main"  # bam-masterdata is a living project: the app follows this branch, never a frozen release
+# The tools are plain scripts imported by bare name (bruecke, check_files, ...), so the app must never add
+# top-level modules with those names.
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
@@ -26,23 +32,43 @@ class ToolError(RuntimeError):
     """A tool refused to work; the message is what it printed."""
 
 
+_LOCK = threading.RLock()   # redirect_stdout swaps the process-wide sys.stdout; the tools also write project files unlocked
+
+
 def _quiet(fn, *args, **kwargs):
+    """Run a tool function with its prints captured. Any failure becomes a ToolError that carries what it printed."""
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        result = fn(*args, **kwargs)
+    with _LOCK, contextlib.redirect_stdout(buf):
+        try:
+            result = fn(*args, **kwargs)
+        except ToolError:
+            raise
+        except SystemExit as e:      # argparse in a tool's main()
+            raise ToolError((buf.getvalue() + f"\n{e.code}").strip()) from e
+        except Exception as e:       # noqa: BLE001 - the tools raise plain exceptions for missing or broken files
+            raise ToolError((buf.getvalue() + f"\n{type(e).__name__}: {e}").strip()) from e
     return result, buf.getvalue().strip()
 
 
+def _safe(name: str) -> str:
+    if not name or Path(name).name != name or name.startswith(("-", ".")):
+        raise ToolError(f"Ungültiger Projektname: {name!r}")
+    return name
+
+
 def load_project(root: Path, name: str) -> dict:
-    return bridge.load_project(Path(root), name)
+    return bridge.load_project(Path(root), _safe(name))
 
 
-def check_project(root: Path, name: str, kinds=("project", "design", "structure"), required=()) -> tuple[list[str], list[str]]:
-    return _check_files.check_project(Path(root), name, tuple(kinds), tuple(required))
+def check_project(root: Path, name: str, kinds=_check_files.KINDS, required=()) -> tuple[list[str], list[str]]:
+    return _check_files.check_project(Path(root), _safe(name), tuple(kinds), tuple(required))
 
 
 def render_review(root: Path, name: str, view: str) -> Path:
     """Write review/<view>.html and .md. view: prd | struktur | antrag | trockenlauf."""
+    _safe(name)
+    if view not in _render_review.VIEWS:
+        raise ToolError(f"Unbekannte Prüfseite {view!r} (möglich: {', '.join(sorted(_render_review.VIEWS))})")
     code, text = _quiet(_render_review.main, [name, view, "--repo", str(root)])
     if code != 0:
         raise ToolError(text)
@@ -50,7 +76,7 @@ def render_review(root: Path, name: str, view: str) -> Path:
 
 
 def build_request(root: Path, name: str, with_tools: bool = True) -> dict:
-    argv = [name, "--repo", str(root)] + ([] if with_tools else ["--ohne-werkzeuge"])
+    argv = [_safe(name), "--repo", str(root)] + ([] if with_tools else ["--ohne-werkzeuge"])
     code, text = _quiet(_build_request.main, argv)
     if code != 0:
         raise ToolError(text)
@@ -58,20 +84,32 @@ def build_request(root: Path, name: str, with_tools: bool = True) -> dict:
 
 
 def checker(datamodel: Path, scratch: Path) -> dict:
-    """bam-masterdata checker: {"ran": bool, "errors": int, "warnings": int, ...}."""
+    """bam-masterdata checker. {"ran": True, "errors": int, "warnings": int, "warning_texts": [...]} or
+    {"ran": False, "reason": str} when the command is not installed or failed to start."""
+    exe_dir = Path(sys.executable).parent
+    for folder in (exe_dir, exe_dir / "Scripts"):      # the command sits next to the interpreter, activated venv or not
+        if str(folder) not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
     Path(scratch).mkdir(parents=True, exist_ok=True)
-    return _build_request.run_tools(Path(datamodel), Path(scratch))
+    try:
+        return _build_request.run_tools(Path(datamodel), Path(scratch))
+    except Exception as e:  # noqa: BLE001
+        return {"ran": False, "reason": f"{type(e).__name__}: {e}"}
 
 
 def export_spec(datamodel: Path) -> tuple[dict | None, str]:
     """Import test and target state of the masterdata. Runs in its own process: generated code is imported."""
-    r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)],
-                       capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run([sys.executable, str(TOOLS / "export_spec.py"), str(datamodel)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUTF8": "1"})
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()
-    return json.loads(r.stdout), ""
+    try:
+        return json.loads(r.stdout), ""
+    except json.JSONDecodeError:
+        return None, "export_spec lieferte kein JSON:\n" + (r.stderr or r.stdout).strip()[-2000:]
 
 
-def bridge_run(project: dict, action: str, call, yes: bool = False, ask=input) -> tuple[int, str]:
-    """lesen | pruefen | trockenlauf | anlegen, same files as tools/bruecke.py. Returns (exit code, output)."""
-    return _quiet(_bruecke.run, project, action, call, yes=yes, ask=ask)
+def bridge_run(project: dict, action: str, call, yes: bool = False, ask=None) -> tuple[int, str]:
+    """lesen | pruefen | trockenlauf | anlegen, same files as tools/bruecke.py. Returns (exit code, output).
+    Creating needs yes=True or an own ask; without either it declines (never prompts on the console)."""
+    return _quiet(_bruecke.run, project, action, call, yes=yes, ask=ask or (lambda _question: "nein"))
