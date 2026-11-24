@@ -1643,6 +1643,38 @@ git commit -m "app: provider for OpenAI-compatible endpoints (Mistral, internal)
 
 ---
 
+### Nacharbeit zu Task 3 bis 6 (nach den Qualitätsprüfungen)
+
+**Maßgeblich sind die Dateien im Repository, nicht die Codeblöcke von Task 3 bis 6.**
+
+CLI-Adapter (Commits `ed231c7`, `6436a65`, `452ef80`, `dc8f285`, `c3ec60b`):
+
+| Befund | Jetzt |
+|---|---|
+| Strg+C kam erst nach der Zeitgrenze an, die CLI lief danach unbeobachtet weiter | `run_cli` wartet in kurzen Abschnitten und beendet den Prozessbaum auf jedem Weg hinaus; unter Windows liegt das Programm in einer Jobgruppe, die beim Ende alles mit beendet |
+| Die CLIs bekamen die Schlüssel anderer Dienste aus der Umgebung | `scrub_env(env, personal_account, key_vars, keep)` entfernt alles, was wie ein Geheimnis heißt, bis auf die eigenen Anmeldevariablen der CLI |
+| Programme als `.cmd`/`.bat` reichen ihre Argumente durch `cmd.exe` (ein Pfad mit `&` führte einen Befehl aus) | Vibe bekommt relative Pfade; `run_cli` startet eine `.cmd`-Datei nicht mit Argumenten, die `cmd.exe` anders lesen würde |
+| Gefälschter Bericht von Vibe ließ den Adapter abstürzen | `as_cost` und das Lesen des Berichts werfen nie; Kosten über 10 000 USD gelten als unbekannt |
+| „Nicht angemeldet“ wurde am Text des Modells erkannt | Grenze vor Anmeldung geprüft; die Wendung muss am Anfang stehen, ohne gezählte Runde |
+
+API-Adapter (Commits `3c3aab8`, `6205b38`, `4f9dd40`, `586864f`):
+
+| Befund | Jetzt |
+|---|---|
+| Eine unlesbare Antwort wurde kostenlos und bis zur Rundengrenze wiederholt | Höchstens zwei Wiederholungen in Folge; jede gescheiterte Runde wird vorsichtig hoch gezählt |
+| Eine pausierte Runde übersprang die Kostenprüfung | Runden, Kosten und Zeit werden am Anfang jeder Runde geprüft |
+| Nach dem Ausweichen auf ein anderes Modell galten die Kosten als unbekannt und die Grenze war aus | Preise für die Ausweichmodelle; alle Versuche aus `usage.iterations` zählen; ein Modell ohne Preis wird für die Grenze mit dem höchsten Preis der Tabelle gerechnet, ausgewiesen bleibt „unbekannt“ (`TaskResult.cost_unknown`) |
+| Zwischenspeicher falsch bepreist | Schreiben zum 1,25-Fachen, Lesen zum 0,1-Fachen des Eingabepreises |
+| Zeitgrenze galt nicht zwischen den Werkzeugaufrufen einer Runde; das SDK wiederholte von selbst | Prüfung vor jedem Aufruf; `max_retries=0` |
+| Ohne eigenen Schlüssel hätte das OpenAI-SDK `OPENAI_API_KEY` an einen fremden Endpunkt geschickt | Ohne eigenen Schlüssel wird kein Client gebaut |
+| `extra` aus den Einstellungen ging ungeprüft in die Anfrage | Nur `temperature`, `top_p`, `max_tokens`, `seed`, `extra_body` |
+
+Beide API-Adapter haben `has_key` (wahr, wenn ein eigener Schlüssel gesetzt ist); der Schlüssel selbst ist von außen
+nicht lesbar. Für Mistral steht kein Preis in `models.yaml`: Die Grenze rechnet dort mit dem höchsten Preis der
+Tabelle und hält Läufe eher zu früh an, bis die echten Preise eingetragen sind (Task 8).
+
+---
+
 ### Task 7: Einstellungen, Anbieter wählen, `doctor`
 
 **Files:**
@@ -1684,8 +1716,8 @@ def test_registry_builds_every_provider_with_its_settings(monkeypatch):
     made = {pid: registry.make(pid, cfg, overrides) for pid in registry.IDS}
     assert [p.id for p in made.values()] == list(registry.IDS) == ["claude_cli", "vibe_cli", "api_anthropic", "api_openai"]
     assert made["claude_cli"].personal_account is False and made["claude_cli"].overrides == overrides
-    assert made["api_openai"].base_url == "https://x.example/v1" and made["api_openai"].api_key == "m"
-    assert made["api_anthropic"].api_key is None       # no key in the environment: the SDK resolves its own credentials
+    assert made["api_openai"].base_url == "https://x.example/v1" and made["api_openai"].has_key
+    assert not made["api_anthropic"].has_key           # no key in the environment: the SDK resolves its own credentials
 
 
 def test_doctor_lists_every_provider(monkeypatch, capsys):
@@ -2002,6 +2034,29 @@ python -m bam_app doctor --try api_openai
 ```
 
 Erwartet: jeweils „besteht den Probelauf“. Meldet `doctor` für Mistral „Modell unbekannt“, die Kennung in `providers/models.yaml` auf einen Namen aus der Modellliste des Endpunkts ändern (`mistral-small-latest` ist aus der Dokumentation abgeleitet, nicht gemessen). Lehnt die Anthropic-API ein Feld ab (`fallbacks`, `eager_input_streaming`, `cache_control`), steht der Feldname in der Fehlermeldung: das Feld in `_request` entfernen, den zugehörigen Test anpassen, hier vermerken.
+
+- [ ] **Step 6b: Was der erste echte Lauf der API-Anbieter klären muss**
+
+Die Tests laufen gegen nachgebaute Clients, die jeden Parameter annehmen. Gegen die echten SDKs und Dienste ist noch
+nichts gelaufen. Beim ersten Lauf prüfen und hier eintragen:
+
+Anthropic:
+1. Nimmt die installierte Fassung von `anthropic` die Anfrage an (`beta.messages.stream` mit `betas` und `fallbacks`,
+   `thinking`, `output_config`, `cache_control` auf oberster Ebene, `eager_input_streaming` je Werkzeug)? Eine
+   Mindestfassung in `pyproject.toml` festlegen.
+2. Geht die zweite Runde durch (zurückgeschickte Denk- und Werkzeugblöcke unverändert)?
+3. Welche Zählfelder sind gefüllt: die beiden Felder des Zwischenspeichers, `usage.iterations`, `response.model`?
+4. Wie sehen ein fehlender Schlüssel, eine zu lange Unterhaltung (HTTP 413 oder 400) und eine Zeitüberschreitung aus,
+   und was liest die Person dann?
+5. Stimmen die Preise in `models.yaml` mit der Preisliste (auch die der beiden Ausweichmodelle)?
+
+OpenAI-kompatibel (Mistral, interner Endpunkt):
+6. Sendet das SDK `OPENAI_ORG_ID` oder `OPENAI_PROJECT_ID` aus der Umgebung an den Endpunkt? Wenn ja, im Adapter
+   unterbinden.
+7. Nimmt der Endpunkt das Nachrichtenformat an (Antwort des Modells mit `tool_calls` und leerem Inhalt, je Aufruf eine
+   `tool`-Nachricht, mehrere Aufrufe in einer Runde), und welche `finish_reason`-Werte kommen?
+8. Enthält `models.list()` die Kennungen aus `models.yaml`? Die Mistral-Preise aus der Preisliste eintragen.
+9. Hält die Zeitgrenze bei einem Server, der langsam antwortet (dieser Adapter streamt nicht)?
 
 - [ ] **Step 7: Eine echte Aufgabe des Ablaufs**
 
