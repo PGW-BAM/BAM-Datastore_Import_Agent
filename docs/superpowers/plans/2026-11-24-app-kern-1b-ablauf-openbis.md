@@ -699,7 +699,6 @@ from bam_app.workspace import Workspace
 
 NEW = "neu"
 HEAD = "| Element | Art | Beleg | Auf der Instanz | Bemerkung |\n|---|---|---|---|---|\n"
-REUSE_ONLY = "# Abgleich\n\n## NUTZEN\n\n" + HEAD + "| `EXPERIMENTAL_STEP` | Typ | bam_masterdata/datamodel/v0/object_types.py:235 | vorhanden | |\n\n## Zusammenfassung\n\nNUTZEN 1\n"
 
 
 def gap_report(design: dict) -> str:
@@ -708,6 +707,23 @@ def gap_report(design: dict) -> str:
     return ("# Abgleich\n\n## NUTZEN\n\n" + HEAD
             + "| `EXPERIMENTAL_STEP` | Typ | bam_masterdata/datamodel/v0/object_types.py:235 | vorhanden | |\n\n"
             + "## NEU\n\n" + HEAD + "\n".join(rows) + f"\n\n## Zusammenfassung\n\nNUTZEN 1, NEU {len(rows)}\n")
+
+
+def reuse_only(design: dict) -> str:
+    """A report in which everything is found in the standard: nothing to request."""
+    rows = [f"| `{x['code']}` | {kind} | bam_masterdata/datamodel/v0/object_types.py:1 | vorhanden | |"
+            for kind, key in (("Typ", "object_types"), ("Vokabular", "vocabularies")) for x in design[key]]
+    return "# Abgleich
+
+## NUTZEN
+
+" + HEAD + "
+".join(rows) + f"
+
+## Zusammenfassung
+
+NUTZEN {len(rows)}
+"
 
 
 class Script:
@@ -993,7 +1009,8 @@ def _task(f: Flow, task_id: str, **kw) -> Stop | None:
     if res.ok:
         return None
     return Stop("fehler", "\n".join(res.errors),
-                data={"task": task_id, "provider_error": res.provider_error.value if res.provider_error else None})
+                data={"task": task_id, "provider_error": res.provider_error.value if res.provider_error else None,
+                      "setup_problem": res.setup_problem})
 
 
 def _page(f: Flow, gate: str, text: str) -> Stop:
@@ -1526,10 +1543,9 @@ def test_designing_anew_despite_an_earlier_project_is_recorded(root, openbis):
 
 def test_nothing_to_request_skips_request_and_delivery(root, openbis):
     ws = kit.new_project(root)
-    flow = kit.make_flow(root, script=kit.Script(ws.project_dir("synthese"), gap=kit.REUSE_ONLY), session=kit.session(root, openbis))
     design = json.loads((ws.project_dir("synthese") / "design.json").read_text(encoding="utf-8"))
-    codes = " ".join(f"`{x['code']}`" for key in ("object_types", "vocabularies") for x in design[key])
-    flow.ctx.provider.handler.gap = kit.REUSE_ONLY.replace("## Zusammenfassung", f"Auch geprüft: {codes}\n\n## Zusammenfassung")
+    script = kit.Script(ws.project_dir("synthese"), gap=kit.reuse_only(design))     # every code is found in the standard
+    flow = kit.make_flow(root, script=script, session=kit.session(root, openbis))
     stop = kit.drive(flow, stop_at="E")
     s = flow.ctx.state
     assert stop.gate == "E" and s.gate("C") == "entfällt" and s.gate("D") == "entfällt"
@@ -1685,7 +1701,7 @@ def test_no_catalog_and_no_github_stops_at_step_one(root):
 - [ ] **Step 2: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps_cases.py -q`
-Expected: `15 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Zwei Stellen verdienen dabei einen zweiten Blick: `test_nothing_to_request_skips_request_and_delivery` (der Prüfer verlangt, dass jeder Typ aus `design.json` im Abgleich genannt ist, deshalb ergänzt der Test die Codes) und `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
+Expected: `15 passed`. Scheitert ein Test, den Fehler in `app/bam_app/steps.py` beheben und nicht den Test anpassen. Eine Stelle verdient dabei einen zweiten Blick: `test_missing_type_on_the_instance_waits_for_the_admin` (setzt voraus, dass `FakeOpenBIS.types` den Typ unter genau diesem Code führt).
 
 - [ ] **Step 3: Commit**
 

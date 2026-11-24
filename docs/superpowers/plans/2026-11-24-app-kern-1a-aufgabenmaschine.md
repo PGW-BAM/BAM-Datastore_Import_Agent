@@ -2016,6 +2016,18 @@ def test_extra_inputs_and_repo_files(root, name):
     assert (inp / "bausteine.json").read_text(encoding="utf-8").startswith("{") and (inp / "notiz.md").read_text(encoding="utf-8") == "Hinweis"
 
 
+def test_check_that_cannot_run_is_not_sent_back_to_the_ai(root, name):
+    from bam_app.validators import NotCheckable
+
+    def check(d):
+        raise NotCheckable("bam-masterdata ist nicht eingerichtet")
+
+    ctx = make_ctx(root, name, writes("ok"))
+    res = run_task(ctx, TaskSpec(id="prd", inputs=(), outputs=("note.md",), check=check))
+    assert not res.ok and res.setup_problem and res.runs == 1 and res.errors == ["bam-masterdata ist nicht eingerichtet"]
+    assert not (ctx.pdir / "note.md").exists()
+
+
 def test_provider_not_allowed_by_the_division(root, name):
     from bam_app.profile import Profile
 
@@ -2048,7 +2060,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import backend, tiers
+from . import backend, tiers, validators
 from . import profile as profiles
 from .providers.base import Provider, ProviderError, Task
 from .state import State
@@ -2101,6 +2113,7 @@ class TaskResult:
     errors: list[str] = field(default_factory=list)
     provider_error: ProviderError | None = None
     hints: list[dict] = field(default_factory=list)
+    setup_problem: bool = False     # the check could not run at all: not the AI's fault, no correction run
     runs: int = 0
     cost: float = 0.0
     workdirs: list[Path] = field(default_factory=list)
@@ -2238,7 +2251,12 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
     while True:
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
-        errors = errors or spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+        if not errors:
+            try:
+                errors = spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+            except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
+                res.errors, res.setup_problem = [str(e)], True
+                return res
         if not errors:
             break
         if fixes == MAX_FIXES:
@@ -2263,7 +2281,7 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks.py -q`
-Expected: `11 passed`
+Expected: `12 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2390,7 +2408,7 @@ ersetzen durch
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks_split.py app/tests/test_tasks.py -q`
-Expected: `15 passed`
+Expected: `16 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2510,12 +2528,6 @@ Expected: `test_no_review_in_small_projects` besteht, die übrigen fünf FAIL (z
 
 - [ ] **Step 3: Implementieren**
 
-In `app/bam_app/tasks.py` den Import erweitern:
-
-```python
-from . import backend, tiers, validators
-```
-
 Nach `_run_once` einfügen:
 
 ```python
@@ -2550,7 +2562,12 @@ In `run_task` diese Zeilen
     while True:
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
-        errors = errors or spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+        if not errors:
+            try:
+                errors = spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+            except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
+                res.errors, res.setup_problem = [str(e)], True
+                return res
         if not errors:
             break
 ```
@@ -2562,7 +2579,12 @@ ersetzen durch
     while True:
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
-        errors = errors or spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+        if not errors:
+            try:
+                errors = spec.check(RunDirs(pdir=ctx.pdir, work=final.parent, out=final))
+            except validators.NotCheckable as e:      # the check itself cannot run: no correction run can help
+                res.errors, res.setup_problem = [str(e)], True
+                return res
         if not errors and not reviewed and tiers.needs_review(spec.id, size):
             reviewed = True   # once per task: after a correction only the deterministic checks run again
             verdict = _review(ctx, spec, final, tier, size, res)
@@ -2583,7 +2605,7 @@ und am Ende von `run_task` vor `ctx.state.log(...)` einfügen:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_tasks_review.py app/tests/test_tasks_split.py app/tests/test_tasks.py -q`
-Expected: `21 passed`
+Expected: `22 passed`
 
 - [ ] **Step 5: Commit**
 
