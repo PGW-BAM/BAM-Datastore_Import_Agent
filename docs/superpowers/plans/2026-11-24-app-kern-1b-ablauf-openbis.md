@@ -713,17 +713,7 @@ def reuse_only(design: dict) -> str:
     """A report in which everything is found in the standard: nothing to request."""
     rows = [f"| `{x['code']}` | {kind} | bam_masterdata/datamodel/v0/object_types.py:1 | vorhanden | |"
             for kind, key in (("Typ", "object_types"), ("Vokabular", "vocabularies")) for x in design[key]]
-    return "# Abgleich
-
-## NUTZEN
-
-" + HEAD + "
-".join(rows) + f"
-
-## Zusammenfassung
-
-NUTZEN {len(rows)}
-"
+    return "# Abgleich\n\n## NUTZEN\n\n" + HEAD + "\n".join(rows) + f"\n\n## Zusammenfassung\n\nNUTZEN {len(rows)}\n"
 
 
 class Script:
