@@ -2141,12 +2141,17 @@ def test_check_that_cannot_run_is_not_sent_back_to_the_ai(root, name):
 
 
 def test_provider_not_allowed_by_the_division(root, name):
-    from bam_app.profile import Profile
+    from bam_app.profile import ProviderRule
 
     ctx = make_ctx(root, name, writes("ok"))
-    ctx.profile = Profile(path=root / "p.yaml", data={"llm": {"binding": True, "allowed": ["api_openai"]}})
+    ctx.rule = ProviderRule(allowed=frozenset({"api_openai"}))
     res = run_task(ctx, SPEC)
-    assert not res.ok and res.runs == 0 and "nicht zu" in res.errors[0]
+    assert not res.ok and res.runs == 0 and "nicht zu" in res.errors[0] and not res.setup_problem
+    ctx.rule = ProviderRule(problem="Ein Fachbereichsprofil ist nicht lesbar (x.yaml).")
+    res = run_task(ctx, SPEC)
+    assert not res.ok and res.runs == 0 and res.setup_problem and "x.yaml" in res.errors[0]
+    ctx.rule = ProviderRule(allowed=frozenset({"fake"}))
+    assert run_task(ctx, SPEC).ok
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -2211,7 +2216,8 @@ class Ctx:
     name: str
     provider: Provider
     state: State
-    profile: profiles.Profile | None = None
+    profile: profiles.Profile | None = None           # recommendations and glossary for the instructions
+    rule: profiles.ProviderRule | None = None         # which providers the division allows (profiles.provider_rule)
     on_event: Callable | None = None
 
     @property
@@ -2359,7 +2365,10 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
 
 def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str | None = None) -> TaskResult:
     res = TaskResult()
-    if not profiles.provider_allowed(ctx.profile, ctx.provider.id):
+    if ctx.rule is not None and ctx.rule.problem:      # the rule cannot be determined: fail closed, and say why
+        res.errors, res.setup_problem = [ctx.rule.problem], True
+        return res
+    if ctx.rule is not None and not ctx.rule.permits(ctx.provider.id):
         res.errors = [f"Der Fachbereich lässt den KI-Anbieter „{ctx.provider.id}“ nicht zu."]
         return res
     size = (ctx.state.data.get("size") or {}).get("class", "klein")

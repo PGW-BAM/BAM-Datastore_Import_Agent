@@ -980,7 +980,8 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
     pdir = ws.project_dir(name)
     s = State.load(pdir) or State.new(pdir)
     division = ws.load(name)["cfg"].get("division", "")
-    ctx = tasks.Ctx(ws=ws, name=name, provider=provider, state=s, profile=profiles.for_division(ws, division))
+    ctx = tasks.Ctx(ws=ws, name=name, provider=provider, state=s, profile=profiles.for_division(ws, division),
+                    rule=profiles.provider_rule(ws, division))
     # where each step stands inside; projects taken over from variant 2 start from what is already done
     s.data.setdefault("interview", {"round": 0, "pending": False, "done": _done(s, 2)})
     s.data.setdefault("design", {"done": _done(s, 4)})
