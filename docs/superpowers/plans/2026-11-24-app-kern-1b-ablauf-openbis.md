@@ -1984,6 +1984,32 @@ git commit -m "app tests: change requests, stale approvals, precedents, rights, 
 
 ---
 
+### Nacharbeit zu Task 4 bis 6 (nach der Qualitätsprüfung)
+
+Der Code der Tasks 4 bis 6 lief unverändert, die Qualitätsprüfung hat aber mit dem Test-Baukasten zwei kritische und
+mehrere wichtige Fehler im Ablauf nachgestellt. `steps.py` wurde überarbeitet (Commit `ff5a517`).
+**Maßgeblich ist die Datei im Repository, nicht mehr der Codeblock von Task 5.**
+
+| Befund | Jetzt |
+|---|---|
+| Die Bestätigung vor dem Anlegen blieb gesetzt, wenn der Durchlauf danach vorher anhielt; ein späteres Anlegen lief dann ohne Rückfrage | `advance()` verbraucht die Bestätigung an seinem Anfang: Sie gilt nur für den unmittelbar folgenden Durchlauf |
+| Prüfpunkt E ließ sich freigeben, bevor der zugehörige Trockenlauf gezeigt war | Jeder Trockenlauf verwirft eine frühere Freigabe von E |
+| `decide` war nicht an das gebunden, was gezeigt wurde (D ohne Link, B vor der Überarbeitung, Doppelklick nach Änderungswunsch) | Jede Prüfseite hält den Stand ihrer Dateien fest (`state.data["shown"]`); `decide` nimmt eine Antwort nur dafür an. D geht nur über `sent()` |
+| Eine Lücke, die die Person auf der Instanz behebt, wurde nie wieder geprüft | Scheitert die Freigabe von E an Lücken, wiederholt der nächste Durchlauf den Trockenlauf |
+| Senden ohne Prüfung des Standards, wenn der Ablauf ohne `refresh_standard` lief | Die 24-Stunden-Regel gilt immer |
+| `choose_precedent` nahm jedes Projekt | Nur Projekte, die `profiles.precedents` anbietet |
+| Kaputte Dateien ließen `advance()` abstürzen, ohne zu speichern | `advance()` wirft nicht; ein Halt „fehler“ nennt die Datei (`steps.Unreadable`); gespeichert wird immer |
+| Ein Merker sagte „fertig“, obwohl die Datei fehlte | Fehlt die Datei, wird das Ergebnis neu erzeugt |
+
+Für den Test-Baukasten: Ein Ablauf ohne `refresh_standard` gilt in `kit.make_flow` als frisch geprüft. Die Tests der
+Regeln stehen in `app/tests/test_steps_guards.py`.
+
+Für Baustufe 2 (Oberfläche): `answer_round`, `choose_precedent`, `decide` und `sent` schreiben Dateien und den Status
+außerhalb von `advance()`. Der Status wird einmal in `open_flow` geladen. Ein Server braucht deshalb eine Sperre je
+Ablauf (oder einen Arbeiter, über den alle Aufrufe laufen) und lädt den Status bei jeder Anfrage neu.
+
+---
+
 ### Task 7: Terminal-Bedienung `cli.py` und `__main__.py`
 
 **Files:**
@@ -2138,7 +2164,11 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
             for q in stop.data["fragen"]:
                 hint = f" (Vorschlag: {q['vorschlag']})" if q.get("vorschlag") else ""
                 answers[q["id"]] = ask(f"{q['frage']}{hint}\n> ")
-            steps.answer_round(f, answers)
+            try:
+                steps.answer_round(f, answers)
+            except steps.NotReady as e:      # the round's file cannot be read
+                say(str(e))
+                return 1
         elif stop.kind == "freigabe":
             say(f"Prüfseite: {stop.page}")
             text = ask(f"„{stop.gate} freigegeben“ oder Ihre Änderungen:\n> ")
@@ -2157,9 +2187,14 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
             pick = ask("Nummer zum Übernehmen oder „n“ für neu entwerfen:\n> ").strip().lower()
             if pick.isdigit() and 1 <= int(pick) <= len(found):
                 note = ask("Was soll anders sein? (leer = unverändert übernehmen)\n> ").strip()
-                steps.choose_precedent(f, found[int(pick) - 1]["project"], "adapt" if note else "adopt", note)
+                choice = (found[int(pick) - 1]["project"], "adapt" if note else "adopt", note)
             else:
-                steps.choose_precedent(f, None, "new", ask("Kurze Begründung:\n> ").strip())
+                choice = (None, "new", ask("Kurze Begründung:\n> ").strip())
+            try:
+                steps.choose_precedent(f, *choice)
+            except ValueError as e:          # the project is no longer on offer
+                say(str(e))
+                return 1
         elif stop.kind == "senden":
             say(f"Issue-Text: {stop.data['issue']}\nMail: {stop.data['mail']}\nNeues Issue: {stop.data['url']}")
             try:
