@@ -3253,6 +3253,29 @@ git commit -m "docs: point to the app (variant 3)"
 
 ---
 
+### Nacharbeit nach der Gesamtprüfung
+
+Die Gesamtprüfung des Zweigs (alle 15 Tasks) ergab „bereit mit Nacharbeiten“. Maßgeblich ist wieder die Datei im
+Repository. Behoben in den Commits `d3edb6d`, `28dbefb` und `9489ed6`:
+
+| Befund | Jetzt |
+|---|---|
+| Der Importtest lädt Python-Dateien des Anbieters, in einer Umgebung mit Token und Schlüsseln | `validators.declarative` prüft vorher am Syntaxbaum (nur Importe aus `bam_masterdata`, nur Klassen mit Feld-Definitionen); `backend._tool_env` gibt `export_spec` und `checker` eine Umgebung ohne Geheimnisse |
+| `extend.json` hatte keine beschriebene Form und wurde nicht geprüft | Form in `datenmodell.md`, Prüfung in `validators.datamodel` |
+| Unlesbares Gerüst aus dem ersten Teillauf: Absturz oder halbfertige Übernahme | `catalog._design`/`_codes` lesen tolerant; ohne Typen folgt der Teil „Vollständig ausarbeiten“ |
+| Mailentwurf enthält immer `<Name>`, der Prüfer lehnte ihn ab | `<Name>` bleibt wie `<Issue-Link>` für die Person stehen |
+| Anweisung `antragstexte` widersprach sich gegen das erzeugte Issue | Begründungen unter die Abschnitte, Tabellen bleiben unverändert |
+| `structure.json`: falscher Space oder Projektcode, `@file:` auf beliebige Datei | `validators.structure` vergleicht mit `project.yaml` und lässt `@file:` nur auf Dateien des Ergebnisses zu |
+| BOM in Ergebnisdateien | `_clean_out` entfernt es vor den Prüfungen |
+| Gegenprüfung ohne PRD bei `abgleich` und `datenmodell` | `prd.md?` kommt zu den Eingaben der Gegenprüfung |
+| Prüfpunkt A deckte `ablauf.md` nicht ab | `GATE_FILES["A"] = ["prd.md", "ablauf.md"]` |
+
+Offen und bewusst zurückgestellt: `sop_workflow_plan.txt` ist von Prüfpunkt E nicht abgedeckt (braucht „optionale Datei“
+in `State.approve`); die Obergrenze für Teilläufe greift erst nach den Läufen, nicht vorher; eine gescheiterte
+Gegenprüfung lässt die ganze Aufgabe scheitern; Zeile zu `app/` in `AGENTS.md` beschreibt den Zielzustand.
+
+---
+
 ## Abgleich mit der Spezifikation
 
 | Abschnitt der Spezifikation | Wo in diesem Plan |

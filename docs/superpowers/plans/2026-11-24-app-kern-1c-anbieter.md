@@ -1868,7 +1868,8 @@ ersetzen durch
         provider = FakeProvider(replay(a.replay))
     else:
         cfg = settings.load()
-        provider_id = a.provider or ((prof.data.get("llm") or {}).get("default") if prof else None) or cfg["provider"]
+        llm = prof.data.get("llm") if prof else None          # a profile is edited by hand: "llm" may be anything
+        provider_id = a.provider or (llm.get("default") if isinstance(llm, dict) else None) or cfg["provider"]
         provider = registry.make(provider_id, cfg, profiles.model_overrides(prof))
         state = provider.probe()
         if not state.ready:
@@ -1892,7 +1893,7 @@ def test_run_with_an_unknown_provider_is_refused(root):
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_registry.py app/tests/test_cli.py -q`
-Expected: `9 passed`
+Expected: `11 passed`
 
 - [ ] **Step 5: Commit**
 

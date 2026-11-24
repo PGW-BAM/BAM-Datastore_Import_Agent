@@ -209,10 +209,10 @@ Jede KI-Aufgabe läuft gleich ab, egal mit welchem Anbieter:
 | `anforderungen` | `requirements.json` | JSON-Schema |
 | `struktur` | `design.json`, `design.md` | `check_files` (2–4 Varianten, genau eine empfohlen, Namen zweisprachig) |
 | `abgleich` | `gap-report.md` | jede Zeile hat Klasse und Beleg; jeder Typ aus `design.json` kommt vor |
-| `datenmodell` | `datamodel/*.py`, `extend.json` | Importtest (`export_spec`), `checker` ohne Fehler |
-| `antragstexte` | `request/issue.md`, `request/mail.txt` | Pflichtteile vorhanden, kein Platzhalter übrig |
+| `datenmodell` | `datamodel/*.py`, `extend.json` | zuerst: die Dateien enthalten nur Importe aus `bam_masterdata` und Klassen mit Feld-Definitionen, `extend.json` hat die erwartete Form; dann Importtest (`export_spec`), `checker` ohne Fehler |
+| `antragstexte` | `request/issue.md`, `request/mail.txt` | Pflichtteile vorhanden, kein Platzhalter übrig außer `<Issue-Link>` und `<Name>`, die die Person beim Senden einträgt |
 | `nachfrage` | `request/nachfrage.md` | nennt jede fehlende Zeile aus `delivery_check.md` |
-| `objektliste` | `structure.json` | `check_files`, `openbis_bridge.validate_structure`, `check` gegen das Inventar |
+| `objektliste` | `structure.json` | Space und Projekt wie in `project.yaml`; `@file:` nur auf Dateien des Ergebnisses; `check_files`, `openbis_bridge.validate_structure`, `check` gegen das Inventar |
 | `gegenpruefung` (nur nach 5.1) | `befunde.json` | JSON-Schema; jeder Befund hat Art, Fundstelle und Regel |
 
 Für `runde.json`, `requirements.json` und `befunde.json` kommen drei neue Schemas nach `schemas/`
@@ -220,7 +220,15 @@ Für `runde.json`, `requirements.json` und `befunde.json` kommen drei neue Schem
 mit den Klassen NUTZEN, ERWEITERN, NEU, NACHZIEHEN und GERÄT FEHLT.
 
 Die Protokolle jedes Laufs bleiben unter `.work/` liegen (Eingaben, Ausgaben, Kosten, Fehlermeldung). `.work/` steht in
-`.gitignore`.
+`.gitignore`; für einen eigenen Arbeitsordner legt die App beim ersten Projekt eine `.gitignore` an.
+
+**Der Arbeitsordner eines Laufs ist nicht vertrauenswürdig.** Was ein Anbieter dort hinterlässt, behandelt die App wie
+fremde Eingaben: Sie folgt dort keiner Verknüpfung (symbolischer Link, Windows-Junction), verwirft harte Links, übernimmt nur die
+Dateinamen, die die Aufgabe nennt, und baut die Eingaben einer Gegenprüfung neu aus den Quellen auf. Der Importtest der
+Aufgabe `datenmodell` lädt Python-Dateien des Anbieters; deshalb prüft die App vorher am Syntaxbaum, dass darin nichts
+Ausführbares steht, und gibt den Hilfsprogrammen, die die Dateien laden, eine Umgebung ohne Tokens, Schlüssel und
+Passwörter. Die Übernahme ins Projekt geschieht ganz oder gar nicht; scheitert sie, steht das Projekt wie vorher, oder die
+Meldung nennt genau, was liegen blieb.
 
 ### 5.1 Aufwand nach Komplexität
 

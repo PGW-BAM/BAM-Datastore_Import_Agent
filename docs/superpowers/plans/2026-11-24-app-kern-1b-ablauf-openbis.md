@@ -778,6 +778,9 @@ class Script:
     def objektliste(self, task):
         self._copy(task, "structure.json")
 
+    def gegenpruefung(self, task):          # medium and large projects get a review run; this one finds nothing
+        self._write(task, "befunde.json", json.dumps({"befunde": []}))
+
 
 def new_project(root: Path, done: str = "synthese", name: str = NEW) -> Workspace:
     """A fresh project with the same openBIS settings as the finished one."""
@@ -897,6 +900,39 @@ def test_without_a_session_the_flow_asks_for_openbis(root):
     stop = kit.drive(flow, stop_at="openbis")
     assert stop.kind == "openbis" and stop.data["action"] == "lesen" and stop.data["instance"].startswith("https://")
     assert flow.ctx.state.gate("A") == "freigegeben" and steps._done(flow.ctx.state, 2)
+
+def test_changed_prd_after_approval_redoes_what_was_made_from_it(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    assert kit.drive(flow, stop_at="E").gate == "E"
+    s, p = flow.ctx.state, flow.ctx.pdir
+    calls = len(flow.ctx.provider.calls)
+    with (p / "prd.md").open("a", encoding="utf-8") as f:
+        f.write("\nNachtrag: Schritt 06 Lagerung.\n")
+    stop = steps.advance(flow)
+    assert stop.gate == "A" and s.gate("B") == "offen" and s.gate("E") == "offen"
+    assert not (p / "requirements.json").exists() and "size" not in s.data
+    assert steps.decide(flow, "A", "A freigegeben") is None
+    assert steps.advance(flow).gate == "B"
+    again = flow.ctx.provider.calls[calls:]
+    assert [task.id for task in again] == ["anforderungen", "struktur"]
+    assert "geändert" in (again[-1].inp / "feedback.md").read_text(encoding="utf-8")    # revised, not designed from scratch
+    assert any("Schritt 4 wird wiederholt" in e["text"] for e in s.data["log"])
+
+
+def test_changed_structure_redoes_comparison_request_and_objects(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    assert kit.drive(flow, stop_at="E").gate == "E"
+    s, p = flow.ctx.state, flow.ctx.pdir
+    design = json.loads((p / "design.json").read_text(encoding="utf-8"))
+    design["section_names_de"] = {**design.get("section_names_de", {}), "Extra": "Zusatz"}
+    (p / "design.json").write_text(json.dumps(design, ensure_ascii=False, indent=1), encoding="utf-8")
+    stop = steps.advance(flow)
+    assert stop.gate == "B"                                      # the approval of the structure no longer counts
+    assert s.gate("C") == "offen" and s.gate("D") == "offen" and s.gate("E") == "offen"
+    assert not s.data["request"]["built"] and not s.data["build"]["structure"]
+    assert not any(steps._done(s, n) for n in (4, 5, 6, 7, 8))
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -927,12 +963,16 @@ from . import backend, openbis, sizing, standard, tasks, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
-from .state import GATES, State, is_approval
+from .state import GATES, State, is_approval, sha
 from .workspace import Workspace
 
 VIEW = {"A": "prd", "B": "struktur", "C": "antrag", "E": "trockenlauf"}
 REDO = {"A": "prd", "B": "struktur", "C": "abgleich", "E": "objektliste"}   # task that takes a change request
 GATE_STEP = {"A": 2, "B": 4, "C": 6, "D": 6, "E": 8}
+# what the result of a step was made from; when one of these files changes later, the step is done again
+SOURCES = {4: ("prd.md", "ablauf.md"), 5: ("design.json",), 6: ("design.json", "gap-report.md"), 8: ("design.json", "prd.md")}
+PRD_CHANGED = ("Die Anforderungen (in/prd.md, in/ablauf.md, in/requirements.json) wurden nach der letzten Freigabe geändert. "
+               "Passen Sie die Struktur an den neuen Stand an und ändern Sie nur, was dafür nötig ist.")
 ISSUES = "https://github.com/BAMresearch/bam-masterdata/issues/"
 FIRST_ROUND = {"fertig": False, "schritt": "Ablauf in eigenen Worten", "verstanden": "", "fragen": [{
     "id": "ablauf",
@@ -968,7 +1008,7 @@ def _done(s: State, n: int) -> bool:
 
 
 def _read(path: Path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))     # like the validators: a BOM is tolerated
 
 
 def _newest(pdir: Path, kind: str) -> dict | None:
@@ -988,6 +1028,7 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
     s.data.setdefault("design", {"done": _done(s, 4)})
     s.data.setdefault("request", {"built": _done(s, 6)})
     s.data.setdefault("build", {"structure": (pdir / "structure.json").is_file(), "dryrun": False})
+    s.data.setdefault("made_from", {})        # see steps.SOURCES; empty for projects taken over from variant 2
     s.data["provider"] = {"id": provider.id}
     return Flow(ctx=ctx, user=user, session=session, refresh_standard=refresh_standard)
 
@@ -1081,6 +1122,46 @@ def _reopen_stale(f: Flow) -> None:
             s.data["steps"].pop(str(GATE_STEP[gate]), None)
             if gate == "E":
                 s.data["build"]["dryrun"] = False
+
+
+def _made(f: Flow, step: int) -> None:
+    """Remember what the result of a step was made from."""
+    p = f.ctx.pdir
+    f.ctx.state.data["made_from"][str(step)] = {rel: sha(p / rel) for rel in SOURCES[step] if (p / rel).is_file()}
+
+
+def _follow_sources(f: Flow) -> None:
+    """A step whose sources changed since its result was made is done again, with its checkpoints.
+
+    This is what carries a change down the chain: a new PRD gives new requirements and a revised structure, a
+    changed structure gives a new comparison, a new request and a new list of objects. Without it, a re-approved
+    checkpoint would let the later steps go on with results made from the old state.
+    """
+    s, p = f.ctx.state, f.ctx.pdir
+    made = s.data["made_from"]
+    for step in (4, 5, 6, 8):
+        was = made.get(str(step))
+        if not was:
+            continue
+        changed = [rel for rel, h in was.items() if not (p / rel).is_file() or sha(p / rel) != h]
+        if not changed:
+            continue
+        del made[str(step)]
+        s.log(f"Schritt {step} wird wiederholt: {', '.join(changed)} geändert")
+        s.data["steps"].pop(str(step), None)
+        if step == 4:
+            (p / "requirements.json").unlink(missing_ok=True)      # derived from the PRD, never approved by a person
+            s.data.pop("size", None)
+            s.data["design"] = {"done": False, "revise": (p / "design.json").is_file()}
+            s.data["gates"].pop("B", None)
+        elif step == 6:
+            s.data["request"] = {"built": False}
+            s.data["steps"].pop("7", None)
+            for gate in ("C", "D"):
+                s.data["gates"].pop(gate, None)
+        elif step == 8:
+            s.data["build"] = {"structure": False, "dryrun": False}
+            s.data["gates"].pop("E", None)
 
 
 # --------------------------------------------------------------------------------------------
@@ -1191,10 +1272,12 @@ def _s4(f: Flow) -> Stop | None:
         extra["vorprojekt/design.json"] = f.ctx.ws.project_dir(pre["project"]) / "design.json"
         extra["vorprojekt/hinweis.md"] = f"Vorprojekt: {pre['project']}. " + (
             "Die Struktur unverändert auf den neuen Ablauf übertragen." if pre["mode"] == "adopt" else f"Anpassen: {pre['note']}")
-    stop = _task(f, "struktur", extra=extra)
+    revise = bool(s.data["design"].get("revise")) and (p / "design.json").is_file()
+    stop = _task(f, "struktur", extra=extra, feedback=PRD_CHANGED if revise else None)   # revise what is there
     if stop:
         return stop
-    s.data["design"]["done"] = True
+    s.data["design"] = {"done": True}
+    _made(f, 4)
     return _page(f, "B", question)
 
 
@@ -1207,6 +1290,7 @@ def _s5(f: Flow) -> Stop | None:
     stop = _task(f, "abgleich", extra={"bausteine.json": profiles.building_blocks(f.ctx.ws, _division(f), exclude=f.ctx.name)})
     if stop:
         return stop
+    _made(f, 5)
     text = report.read_text(encoding="utf-8")
     if before is not None and text != before:      # a repeated run with another result: the request is built again
         s.data["request"] = {"built": False}
@@ -1242,6 +1326,7 @@ def _s6(f: Flow) -> Stop | None:
         if stop:
             return stop
         s.data["request"]["built"] = True
+        _made(f, 6)
     if s.gate("C") != "freigegeben":
         return _page(f, "C", "Bitte prüfen Sie den Antrag: Ist jedes neue Element wirklich neu, oder reicht ein vorhandenes?")
     if s.gate("D") != "freigegeben":
@@ -1309,6 +1394,7 @@ def _s8(f: Flow) -> Stop | None:
         if stop:
             return stop
         b.update(structure=True, dryrun=False)
+        _made(f, 8)
     if not b["dryrun"]:
         if f.session is None:
             return _need_session(f, "trockenlauf", "Bitte melden Sie sich an openBIS an. Der Trockenlauf zeigt, was angelegt würde, und ändert nichts.")
@@ -1342,6 +1428,7 @@ def _s8(f: Flow) -> Stop | None:
 
 def advance(f: Flow) -> Stop:
     _reopen_stale(f)
+    _follow_sources(f)
     stop = None
     for step in (_s1, _s2, _s3, _s4, _s5, _s6, _s7, _s8):
         stop = step(f)
@@ -1447,7 +1534,7 @@ def sent(f: Flow, link: str) -> None:
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_steps.py app/tests/test_kit.py -q`
-Expected: `5 passed`. Hält `test_whole_workflow_without_network` mit `fehler` an, steht in `stop.text`, welches Werkzeug oder welcher Prüfer widersprochen hat; die Abspiel-KI in `kit.py` muss dann für diese Aufgabe eine Datei mehr oder anders liefern.
+Expected: `7 passed`. Hält `test_whole_workflow_without_network` mit `fehler` an, steht in `stop.text`, welches Werkzeug oder welcher Prüfer widersprochen hat; die Abspiel-KI in `kit.py` muss dann für diese Aufgabe eine Datei mehr oder anders liefern.
 
 - [ ] **Step 5: Commit**
 
@@ -1771,6 +1858,30 @@ def test_new_command_creates_a_project(root, capsys):
 def test_run_without_a_provider_explains_what_is_missing(root, capsys):
     assert main(["--workspace", str(root), "run", "synthese"]) == 2
     assert "--replay" in capsys.readouterr().out
+
+def test_size_command_moves_the_class_and_records_the_deviation(root, capsys):
+    from bam_app.state import State
+
+    pdir = root / "projects" / "synthese"
+    s = State.load(pdir) or State.new(pdir)
+    s.data["size"] = {"class": "klein", "measured": "klein", "set_by": "app"}
+    s.save()
+    assert main(["--workspace", str(root), "size", "synthese", "größer", "--reason", "viele Varianten"]) == 0
+    s = State.load(pdir)
+    assert s.data["size"]["class"] == "mittel" and s.data["size"]["set_by"] == "person"
+    assert s.data["deviations"][-1]["chosen"] == "mittel" and s.data["deviations"][-1]["reason"] == "viele Varianten"
+    assert main(["--workspace", str(root), "size", "synthese", "größer", "--reason", "noch mehr"]) == 2
+    assert State.load(pdir).data["size"]["class"] == "mittel" and "eine Klasse" in capsys.readouterr().out
+
+
+def test_a_workspace_gets_an_ignore_file_once(tmp_path):
+    from bam_app.__main__ import ensure_ignore
+
+    ensure_ignore(tmp_path)
+    assert ".work/" in (tmp_path / ".gitignore").read_text(encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("eigene Regeln\n", encoding="utf-8")
+    ensure_ignore(tmp_path)
+    assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == "eigene Regeln\n"
 ```
 
 - [ ] **Step 2: Test laufen lassen, er muss scheitern**
@@ -1865,10 +1976,11 @@ import os
 import sys
 from pathlib import Path
 
-from . import cli, openbis, standard, steps
+from . import cli, openbis, sizing, standard, steps
 from . import profile as profiles
 from .providers.fake import FakeProvider, replay
-from .workspace import Workspace
+from .state import State
+from .workspace import Locked, Workspace
 
 
 def _login(instance: str) -> openbis.Session:
@@ -1878,6 +1990,44 @@ def _login(instance: str) -> openbis.Session:
     if token:
         return openbis.login(instance, token=token)
     return openbis.login(instance, user=input("Benutzername: "), password=getpass.getpass("Passwort: "))
+
+
+WORKSPACE_IGNORE = ".work/\n.lock\nstatus.json.bak\nstatus.json.tmp\n*.restore\n*.alt\n*.neu\nprojects/.neu-*\n"
+
+
+def ensure_ignore(root: Path) -> None:
+    """A workspace that is a git clone must not commit work folders, locks and leftovers. An existing file is kept."""
+    path = Path(root) / ".gitignore"
+    if not path.exists():
+        path.write_text(WORKSPACE_IGNORE, encoding="utf-8")
+
+
+def _busy(e: Locked) -> int:
+    who = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
+    print(f"Das Projekt wird gerade bearbeitet (von {who.get('user', 'unbekannt')} seit {who.get('since', 'unbekannt')}). "
+          "Bitte später erneut versuchen.")
+    return 3
+
+
+def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
+    """The person moves the measured size class by one (spec 5.1). Recorded as a deviation."""
+    with ws.lock(name, getpass.getuser()):
+        s = State.load(ws.project_dir(name))
+        if s is None or not s.data.get("size"):
+            print("Die Projektgröße wird erst in Schritt 4 gezählt. Vorher lässt sie sich nicht verschieben.")
+            return 2
+        old = s.data["size"]
+        try:
+            new = sizing.adjust(old, -1 if direction == "kleiner" else 1)
+        except ValueError as e:
+            print(str(e))
+            return 2
+        s.data["size"] = new
+        s.deviate("Projektgröße", old["measured"], new["class"], reason)
+        s.log(f"Projektgröße von {old['class']} auf {new['class']} gesetzt: {reason}")
+        s.save()
+    print(f"Projektgröße: {new['class']} (gezählt: {new['measured']})")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -1898,14 +2048,25 @@ def main(argv=None) -> int:
     r.add_argument("name")
     r.add_argument("--replay", type=Path, help="fertige Ergebnisse aus diesem Ordner abspielen statt einer KI (Vorführung)")
     r.add_argument("--offline", action="store_true", help="den Standard nicht von GitHub holen")
+    z = sub.add_parser("size", help="die gezählte Projektgröße um eine Klasse verschieben")
+    z.add_argument("name")
+    z.add_argument("direction", choices=["kleiner", "größer"])
+    z.add_argument("--reason", required=True, help="warum (wird als Abweichung festgehalten)")
     a = ap.parse_args(argv)
     ws = Workspace(a.workspace)
 
     if a.cmd == "new":
         pdir = ws.create_project(a.name, title=a.title, title_en=a.title_en, division=a.division, instance=a.instance,
                                  space=a.space, project=a.project, inventory_projects=a.inventory)
+        ensure_ignore(ws.root)
         print(f"Projekt angelegt: {pdir}\nWeiter mit: python -m bam_app --workspace {a.workspace} run {a.name}")
         return 0
+
+    if a.cmd == "size":
+        try:
+            return _size(ws, a.name, a.direction, a.reason)
+        except Locked as e:
+            return _busy(e)
 
     if a.replay is None:
         print("Echte KI-Anbieter kommen mit Plan 1c. Bis dahin: --replay <Ordner mit fertigen Ergebnissen>.")
@@ -1916,20 +2077,22 @@ def main(argv=None) -> int:
         prof = profiles.for_division(ws, division)
         ref = ((prof.data.get("standard") or {}).get("ref") if prof else None) or "main"
         refresh = lambda: standard.update(ws.root, ref=ref)  # noqa: E731
-    user = getpass.getuser()
-    flow = steps.open_flow(ws, a.name, FakeProvider(replay(a.replay)), user=user, refresh_standard=refresh)
+    user, flow = getpass.getuser(), None
     try:
-        with ws.lock(a.name, user):
+        with ws.lock(a.name, user):       # the state is read inside the lock: nobody else can save in between
+            flow = steps.open_flow(ws, a.name, FakeProvider(replay(a.replay)), user=user, refresh_standard=refresh)
             return cli.loop(flow, login=_login)
+    except Locked as e:
+        return _busy(e)
     finally:
-        if flow.session is not None:
+        if flow is not None and flow.session is not None:
             flow.session.close()
 ```
 
 - [ ] **Step 4: Test laufen lassen**
 
 Run: `python -m pytest app/tests/test_cli.py -q`
-Expected: `4 passed`
+Expected: `6 passed`
 
 - [ ] **Step 5: Commit**
 
