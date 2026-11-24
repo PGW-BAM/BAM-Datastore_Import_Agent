@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -83,6 +84,7 @@ class TaskResult:
     errors: list[str] = field(default_factory=list)
     provider_error: ProviderError | None = None
     hints: list[dict] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)      # for the person, also after a successful run
     setup_problem: bool = False     # the task could not run or be checked or taken over: not the AI's fault
     runs: int = 0
     cost: float = 0.0
@@ -108,6 +110,30 @@ def _remove_link(path) -> None:
         os.rmdir(path)        # junctions and links to folders
     except OSError:
         os.unlink(path)
+
+
+def _delete(path) -> None:
+    """Delete one file, also a read-only one (Windows refuses those). Never called on a link."""
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        os.unlink(path)
+
+
+def _rmtree(folder: Path) -> None:
+    """Remove a folder, also with read-only files in it. Links are not followed and not touched beyond removal."""
+
+    def again(function, path, exc):
+        if _is_link(path):
+            raise exc if isinstance(exc, BaseException) else exc[1]      # onexc passes the exception, onerror exc_info
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=again)
+    else:
+        shutil.rmtree(folder, onerror=again)
 
 
 def _strip_links(folder: Path) -> None:
@@ -165,11 +191,11 @@ def _clean_out(out: Path, writable: tuple[str, ...]) -> None:
                 if not any(os.scandir(entry.path)):
                     os.rmdir(entry.path)
             elif name.casefold() not in wanted or os.lstat(entry.path).st_nlink > 1:
-                os.unlink(entry.path)
+                _delete(entry.path)
             elif name != wanted[name.casefold()]:
                 target = out / wanted[name.casefold()]
                 if _has_exact(target):
-                    os.unlink(entry.path)
+                    _delete(entry.path)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(entry.path, target)
@@ -249,14 +275,14 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
             raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
         dst = work / "in" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(src, dst)
+        shutil.copyfile(src, dst)       # content only: a read-only source must not make a read-only copy
     for rel, content in (extra or {}).items():
         dst = work / "in" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, Path):
             if not content.is_file():
                 raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
-            shutil.copy(content, dst)
+            shutil.copyfile(content, dst)
         else:
             dst.write_text(content if isinstance(content, str) else json.dumps(content, indent=1, ensure_ascii=False),
                            encoding="utf-8")
@@ -300,12 +326,12 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
         for src in _files(seed):        # the last result, so that a correction or a further part edits, not rewrites
             dst = work / "out" / src.relative_to(seed)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(src, dst)
+            shutil.copyfile(src, dst)
     elif seed_project:
         for rel in spec.writable:
             if (ctx.pdir / rel).is_file():
                 (work / "out" / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ctx.pdir / rel, work / "out" / rel)
+                shutil.copyfile(ctx.pdir / rel, work / "out" / rel)
     (work / "AUFGABE.md").write_text(_instructions(ctx, spec, part, work), encoding="utf-8")
     turns, cost, seconds = tiers.limits(tier, size)
     (work / "lauf.json").write_text(json.dumps({"task": spec.id, "part": part.label, "tier": tier, "provider": ctx.provider.id,
@@ -342,9 +368,9 @@ def _check_dirs(ctx: Ctx, final: Path) -> RunDirs:
     if _is_link(scratch):
         _remove_link(scratch)
     elif scratch.is_dir():
-        shutil.rmtree(scratch)
+        _rmtree(scratch)
     elif os.path.lexists(scratch):
-        os.unlink(scratch)
+        _delete(scratch)
     scratch.mkdir()
     return RunDirs(pdir=ctx.pdir, work=final.parent, out=final)
 
@@ -459,14 +485,16 @@ class _Takeover:
         self.done.clear()
         return left
 
-    def finish(self) -> None:
+    def finish(self) -> list[str]:
+        """Delete what was kept for a rollback. Returns the backups that could not be deleted."""
+        left = []
         for _target, backup in self.done:
-            if backup is not None:
+            if backup is not None and os.path.lexists(backup):
                 try:
-                    if os.path.lexists(backup):
-                        _retry(os.unlink, backup)
+                    _retry(_delete, backup)
                 except OSError:
-                    pass       # the next run of the task finds it (_leftovers) and says so
+                    left.append(backup.relative_to(self.pdir).as_posix())
+        return left
 
 
 class _StateFiles:
@@ -488,9 +516,16 @@ class _StateFiles:
                     if os.path.lexists(path):
                         _retry(os.unlink, path)
                 elif not path.is_file() or path.read_bytes() != content:
-                    _retry(path.write_bytes, content)
+                    tmp = path.with_name(n + ".restore")
+                    tmp.write_bytes(content)
+                    _replace(tmp, path)
             except OSError:
                 left.append(n)
+        for n in self.NAMES:
+            try:
+                (self.pdir / (n + ".restore")).unlink(missing_ok=True)
+            except OSError:
+                pass
         try:
             (self.pdir / (STATE_FILE + ".tmp")).unlink(missing_ok=True)
         except OSError:
@@ -616,6 +651,14 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, res
         return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({why}), und das Zurücksetzen ist nicht "
                           f"vollständig gelungen. Bitte prüfen Sie diese Dateien, bevor Sie die Aufgabe wiederholen: "
                           f"{'; '.join(left)}.")
-    take.finish()
     res.ok = True
+    left = take.finish()
+    if left:        # the result is in; say what is in the way of the next run instead of letting it stumble there
+        res.notes.append(f"Das Ergebnis ist übernommen. Der Stand davor ließ sich aber nicht löschen: {', '.join(left)}. "
+                         "Bitte löschen Sie diese Dateien von Hand; vorher lässt sich die Aufgabe nicht wiederholen.")
+        try:
+            ctx.state.log(f"{spec.id}: Stand vor der Übernahme nicht gelöscht: {', '.join(left)}")
+            ctx.state.save()
+        except Exception:  # noqa: BLE001 - the takeover itself is done and recorded
+            pass
     return None

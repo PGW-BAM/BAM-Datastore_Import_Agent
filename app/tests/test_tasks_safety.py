@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import shutil
+import stat
 
 import pytest
 
@@ -310,9 +311,10 @@ def test_b_junction_at_check_with_the_real_validator(root, name):
     dj_before = dj.read_bytes() if dj.exists() else None
     top = {p.name for p in root.iterdir()}
     before = tree(ctx.pdir)
-    run_task(ctx, spec)
+    res = run_task(ctx, spec)
+    assert not res.ok
     assert py.read_bytes() == py_before
-    assert (dj.read_bytes() if dj.exists() else None) in (dj_before, b'{"object_types": [], "vocabularies": [], "variants": [], "EVIL": 1}')
+    assert (dj.read_bytes() if dj.exists() else None) == dj_before
     assert {p.name for p in root.iterdir()} == top
     assert tree(ctx.pdir) - before <= {"design.json", "design.md", "status.json", "STATUS.md"}
 
@@ -375,6 +377,7 @@ def test_e_failing_rollback_says_what_is_left(root, name, monkeypatch):
     assert res.setup_problem and "nichts geändert" not in res.errors[0]
     assert "a.md" in res.errors[0] and "a.md.alt" in res.errors[0]
     assert (ctx.pdir / "b.md").read_text(encoding="utf-8") == "alt b.md"
+    assert (ctx.pdir / "a.md").read_text(encoding="utf-8") == "neu"     # the state the message reports
     assert any("nicht zurückgesetzt" in e["text"] for e in ctx.state.data["log"])
     monkeypatch.setattr(tasks, "_replace", real)
     calls = len(ctx.provider.calls)
@@ -539,3 +542,150 @@ def test_n_has_exact(tmp_path):
     (tmp_path / "Note.md").write_text("x", encoding="utf-8")
     assert not tasks._has_exact(tmp_path / "note.md")
     assert tasks._has_exact(tmp_path / "Note.md")
+
+
+# ---- third pass: read-only files ----------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def writable_again(tmp_path):
+    yield
+    for p in [tmp_path, *tmp_path.rglob("*")]:
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if p.is_dir() else 0))
+        except OSError:
+            pass
+
+
+def readonly(path):
+    os.chmod(path, stat.S_IREAD)
+
+
+A_SPEC = TaskSpec(id="prd", inputs=(), outputs=("a.md",))
+
+
+def writes_a(t, text="neu"):
+    (t.out / "a.md").write_text(text, encoding="utf-8")
+
+
+def test_p_read_only_project_file_is_replaced_cleanly(root, name):
+    ctx = make_ctx(root, name, writes_a)
+    (ctx.pdir / "a.md").write_text("alt", encoding="utf-8")
+    readonly(ctx.pdir / "a.md")
+    res = run_task(ctx, A_SPEC)
+    assert res.ok and (ctx.pdir / "a.md").read_text(encoding="utf-8") == "neu"
+    assert not (ctx.pdir / "a.md.alt").exists() and res.notes == []
+
+
+def test_q_backup_that_cannot_be_deleted_is_reported(root, name, monkeypatch):
+    ctx = make_ctx(root, name, writes_a)
+    (ctx.pdir / "a.md").write_text("alt", encoding="utf-8")
+    real = tasks._delete
+
+    def stuck(path):
+        if str(path).endswith("a.md.alt"):
+            raise PermissionError("gesperrt")
+        return real(path)
+
+    monkeypatch.setattr(tasks, "_delete", stuck)
+    res = run_task(ctx, A_SPEC)
+    assert res.ok and (ctx.pdir / "a.md").read_text(encoding="utf-8") == "neu" and (ctx.pdir / "a.md.alt").exists()
+    assert len(res.notes) == 1 and "a.md.alt" in res.notes[0] and "übernommen" in res.notes[0]
+    assert any("nicht gelöscht" in e["text"] for e in ctx.state.data["log"])
+    monkeypatch.setattr(tasks, "_delete", real)
+    calls = len(ctx.provider.calls)
+    again = run_task(ctx, A_SPEC)
+    assert again.setup_problem and "a.md.alt" in again.errors[0] and len(ctx.provider.calls) == calls
+
+
+def test_r_read_only_foreign_file_in_out(root, name):
+    def handler(t):
+        write_note(t)
+        (t.out / "kopie.json").write_text("{}", encoding="utf-8")
+        readonly(t.out / "kopie.json")
+
+    ctx = make_ctx(root, name, handler)
+    res = run_task(ctx, SPEC)
+    assert res.ok and not res.setup_problem
+    assert not (ctx.pdir / "kopie.json").exists()
+    assert not (ctx.provider.calls[0].out / "kopie.json").exists()
+
+
+def scratch_check(d):
+    (d.work / "check").mkdir(parents=True, exist_ok=True)
+    (d.work / "check" / "x.txt").write_text("y", encoding="utf-8")
+    return []
+
+
+CHECKED = TaskSpec(id="prd", inputs=(), outputs=("note.md",), check=scratch_check)
+
+
+def test_s_read_only_file_named_check(root, name):
+    def handler(t):
+        write_note(t)
+        (t.workdir / "check").write_text("x", encoding="utf-8")
+        readonly(t.workdir / "check")
+
+    assert run_task(make_ctx(root, name, handler), CHECKED).ok
+
+
+def test_t_read_only_file_inside_a_check_folder(root, name):
+    def handler(t):
+        write_note(t)
+        (t.workdir / "check" / "alt").mkdir(parents=True)
+        (t.workdir / "check" / "alt" / "y.txt").write_text("y", encoding="utf-8")
+        readonly(t.workdir / "check" / "alt" / "y.txt")
+
+    ctx = make_ctx(root, name, handler)
+    assert run_task(ctx, CHECKED).ok
+    assert not (ctx.provider.calls[0].workdir / "check" / "alt").exists()
+
+
+def test_u_feedback_seed_of_a_read_only_project_file_is_writable(root, name):
+    def handler(t):
+        assert os.access(t.out / "a.md", os.W_OK)
+        assert (t.out / "a.md").read_text(encoding="utf-8") == "alt"
+        writes_a(t, "geändert")
+
+    ctx = make_ctx(root, name, handler)
+    (ctx.pdir / "a.md").write_text("alt", encoding="utf-8")
+    readonly(ctx.pdir / "a.md")
+    res = run_task(ctx, A_SPEC, feedback="Bitte ändern")
+    assert res.ok and (ctx.pdir / "a.md").read_text(encoding="utf-8") == "geändert"
+
+
+def test_v_inputs_are_writable_copies(root, name, tmp_path):
+    seen = {}
+
+    def handler(t):
+        seen["prd"] = os.access(t.inp / "prd.md", os.W_OK)
+        seen["extra"] = os.access(t.inp / "ro.md", os.W_OK)
+        write_note(t)
+
+    ctx = make_ctx(root, name, handler)
+    readonly(ctx.pdir / "prd.md")
+    extra = tmp_path / "ro_quelle.md"
+    extra.write_text("x", encoding="utf-8")
+    readonly(extra)
+    assert run_task(ctx, SPEC, extra={"ro.md": extra}).ok
+    assert seen == {"prd": True, "extra": True}
+
+
+def test_w_state_files_restore_through_a_temporary_name(tmp_path):
+    tmp_path = tmp_path / "proj"
+    tmp_path.mkdir()
+    for n, c in (("status.json", "A"), ("status.json.bak", "B"), ("STATUS.md", "C")):
+        (tmp_path / n).write_text(c, encoding="utf-8")
+    keep = tasks._StateFiles(tmp_path)
+    (tmp_path / "status.json").write_text("X", encoding="utf-8")
+    (tmp_path / "status.json.bak").unlink()
+    assert keep.restore() == []
+    assert [(tmp_path / n).read_text(encoding="utf-8") for n in ("status.json", "status.json.bak", "STATUS.md")] == ["A", "B", "C"]
+    assert sorted(os.listdir(tmp_path)) == ["STATUS.md", "status.json", "status.json.bak"]
+
+
+def test_w_state_file_that_did_not_exist_is_deleted(tmp_path):
+    tmp_path = tmp_path / "proj"
+    tmp_path.mkdir()
+    keep = tasks._StateFiles(tmp_path)
+    (tmp_path / "status.json").write_text("X", encoding="utf-8")
+    assert keep.restore() == [] and os.listdir(tmp_path) == []
