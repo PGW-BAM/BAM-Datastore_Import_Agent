@@ -2001,6 +2001,17 @@ mehrere wichtige Fehler im Ablauf nachgestellt. `steps.py` wurde überarbeitet (
 | Kaputte Dateien ließen `advance()` abstürzen, ohne zu speichern | `advance()` wirft nicht; ein Halt „fehler“ nennt die Datei (`steps.Unreadable`); gespeichert wird immer |
 | Ein Merker sagte „fertig“, obwohl die Datei fehlte | Fehlt die Datei, wird das Ergebnis neu erzeugt |
 
+Die Nachprüfung hat die überarbeitete Schrittfolge freigegeben und weitere Punkte nachgestellt, die `932600d`
+schließt. Das gilt auch für `app/tests/kit.py` (maßgeblich ist die Datei im Repository):
+
+- Die Bestätigung vor dem Anlegen ist ein Kennzeichen des Plans: Der Halt „openbis“ mit `confirm` trägt `data["plan"]`,
+  und der Aufrufer antwortet mit `flow.confirm_apply = stop.data["plan"]`. `True` genügt nicht mehr.
+- Die Zahl in der Rückfrage steht nach dem Trockenlauf im Status (`build.dryrun_count`), nicht mehr im Bericht.
+- Ein Halt „freigabe“ trägt `data["shown"]`; `decide(f, gate, text, shown=…)` nimmt die Antwort nur für diese Anzeige an
+  (ein altes Browserfenster kann keine neuere Seite freigeben).
+- Scheitert ein Schreibvorgang mitten in der Folgeschritt-Regel, wird sie beim nächsten Durchlauf ganz wiederholt.
+- Was gezeigt wurde, gilt nur für diesen Projektordner (eine Kopie des Ordners erbt es nicht).
+
 Für den Test-Baukasten: Ein Ablauf ohne `refresh_standard` gilt in `kit.make_flow` als frisch geprüft. Die Tests der
 Regeln stehen in `app/tests/test_steps_guards.py`.
 
@@ -2173,7 +2184,7 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
             say(f"Prüfseite: {stop.page}")
             text = ask(f"„{stop.gate} freigegeben“ oder Ihre Änderungen:\n> ")
             try:
-                failed = steps.decide(f, stop.gate, text)
+                failed = steps.decide(f, stop.gate, text, shown=stop.data.get("shown"))
             except steps.NotReady as e:
                 say(str(e))
                 return 1
@@ -2213,7 +2224,7 @@ def loop(f: steps.Flow, ask: Callable[[str], str] = input, say: Callable[[str], 
                 if ask(f"{stop.text} (ja/nein)\n> ").strip().lower() != "ja":
                     say("Abgebrochen, nichts angelegt.")
                     return 1
-                f.confirm_apply = True
+                f.confirm_apply = stop.data["plan"]      # the confirmation is for exactly this plan
 ```
 
 `app/bam_app/__main__.py`:
