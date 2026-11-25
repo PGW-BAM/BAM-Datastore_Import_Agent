@@ -1,2 +1,4 @@
 # Shell scripts run under bash (cloud VM, Git Bash hook): keep LF on every checkout
 *.sh text eol=lf
+# Batch files need CRLF, or cmd.exe misreads labels
+*.bat text eol=crlf
