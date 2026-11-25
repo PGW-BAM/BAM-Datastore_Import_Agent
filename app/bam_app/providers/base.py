@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import shutil
@@ -77,6 +78,18 @@ class Provider(Protocol):
     def probe(self) -> Probe: ...
 
     def run(self, task: Task, on_event: Callable[[str], None] | None = None) -> RunResult: ...
+
+
+@contextlib.contextmanager
+def hidden_env(*names: str):
+    """The named environment variables are not there while the block runs, and are back exactly as they were after it
+    (also after an exception; a name that was absent stays absent). An SDK reads its credentials and its address from
+    the environment whenever it builds a client, and it builds a new one for every with_options() or copy()."""
+    hidden = {n: os.environ.pop(n) for n in names if n in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(hidden)
 
 
 SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY")   # anywhere in a name

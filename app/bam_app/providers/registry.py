@@ -48,17 +48,29 @@ def shown(url: str) -> str:
         return "(Adresse nicht lesbar)"
 
 
-def endpoint(provider_id: str, cfg: dict, profile, binding: bool) -> tuple[str | None, str]:
+UNSAFE = ("Die Adresse des Anbieters ({shown}) ist nicht erlaubt: Schlüssel und Inhalte dürfen nur verschlüsselt (https) "
+          "übertragen werden, http nur zu diesem Rechner selbst.")
+
+
+def endpoint(provider_id: str, cfg: dict, profile, binding: bool, rule=None) -> tuple[str | None, str]:
     """(the address an API provider must use, a German problem text or "").
 
     The profile's address for that provider when it names one; else, when the division's list is not binding, the
-    person's base_url from the settings; else the provider's default. When the list is binding, the person's own
+    person's base_url from the settings; else the provider's default. When the list is binding, rule (profiles.
+    endpoint_rule: all profiles of the division, failing closed) decides what the division names, and the person's own
     address is only accepted if it is the same one (scheme, host, port); otherwise nothing may be built.
-    The command-line providers have no address: (None, "")."""
+    A personal address must be https (http only for this machine). The command-line providers have no address."""
     if provider_id not in DEFAULT_ENDPOINTS:
         return None, ""
-    fixed = profiles.endpoints(profile).get(provider_id)
     own = _text(_section(cfg, provider_id), "base_url")
+    if own and not settings.safe_address(own):
+        return None, UNSAFE.format(shown=shown(own))
+    if binding and rule is not None:
+        if rule.problem:
+            return None, rule.problem
+        fixed = rule.addresses.get(provider_id)
+    else:
+        fixed = profiles.endpoints(profile).get(provider_id)
     if not binding:
         return fixed or own or DEFAULT_ENDPOINTS[provider_id], ""
     allowed = fixed or DEFAULT_ENDPOINTS[provider_id]
@@ -66,6 +78,11 @@ def endpoint(provider_id: str, cfg: dict, profile, binding: bool) -> tuple[str |
         return None, ("Der Fachbereich hat die Anbieter verbindlich festgelegt. "
                       f"Ein eigener Endpunkt ({shown(own)}) ist dann nicht erlaubt; es gilt {shown(allowed)}.")
     return allowed, ""
+
+
+def _check_address(url: str | None) -> None:
+    if url and not settings.safe_address(url):
+        raise ValueError(UNSAFE.format(shown=shown(url)))
 
 
 def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: str | None = None) -> Provider:
@@ -82,11 +99,15 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
     if provider_id == "api_anthropic":
         own = _section(cfg, "api_anthropic")
         key_env = _text(own, "key_env", "ANTHROPIC_API_KEY")
-        return ApiAnthropic(overrides=overrides, api_key=settings.api_key(key_env), base_url=base_url or _text(own, "base_url"), key_env=key_env)
+        url = base_url or _text(own, "base_url")
+        _check_address(url)
+        return ApiAnthropic(overrides=overrides, api_key=settings.api_key(key_env), base_url=url, key_env=key_env)
     if provider_id == "api_openai":
         own = _section(cfg, "api_openai")
         key_env = _text(own, "key_env", "MISTRAL_API_KEY")
-        return ApiOpenAI(overrides=overrides, api_key=settings.api_key(key_env), base_url=base_url or _text(own, "base_url", MISTRAL),
+        url = base_url or _text(own, "base_url", MISTRAL)
+        _check_address(url)
+        return ApiOpenAI(overrides=overrides, api_key=settings.api_key(key_env), base_url=url,
                          extra=own.get("extra") if isinstance(own.get("extra"), dict) else None, key_env=key_env)
     raise ValueError(f"Unbekannter KI-Anbieter „{provider_id}“. Möglich: {', '.join(IDS)}")
 

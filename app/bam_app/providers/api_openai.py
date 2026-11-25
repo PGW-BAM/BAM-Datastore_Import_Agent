@@ -21,7 +21,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from . import file_tools, models
-from .base import Probe, ProviderError, RunResult, Task, write_log
+from .base import Probe, ProviderError, RunResult, Task, hidden_env, write_log
 
 try:
     import openai
@@ -29,7 +29,8 @@ except ImportError:  # the package is only needed when this provider is used
     openai = None
 
 MISTRAL = "https://api.mistral.ai/v1"
-PROBE_TIMEOUT = 20           # seconds; the SDK's own default would wait for minutes (and retry)
+ENV_NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID")   # never taken from the environment
+PROBE_TIMEOUT = 20          # seconds; the SDK's own default would wait for minutes (and retry)
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
@@ -130,10 +131,17 @@ class ApiOpenAI:
 
     def _client(self):
         if self.client is None:
-            # Not passed: organization and project. The SDK takes None as "look in OPENAI_ORG_ID / OPENAI_PROJECT_ID";
-            # whether an explicit value can switch that off is not known without the SDK.
-            self.client = openai.OpenAI(api_key=self._api_key, base_url=self.base_url)
+            # What is not passed (organization, project) the SDK takes from the environment: so it is not there.
+            with hidden_env(*ENV_NAMES):
+                self.client = openai.OpenAI(api_key=self._api_key, base_url=self.base_url)
         return self.client
+
+    def _options(self, **kw):
+        """client.with_options(...): the SDK builds a new client for it, which reads the environment again.
+        The request is not streamed, so its timeout is the whole wait for the answer: the remaining time of the run."""
+        client = self._client()
+        with hidden_env(*ENV_NAMES):
+            return client.with_options(**kw)
 
     def _classify(self, exc: BaseException) -> tuple[ProviderError, str]:
         """What an exception of the SDK means for the person. Its text is never used."""
@@ -170,7 +178,7 @@ class ApiOpenAI:
 
     def _probe(self) -> Probe:
         wanted = {models.model_for(self.id, t, self.overrides, self.table) for t in ("leicht", "mittel", "schwer")}
-        listing = self._client().with_options(timeout=PROBE_TIMEOUT, max_retries=0).models.list()
+        listing = self._options(timeout=PROBE_TIMEOUT, max_retries=0).models.list()
         known = {getattr(m, "id", None) for m in (getattr(listing, "data", None) or [])}
         missing = sorted(m for m in wanted if m not in known)
         where = _origin(self.base_url)
@@ -250,7 +258,7 @@ class ApiOpenAI:
             if task.max_cost and bound() > task.max_cost:
                 return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten.")
             try:
-                resp = self._client().with_options(timeout=remaining, max_retries=0).chat.completions.create(
+                resp = self._options(timeout=remaining, max_retries=0).chat.completions.create(
                     model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
             except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
                 if not _is(e, "AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError"):

@@ -23,6 +23,7 @@ import os
 import re
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 FILE = Path.home() / ".bam_app" / "config.toml"
 DEFAULTS = {"provider": "claude_cli", "personal_account": True}
@@ -31,6 +32,21 @@ NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SECTIONS = {"claude_cli": {"isolate": bool}, "api_anthropic": {"base_url": str, "key_env": str},
             "api_openai": {"base_url": str, "key_env": str, "extra": dict}}
 _TYPE_WORDS = {bool: "ein Wahrheitswert (true oder false)", str: "ein Text", dict: "eine Tabelle"}
+
+
+def safe_address(url) -> bool:
+    """May requests with a key and the content go to this address? https; http only to this machine itself."""
+    try:
+        parts = urlsplit(str(url).strip())
+        host = (parts.hostname or "").casefold()
+        parts.port                                      # noqa: B018 - raises ValueError for a bad port
+    except ValueError:
+        return False
+    if not host or "@" in parts.netloc:
+        return False
+    if parts.scheme.casefold() == "https":
+        return True
+    return parts.scheme.casefold() == "http" and (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"))
 
 
 def _read(path) -> tuple[dict, list[str]]:
@@ -73,6 +89,9 @@ def _read(path) -> tuple[dict, list[str]]:
                 kept[key] = value.strip() if kind is str else value
             else:
                 problems.append(f"Einstellung „{section}.{key}“ muss {_TYPE_WORDS[kind]} sein und wird ignoriert.")
+        if "base_url" in kept and not safe_address(kept["base_url"]):
+            problems.append(f"Einstellung „{section}.base_url“ muss eine https-Adresse sein (http nur für diesen Rechner selbst). "
+                            "Der Anbieter wird nicht gestartet, solange das so ist.")      # the value stays: the provider refuses it
         if kept:
             cfg[section] = kept
     return cfg, problems

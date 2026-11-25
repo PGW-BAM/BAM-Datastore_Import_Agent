@@ -16,19 +16,19 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-import os
 import re
 import time
 from typing import Callable
 
 from . import file_tools, models
-from .base import Probe, ProviderError, RunResult, Task, write_log
+from .base import Probe, ProviderError, RunResult, Task, hidden_env, write_log
 
 try:
     import anthropic
 except ImportError:  # the package is only needed when this provider is used
     anthropic = None
 
+ENV_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")   # never taken from the environment
 DEFAULT_URL = "https://api.anthropic.com"
 MAX_TOKENS = 64000
 PROBE_TIMEOUT = 20           # seconds; the SDK's own default would wait for minutes (and retry)
@@ -179,13 +179,15 @@ class ApiAnthropic:
 
     def _client(self):
         if self.client is None:
-            # The SDK reads these two at construction when they are not given; neither may take effect here.
-            hidden = {k: os.environ.pop(k) for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL") if k in os.environ}
-            try:
+            with hidden_env(*ENV_NAMES):         # the SDK reads these at construction for whatever is not given
                 self.client = anthropic.Anthropic(api_key=self._api_key, base_url=self.effective_url)
-            finally:
-                os.environ.update(hidden)
         return self.client
+
+    def _options(self, **kw):
+        """client.with_options(...): the SDK builds a new client for it, which reads the environment again."""
+        client = self._client()
+        with hidden_env(*ENV_NAMES):
+            return client.with_options(**kw)
 
     def probe(self) -> Probe:
         if anthropic is None:
@@ -210,7 +212,7 @@ class ApiAnthropic:
         for tier in ("leicht", "mittel", "schwer"):
             model = models.model_for(self.id, tier, self.overrides, self.table)
             try:
-                self._client().with_options(timeout=PROBE_TIMEOUT, max_retries=0).models.retrieve(model)
+                self._options(timeout=PROBE_TIMEOUT, max_retries=0).models.retrieve(model)
             except Exception as e:  # noqa: BLE001
                 if not _is(e, "NotFoundError"):
                     raise
@@ -232,7 +234,7 @@ class ApiAnthropic:
                   thinking={"type": "adaptive"}, output_config={"effort": models.effort(tier, self.table)},
                   cache_control={"type": "ephemeral"})
         # the SDK would retry a timeout twice; the read timeout restarts with every chunk, so it is capped as well as the whole
-        client = self._client().with_options(timeout=min(remaining, READ_TIMEOUT), max_retries=0)
+        client = self._options(timeout=min(remaining, READ_TIMEOUT), max_retries=0)
         if direct and not model.startswith(NO_FALLBACK):
             return client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **kw)
         return client.messages.stream(**kw)

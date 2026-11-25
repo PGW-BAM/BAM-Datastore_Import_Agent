@@ -221,6 +221,55 @@ def endpoints(profile: Profile | None) -> dict[str, str]:
     return out
 
 
+@dataclass(frozen=True)
+class EndpointRule:
+    addresses: dict[str, str]        # provider id -> the one address every profile of the division agrees on
+    problem: str = ""                # set: the endpoints cannot be determined, so no API provider may be made
+
+
+def _same_address(value: str) -> str:
+    """An address as it is compared: scheme and host in lower case, no default port, no trailing slash."""
+    parts = urlsplit(value.strip())
+    port = f":{parts.port}" if parts.port and parts.port != 443 else ""
+    return f"{parts.scheme.casefold()}://{(parts.hostname or '').casefold()}{port}{parts.path.rstrip('/')}"
+
+
+def endpoint_rule(ws: Workspace, division: str) -> EndpointRule:
+    """The endpoints of all profiles of a division, for a binding provider list. Fails closed like provider_rule():
+    an entry under llm.endpoints that cannot be used (not an https address, user info or a query in it, a provider
+    the app does not know, so that a misspelling cannot mean "the default"), or two profiles that name different
+    addresses for one provider, give a problem that names the file and the entry."""
+    problems_, named = [], {}
+    for path in _files(ws):
+        data = _yaml(path, strict=True)
+        if data is None or not _norm(division) or _norm(data.get("division")) != _norm(division):
+            continue            # an unreadable file is the business of provider_rule()
+        llm = data.get("llm")
+        raw = llm.get("endpoints") if isinstance(llm, dict) else None
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            problems_.append(f"{path.name}: „llm.endpoints“ ist keine Zuordnung von Anbieter zu Adresse")
+            continue
+        for key, value in raw.items():
+            provider = key.strip().casefold() if isinstance(key, str) else None
+            if provider not in API_PROVIDERS:
+                problems_.append(f"{path.name}: „llm.endpoints“ nennt den Anbieter {key!r}, der keinen Endpunkt hat "
+                                 f"(möglich: {', '.join(API_PROVIDERS)})")
+            elif _https_address(value) is None:
+                problems_.append(f"{path.name}: „llm.endpoints.{key}“ ist keine https-Adresse ohne Benutzerangaben")
+            else:
+                named.setdefault(provider, []).append((path.name, value.strip()))
+    for provider, found in named.items():
+        if len({_same_address(a) for _, a in found}) > 1:
+            problems_.append(f"{', '.join(sorted({n for n, _ in found}))}: „llm.endpoints.{provider}“ nennt verschiedene Adressen")
+    if problems_:
+        return EndpointRule({}, "Die Endpunkte der KI-Anbieter lassen sich aus den Fachbereichsprofilen nicht sicher bestimmen: "
+                                + "; ".join(problems_) + ". Solange darf kein KI-Anbieter über das Netz verwendet werden. "
+                                "Bitte die Datei korrigieren lassen.")
+    return EndpointRule({provider: found[0][1] for provider, found in named.items()})
+
+
 def provider_allowed(profile: Profile | None, provider_id: str) -> bool:
     """For one profile. The decision for a project is provider_rule(), which also sees broken and duplicate files."""
     allowed = _allowed(profile) if profile else None

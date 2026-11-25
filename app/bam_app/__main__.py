@@ -112,7 +112,8 @@ def _provider(ws: Workspace, a, division: str, prof) -> tuple[object | None, int
         print(f"Der Fachbereich lässt den KI-Anbieter „{provider_id}“ nicht zu."
               + (f" Erlaubt: {', '.join(allowed)}." if allowed else " Es ist keiner der hier bekannten Anbieter erlaubt."))
         return None, 2
-    url, problem = registry.endpoint(provider_id, cfg, prof, binding=rule.allowed is not None)
+    url, problem = registry.endpoint(provider_id, cfg, prof, binding=rule.allowed is not None,
+                                     rule=profiles.endpoint_rule(ws, division))
     if problem:
         print(problem)
         return None, 2
