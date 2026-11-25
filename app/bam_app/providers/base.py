@@ -92,10 +92,14 @@ def hidden_env(*names: str):
         os.environ.update(hidden)
 
 
-SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY")   # anywhere in a name
-SECRET_WORDS = ("PASS", "PWD", "AUTH", "DSN", "JWT", "SESSION", "PAT")     # a part of a name between underscores
-SECRET_LAST = "KEY"                                                        # the last part of a name
+SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY",
+                "CONNECTION_STRING", "WEBHOOK", "KEYFILE")                 # anywhere in a name
+SECRET_WORDS = ("PASS", "PASSPHRASE", "PW", "PWD", "CRED", "CREDS", "AUTH", "DSN", "JWT", "SESSION", "PAT", "SAS",
+                "LOGIN")                                                   # a part of a name between _ (or -)
+SECRET_LAST = ("KEY", "KEYS")                                              # the last part of a name
 NOT_SECRET = ("PWD", "OLDPWD", "SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE")   # match a mark, are kept
+NOT_BY_PART = NOT_SECRET + ("WT_SESSION", "TERM_SESSION_ID", "DBUS_SESSION_BUS_ADDRESS", "NPM_CONFIG_ALWAYS_AUTH")  # the part rules spare these
+NOT_BY_PART_PREFIX = ("XDG_SESSION_",)
 ALWAYS_DROP = ("OPENBIS", "PYBIS")
 
 
@@ -120,9 +124,11 @@ def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (),
         own_key = upper in key_names and not personal_account      # the adapter's own key in the API-key account
         if any(part in upper for part in ALWAYS_DROP) or (upper in drop_names and not own_key):
             continue
-        words = upper.split("_")
-        looks_secret = (any(part in upper for part in SECRET_PARTS) or any(w in SECRET_WORDS for w in words)
-                        or words[-1] == SECRET_LAST)
+        norm = upper.replace("-", "_")
+        words = norm.split("_")
+        spared = norm in NOT_BY_PART or norm.startswith(NOT_BY_PART_PREFIX)
+        looks_secret = any(part in norm for part in SECRET_PARTS) or (
+            not spared and (any(w in SECRET_WORDS for w in words) or words[-1] in SECRET_LAST))
         if upper in keep_names or own_key:
             out[name] = value
         elif upper in key_names or looks_secret:
@@ -287,9 +293,11 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
     if cwd is not None and not Path(cwd).is_dir():
         return CliRun(None, stderr=f"Der Arbeitsordner {cwd} fehlt.")
     if os.name == "nt" and args and str(args[0]).lower().endswith((".cmd", ".bat")):
-        own = str(args[0])             # the program's path: Python quotes it exactly when it holds white space, and inside
-        unsafe = "%!\"" if any(c.isspace() for c in own) else CMD_UNSAFE    # quotes cmd.exe reads & | < > ^ ( ) literally
-        if any(c in unsafe for c in own):                                   # (the working folder is never read by cmd.exe)
+        own = str(args[0])             # the program's path: Python quotes it exactly when it holds a space or a tab, and inside
+        quoted = " " in own or "\t" in own
+        unsafe = "%!\"" if quoted else CMD_UNSAFE       # quotes cmd.exe reads & | < > ^ ( ) literally
+        odd = any((c.isspace() and c not in " \t") or (ord(c) < 32 and c != "\t") or ord(c) == 127 for c in own)   # not quoted by Python
+        if odd or any(c in unsafe for c in own):        # (the working folder is never read by cmd.exe)
             return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt diesen Pfad nicht: {own}")
         for arg in args[1:]:           # cmd.exe would read these as something other than text
             if any(c.isspace() or c in CMD_UNSAFE for c in str(arg)):

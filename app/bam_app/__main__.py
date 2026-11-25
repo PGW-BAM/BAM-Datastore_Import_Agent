@@ -201,7 +201,7 @@ def _disclose(ws: Workspace, name: str, provider, ask) -> int | None:
     """Once per project, provider and endpoint: say what goes to the provider and let the person agree. None: go on."""
     url = None if provider.id in registry.CLI_IDS else (getattr(provider, "effective_url", None) or getattr(provider, "base_url", None))
     where = registry.shown(url) if url else (None if provider.id in registry.CLI_IDS else "unbekannt")
-    key = f"{provider.id}@{where or 'lokal'}"
+    key = f"{provider.id}@{registry.address(url) if url else 'lokal'}"      # the path counts: another path, another gateway
     pdir = ws.project_dir(name)
     try:
         state = State.load(pdir) or State.new(pdir)
@@ -213,7 +213,13 @@ def _disclose(ws: Workspace, name: str, provider, ask) -> int | None:
         return None
     print(f"Diese Angaben gehen bei der Arbeit an den KI-Anbieter {provider.id} ({where or LOCAL}): Ihre Antworten aus dem "
           "Interview, die Anforderungen (PRD), der Ablauf, der Export der openBIS-Instanz (Typen und die Namen der gelesenen "
-          "Objekte), der Katalog des Standards und die Entwürfe der Struktur. Nicht übertragen werden Zugangsdaten zu openBIS.")
+          "Objekte), der Katalog des Standards und die Entwürfe der Struktur. Der Arbeitsordner einer Aufgabe kann außerdem "
+          "die freigegebenen Strukturen früherer Projekte des Fachbereichs mit ihren Typlisten sowie die Empfehlungen und das "
+          "Glossar des Fachbereichsprofils enthalten. Nicht übertragen werden Zugangsdaten zu openBIS.")
+    if provider.id in registry.CLI_IDS:
+        usual = "Anthropic" if provider.id == "claude_cli" else "Mistral"
+        print(f"Dieses Programm spricht üblicherweise mit {usual}. Wohin es tatsächlich sendet, bestimmt die eigene "
+              "Konfiguration des Programms auf diesem Rechner; das kann die App nicht sehen.")
     if ask("Einverstanden? (ja/nein)\n> ").strip().lower() != "ja":
         print("Abgebrochen. Es wurde nichts übertragen.")
         return 1

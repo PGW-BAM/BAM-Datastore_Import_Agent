@@ -219,7 +219,7 @@ def test_the_first_run_asks_what_goes_where_and_remembers_the_answer(root, monke
     assert "Abgebrochen. Es wurde nichts übertragen." in out and asked == ["Einverstanden? (ja/nein)\n> "]
     assert runner.started == 0 and "disclosed" not in (State.load(root / "projects" / "synthese") or State.new(root)).data
     assert _go(root, "--provider", "api_openai") == 0 and runner.started == 1
-    assert State.load(root / "projects" / "synthese").data["disclosed"] == ["api_openai@https://api.mistral.ai"]
+    assert State.load(root / "projects" / "synthese").data["disclosed"] == ["api_openai@https://api.mistral.ai/v1"]
     asked.clear()
     capsys.readouterr()
     assert _go(root, "--provider", "api_openai", ask=no) == 0 and asked == [] and runner.started == 2      # not asked again
@@ -242,7 +242,7 @@ def test_another_endpoint_or_provider_asks_again(root, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "(https://eigen.example)" in out and "(über das auf diesem Rechner installierte Programm)" in out
     assert State.load(root / "projects" / "synthese").data["disclosed"] == [
-        "api_openai@https://api.mistral.ai", "api_openai@https://eigen.example", "vibe_cli@lokal"]
+        "api_openai@https://api.mistral.ai/v1", "api_openai@https://eigen.example/v1", "vibe_cli@lokal"]
     assert _go(root, "--provider", "vibe_cli", ask=yes) == 0 and len(asked) == 3
 
 

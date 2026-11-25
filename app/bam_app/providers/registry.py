@@ -48,6 +48,15 @@ def shown(url: str) -> str:
         return "(Adresse nicht lesbar)"
 
 
+def address(url: str) -> str:
+    """Scheme, host, port and path of an address: no user info, no query, no fragment."""
+    try:
+        parts = urlsplit(str(url).strip())
+        return f"{parts.scheme.casefold()}://{(parts.hostname or '').casefold()}" + (f":{parts.port}" if parts.port else "") + parts.path.rstrip("/")
+    except ValueError:
+        return "(Adresse nicht lesbar)"
+
+
 UNSAFE = ("Die Adresse des Anbieters ({shown}) ist nicht erlaubt: Schlüssel und Inhalte dürfen nur verschlüsselt (https) "
           "übertragen werden, http nur zu diesem Rechner selbst.")
 
