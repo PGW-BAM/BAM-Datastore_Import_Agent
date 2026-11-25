@@ -122,6 +122,9 @@ def _division(f: Flow) -> str:
 def _task(f: Flow, task_id: str, **kw) -> Stop | None:
     res = tasks.run_task(f.ctx, SPECS[task_id], **kw)
     f.notes += res.notes
+    if res.runs > 0 and f.ctx.provider.id != "fake" and (res.cost > 0 or res.cost_unknown):   # the replay provider has no costs
+        f.notes.append(f"Kosten dieser Aufgabe ({task_id}): {res.cost:.2f} USD"
+                       + (" (unvollständig: für mindestens einen Lauf ist der Preis unbekannt)" if res.cost_unknown else ""))
     if res.ok:
         return None
     return Stop("fehler", "\n".join(res.errors),
