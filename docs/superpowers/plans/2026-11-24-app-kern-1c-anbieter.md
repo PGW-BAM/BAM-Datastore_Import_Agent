@@ -1994,6 +1994,25 @@ nachgeschärft in `04ec24d`; maßgeblich ist das Repository.
 | `.cmd`-Regel sah den Pfad des Programms selbst nicht an | Der Programmpfad wird so gelesen wie von `cmd.exe`: Mit Leerzeichen steht er in Anführungszeichen, dann sind nur `%`, `!` und `"` gefährlich; ohne Leerzeichen auch `&|<>^()`. Der Arbeitsordner wird nicht geprüft (ihn liest `cmd.exe` nie) |
 | Kosten einer Aufgabe wurden gezählt, aber nie gezeigt | Hinweis nach jeder Aufgabe mit echtem Anbieter; „unvollständig“, wenn ein Preis fehlt |
 
+Die Nachprüfung dieser Behebungen fand sechs weitere Punkte; behoben in `aaca108` und `903dc83`. Eine zweite Runde
+bestätigte alle sechs („bereit“) und nannte zwei kleine Punkte, behoben in `f29a6b5` (`http` nur zu `localhost`,
+`127.0.0.1` und `[::1]`, nicht zu Namen auf `.localhost`; drei Schalter von Claude Code gelten nicht als Geheimnis):
+
+| Befund | Jetzt |
+|---|---|
+| Der Anthropic-Adapter blendete die Umgebung nur beim Bau des Clients aus; für jede Anfrage kopiert das SDK den Client (`with_options`) und liest `ANTHROPIC_AUTH_TOKEN` dabei erneut | `base.hidden_env` blendet die Namen des SDK bei jedem Bau und jeder Kopie aus, in beiden API-Adaptern (bei OpenAI auch `OPENAI_ORG_ID` und `OPENAI_PROJECT_ID`) |
+| Bei verbindlicher Liste fiel ein fehlender, ungültiger oder widersprüchlicher Endpunkt im Profil still auf den öffentlichen Endpunkt zurück | `profiles.endpoint_rule` liest `llm.endpoints` aller Profile des Fachbereichs und scheitert geschlossen: unbrauchbarer Eintrag, unbekannter Anbieter oder Widerspruch beenden `run` mit Datei und Eintrag |
+| Eine persönliche Adresse durfte `http` sein | `settings.safe_address`: `https`, `http` nur zum eigenen Rechner |
+| Die `.cmd`-Regel hielt jedes Leerzeichen für eines, bei dem Python Anführungszeichen setzt | Nur das gewöhnliche Leerzeichen und der Tabulator zählen; andere Leer- und Steuerzeichen im Programmpfad werden abgelehnt |
+| Weitere Geheimnisnamen erreichten die CLIs, einige harmlose Namen wurden entfernt | `-` zählt wie `_`; weitere Kennzeichen (`PASSPHRASE`, `CONNECTION_STRING`, `WEBHOOK`, …); `WT_SESSION`, `DBUS_SESSION_BUS_ADDRESS` und ähnliche bleiben. Werte werden weiterhin nie angesehen (`DATABASE_URL` bleibt) |
+| Der Hinweis vor dem ersten Lauf nannte nicht alles | Er nennt auch Strukturen früherer Projekte und die Empfehlungen des Profils; bei den CLIs den üblichen Dienst und dass deren eigene Konfiguration das Ziel bestimmt; die Zustimmung gilt je Adresse samt Pfad |
+
+Offen aus der Nachprüfung: Der OpenAI-kompatible Adapter streamt nicht, eine Anfrage kann die ganze Restzeit des Laufs
+dauern. Eine gescheiterte Anfrage wird dort ohne `max_tokens` in den Einstellungen nur mit ihrer Eingabe gezählt.
+Zwischen dem Start eines Programms und seiner Aufnahme in die Jobgruppe liegt ein sehr kurzes Fenster. Die Nachbauten
+der SDKs in den Tests bilden das Verhalten der echten SDKs nach, wie es bekannt ist; gegen die echten Pakete ist nichts
+gelaufen (Task 8, Step 6b).
+
 Bewusst offen, zu entscheiden: Eine Aufgabe hat keine Gesamtgrenze. Die Kostengrenze gilt je Lauf; eine große
 Strukturaufgabe kann aus bis zu 40 Teilläufen, einer Gegenprüfung und zwei Korrekturen bestehen, jeder mit der vollen
 Grenze. Die Zeitgrenze der CLIs hat keinen eigenen Schalter bei Claude Code (dort beendet die App den Prozess).
@@ -2081,6 +2100,11 @@ OpenAI-kompatibel (Mistral, interner Endpunkt):
    `tool`-Nachricht, mehrere Aufrufe in einer Runde), und welche `finish_reason`-Werte kommen?
 8. Enthält `models.list()` die Kennungen aus `models.yaml`? Die Mistral-Preise aus der Preisliste eintragen.
 9. Hält die Zeitgrenze bei einem Server, der langsam antwortet (dieser Adapter streamt nicht)?
+
+10. Liest die installierte Fassung des SDK beim Bau oder Kopieren eines Clients weitere Zugangsdaten aus der
+    Umgebung oder aus Dateien (Profil, Datei mit Zugangsdaten), die `hidden_env` nicht kennt? Mit gesetztem
+    `ANTHROPIC_AUTH_TOKEN` einen Lauf gegen einen eigenen Mitschnitt-Endpunkt auf `localhost` machen und die Kopfzeilen
+    ansehen.
 
 - [ ] **Step 7: Eine echte Aufgabe des Ablaufs**
 

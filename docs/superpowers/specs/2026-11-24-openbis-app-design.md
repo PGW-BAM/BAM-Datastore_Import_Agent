@@ -374,8 +374,11 @@ Fachbereich empfiehlt die App deshalb einen API-Schlüssel oder einen Team-/Ente
 
 Vor dem ersten Lauf zeigt die App einmal je Projekt, Anbieter und Endpunkt, was an den Anbieter geht und wohin:
 Interview-Antworten, PRD, Katalog des Standards und der Export der Instanz (Typen, Projekte, Collections, Namen der
-Geräte im Inventar). Die Person bestätigt das; die Zustimmung steht im Status des Projekts. Zugangsdaten und Messdaten
-gehen nie hinaus.
+Geräte im Inventar), dazu gegebenenfalls die freigegebenen Strukturen früherer Projekte des Fachbereichs und die
+Empfehlungen des Profils. Bei den CLIs nennt der Hinweis den üblichen Dienst und sagt, dass die eigene Konfiguration des
+Programms das Ziel bestimmt. Die Person bestätigt das; die Zustimmung steht im Status des Projekts und gilt je Adresse
+samt Pfad. Zugangsdaten und Messdaten gehen nie hinaus. Ein API-Anbieter sendet nur verschlüsselt (`https`; `http` nur
+zum eigenen Rechner) und nie einen Schlüssel oder eine Adresse aus der Umgebung, die nicht ausdrücklich seine ist.
 
 ## 7. Fachbereichsprofil
 
@@ -385,7 +388,10 @@ Eine Ausnahme kann verbindlich sein: die Liste der erlaubten KI-Anbieter (Datens
 API-Anbieter sendet (`llm.endpoints`): Ist die Liste verbindlich, gilt für jeden Anbieter der Endpunkt aus dem Profil,
 sonst der übliche des Anbieters; ein eigener Endpunkt aus den Einstellungen der Person oder der Umgebung wird dann
 abgelehnt. Ohne verbindliche Liste darf die Person einen eigenen Endpunkt eintragen. Lässt sich die Liste nicht sicher
-bestimmen (Profil nicht lesbar, widersprüchlich), ist kein Anbieter erlaubt.
+bestimmen (Profil nicht lesbar, widersprüchlich), ist kein Anbieter erlaubt. Dasselbe gilt für die Endpunkte: Bei
+verbindlicher Liste zählen die Einträge aller Profile des Fachbereichs; ein unbrauchbarer Eintrag (kein `https`,
+unbekannter Anbieter) oder zwei verschiedene Adressen für einen Anbieter beenden den Lauf, statt auf den üblichen
+Endpunkt auszuweichen.
 
 ```yaml
 division: FB 7.2
