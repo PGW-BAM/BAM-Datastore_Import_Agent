@@ -119,7 +119,9 @@ def test_a_request_that_failed_after_it_was_sent_is_counted_pessimistically(tmp_
 LEAKS = ("GH_PAT", "PAT", "NPM_AUTH", "SNOWFLAKE_PRIVATE_KEY", "MYSQL_PWD", "SMTP_PASS", "AZURE_OPENAI_KEY", "LLM_KEY",
          "SENTRY_DSN", "CI_JOB_JWT", "OP_SESSION_my", "INTERN_LLM")
 STAYS = ("HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "PATH", "PATHEXT", "USERPROFILE", "DATABASE_URL", "SSH_AUTH_SOCK",
-         "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_OAUTH_TOKEN")
+         "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_OAUTH_TOKEN",
+         "SESSIONNAME", "COMPASS_HOME", "PWD", "OLDPWD", "KEYBOARD_LAYOUT")
+MORE_LEAKS = ("NPM_CONFIG__AUTH", "KAGGLE_KEY", "GITHUB_TOKEN", "OP_SESSION_abc")
 
 
 def test_more_secrets_are_dropped_and_what_must_stay_stays():
@@ -127,14 +129,34 @@ def test_more_secrets_are_dropped_and_what_must_stay_stays():
     out = scrub_env(env, True, ("ANTHROPIC_API_KEY",), ("CLAUDE_CODE_OAUTH_TOKEN",), also_drop=("intern_llm",))
     assert not set(LEAKS) & set(out)
     assert set(STAYS) == set(out)
+    assert not set(scrub_env({n: "x" for n in MORE_LEAKS}, True))
     again = scrub_env({"Gh_Pat": "x", "Mysql_Pwd": "x", "Ssh_Auth_Sock": "x", "Path": "p"}, False)
     assert again == {"Ssh_Auth_Sock": "x", "Path": "p"}
 
 
-def test_also_drop_wins_in_every_case_and_values_are_not_looked_at():
-    env = {"MISTRAL_API_KEY": "m", "INTERN_LLM": "i", "DATABASE_URL": "postgres://u:geheim@host/db", "PATH": "p"}
-    out = scrub_env(env, False, ("MISTRAL_API_KEY",), ("INTERN_LLM",), also_drop=("MISTRAL_API_KEY", "INTERN_LLM"))
-    assert out == {"DATABASE_URL": "postgres://u:geheim@host/db", "PATH": "p"}      # the value of a harmless name is not inspected
+def test_also_drop_drops_but_spares_the_adapters_own_key_in_the_api_key_account():
+    env = {"MISTRAL_API_KEY": "m", "INTERN_LLM": "i", "OPENBIS_URL": "o", "DATABASE_URL": "postgres://u:geheim@host/db", "PATH": "p"}
+    drop = ("MISTRAL_API_KEY", "INTERN_LLM", "OPENBIS_URL")
+    out = scrub_env(env, False, ("MISTRAL_API_KEY",), ("INTERN_LLM",), also_drop=drop)
+    # its own key stays in the API-key account, even though the settings name it; openBIS never; the value of a harmless name is not inspected
+    assert out == {"MISTRAL_API_KEY": "m", "DATABASE_URL": "postgres://u:geheim@host/db", "PATH": "p"}
+    out = scrub_env(env, True, ("MISTRAL_API_KEY",), ("INTERN_LLM",), also_drop=drop)
+    assert out == {"DATABASE_URL": "postgres://u:geheim@host/db", "PATH": "p"}
+
+
+def test_claude_keeps_its_api_key_in_the_api_key_account_only(tmp_path, monkeypatch):
+    import stubs as st
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("INTERN_KEY", "geheim")
+    for personal, expected in ((False, {"ANTHROPIC_API_KEY": "sk-test", "INTERN_KEY": None}),
+                               (True, {"ANTHROPIC_API_KEY": None, "INTERN_KEY": None})):
+        (tmp_path / str(personal)).mkdir()
+        cmd, folder = st.make(tmp_path / str(personal), result={"result": "ok", "total_cost_usd": 0.01},
+                              env_probe=["ANTHROPIC_API_KEY", "INTERN_KEY"])
+        task = st.task(tmp_path / str(personal))
+        ClaudeCli(command=cmd, personal_account=personal, drop_env=("ANTHROPIC_API_KEY", "INTERN_KEY")).run(task)
+        assert st.record(folder)["env"] == expected, personal
 
 
 def test_the_command_line_adapters_drop_the_variables_of_the_api_keys(monkeypatch):
@@ -152,28 +174,28 @@ def test_the_command_line_adapters_drop_the_variables_of_the_api_keys(monkeypatc
 # --- 8: run_cli ---------------------------------------------------------------------------------------------------
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe reads the path of a .cmd file")
-def test_a_cmd_program_in_a_folder_cmd_would_misread_is_refused(tmp_path):
+@pytest.mark.parametrize("folder, started", [("Program Files (x86)", True), ("mit Leerzeichen", True), ("a&b", False),
+                                             ("x y%z", False), ("100%", False), ("(k)", False), ("a^b", False)])
+def test_a_cmd_program_is_started_unless_cmd_would_misread_its_path(tmp_path, folder, started):
     marker = tmp_path / "ran.txt"
-    for folder in ("a&b", "p%x%q", "(k)", "a^b"):
-        d = tmp_path / folder
-        d.mkdir()
-        prog = d / "t.cmd"
-        prog.write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
-        r = run_cli([str(prog), "hallo"], timeout=20)
-        assert r.code is None and ".cmd" in r.stderr and not marker.exists(), folder
-        ok_prog = tmp_path / "t.cmd"
-        ok_prog.write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
-        r = run_cli([str(ok_prog)], cwd=d, timeout=20)                 # the working folder, too
-        assert r.code is None and ".cmd" in r.stderr and not marker.exists(), folder
+    d = tmp_path / folder
+    d.mkdir()
+    (d / "t.cmd").write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
+    r = run_cli([str(d / "t.cmd"), "hallo"], timeout=20)
+    assert marker.exists() == started, folder
+    if started:
+        assert r.code == 0
+    else:
+        assert r.code is None and ".cmd" in r.stderr
 
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe reads the path of a .cmd file")
-def test_white_space_in_the_path_of_a_cmd_program_is_fine(tmp_path):
-    d = tmp_path / "mit Leerzeichen"
-    d.mkdir()
+def test_the_working_folder_of_a_cmd_program_is_not_read_by_cmd(tmp_path):
     marker = tmp_path / "ran.txt"
-    (d / "t.cmd").write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
-    assert run_cli([str(d / "t.cmd")], cwd=d, timeout=20).code == 0 and marker.exists()
+    (tmp_path / "t.cmd").write_text(f"@echo ran> \"{marker}\"\r\n", encoding="utf-8")
+    work = tmp_path / "F&E"
+    work.mkdir()
+    assert run_cli([str(tmp_path / "t.cmd")], cwd=work, timeout=20).code == 0 and marker.exists()
 
 
 def test_a_folder_that_is_held_for_a_moment_is_removed_all_the_same(tmp_path, monkeypatch):

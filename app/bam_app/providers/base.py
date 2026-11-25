@@ -79,18 +79,17 @@ class Provider(Protocol):
     def run(self, task: Task, on_event: Callable[[str], None] | None = None) -> RunResult: ...
 
 
-SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL",
-                "PRIVATE_KEY", "PASS", "PWD", "_AUTH", "DSN", "JWT", "SESSION")
-SECRET_ENDINGS = ("_PAT", "_KEY")
-SECRET_NAMES = ("PAT",)
-NOT_SECRET = ("SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE")   # match a mark, are kept
+SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY")   # anywhere in a name
+SECRET_WORDS = ("PASS", "PWD", "AUTH", "DSN", "JWT", "SESSION", "PAT")     # a part of a name between underscores
+SECRET_LAST = "KEY"                                                        # the last part of a name
+NOT_SECRET = ("PWD", "OLDPWD", "SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE")   # match a mark, are kept
 ALWAYS_DROP = ("OPENBIS", "PYBIS")
 
 
 def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (), keep: tuple[str, ...] = (),
               also_drop: tuple[str, ...] = ()) -> dict:
     """Environment for a CLI subprocess. Dropped: whatever belongs to openBIS or pybis (in every case), the names in
-    also_drop (in every case: the variables the app itself takes its API keys from), and every variable whose name
+    also_drop (the variables the app itself takes its API keys from; not the adapter's own key in the API-key account), and every variable whose name
     says it is a secret (token, API key, private key, password, auth, PAT, DSN, JWT, session, ...), so that no other
     service's secret reaches the program. Kept regardless: the names in keep (the provider's own sign-in variables) and
     a few names that only look like secrets (SSH_AUTH_SOCK, the client key of Claude Code); the names in key_vars (its
@@ -105,11 +104,13 @@ def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (),
     out = {}
     for name, value in env.items():
         upper = name.upper()
-        if any(part in upper for part in ALWAYS_DROP) or upper in drop_names:
+        own_key = upper in key_names and not personal_account      # the adapter's own key in the API-key account
+        if any(part in upper for part in ALWAYS_DROP) or (upper in drop_names and not own_key):
             continue
-        looks_secret = (any(part in upper for part in SECRET_PARTS) or upper.endswith(SECRET_ENDINGS)
-                        or upper in SECRET_NAMES)
-        if upper in keep_names or (upper in key_names and not personal_account):
+        words = upper.split("_")
+        looks_secret = (any(part in upper for part in SECRET_PARTS) or any(w in SECRET_WORDS for w in words)
+                        or words[-1] == SECRET_LAST)
+        if upper in keep_names or own_key:
             out[name] = value
         elif upper in key_names or looks_secret:
             continue
@@ -273,9 +274,10 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
     if cwd is not None and not Path(cwd).is_dir():
         return CliRun(None, stderr=f"Der Arbeitsordner {cwd} fehlt.")
     if os.name == "nt" and args and str(args[0]).lower().endswith((".cmd", ".bat")):
-        for own in (str(args[0]), str(cwd) if cwd is not None else ""):      # the path of the program and the folder, too
-            if any(c in CMD_UNSAFE for c in own):                            # (white space is fine: Python quotes it)
-                return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt diesen Pfad nicht: {own}")
+        own = str(args[0])             # the program's path: Python quotes it exactly when it holds white space, and inside
+        unsafe = "%!\"" if any(c.isspace() for c in own) else CMD_UNSAFE    # quotes cmd.exe reads & | < > ^ ( ) literally
+        if any(c in unsafe for c in own):                                   # (the working folder is never read by cmd.exe)
+            return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt diesen Pfad nicht: {own}")
         for arg in args[1:]:           # cmd.exe would read these as something other than text
             if any(c.isspace() or c in CMD_UNSAFE for c in str(arg)):
                 return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt dieses Argument nicht: {arg}")
