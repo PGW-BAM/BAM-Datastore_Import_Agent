@@ -274,8 +274,12 @@ def main(argv=None, ask=input) -> int:
     ws = Workspace(a.workspace)
 
     if a.cmd == "new":
-        pdir = ws.create_project(a.name, title=a.title, title_en=a.title_en, division=a.division, instance=a.instance,
-                                 space=a.space, project=a.project, inventory_projects=a.inventory)
+        try:
+            pdir = ws.create_project(a.name, title=a.title, title_en=a.title_en, division=a.division, instance=a.instance,
+                                     space=a.space, project=a.project, inventory_projects=a.inventory)
+        except (ValueError, OSError) as e:      # a name that is not accepted, a project that exists, a folder that cannot be written
+            print(f"Das Projekt wurde nicht angelegt. {e}")
+            return 2
         ensure_ignore(ws.root)
         print(f"Projekt angelegt: {pdir}\nWeiter mit: python -m bam_app --workspace {a.workspace} run {a.name}")
         return 0

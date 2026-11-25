@@ -60,6 +60,26 @@ def test_new_command_creates_a_project(root, capsys):
     assert code == 0 and cfg["space"] == "ANNA" and "korrosion" in capsys.readouterr().out
 
 
+NEW = ["--title", "Korrosionsversuche", "--title-en", "Corrosion tests", "--division", "FB 0.0",
+       "--instance", "https://playground.datastore.bam.de", "--space", "anna", "--project", "korrosion"]
+
+
+def test_new_command_refuses_with_a_sentence_not_a_traceback(root, capsys):
+    """A name the app does not accept, a project that exists, details that do not fit: code 2 and what is wrong."""
+    assert main(["--workspace", str(root), "new", "Fb Falsch", *NEW]) == 2
+    out = capsys.readouterr().out
+    assert "Fb Falsch" in out and "Kleinbuchstaben" in out and not (root / "projects" / "Fb Falsch").exists()
+
+    assert main(["--workspace", str(root), "new", "korrosion", *NEW]) == 0
+    capsys.readouterr()
+    assert main(["--workspace", str(root), "new", "korrosion", *NEW]) == 2
+    assert "gibt es schon" in capsys.readouterr().out
+
+    bad = [("ftp://x" if a == "https://playground.datastore.bam.de" else a) for a in NEW]
+    assert main(["--workspace", str(root), "new", "zweites", *bad]) == 2
+    assert "passen nicht" in capsys.readouterr().out and not (root / "projects" / "zweites").exists()
+
+
 def test_run_with_an_unknown_provider_is_refused(root):
     with pytest.raises(SystemExit):
         main(["--workspace", str(root), "run", "synthese", "--provider", "gibt_es_nicht"])
