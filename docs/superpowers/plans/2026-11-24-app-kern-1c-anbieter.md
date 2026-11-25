@@ -1977,6 +1977,30 @@ git commit -m "app: provider choice from settings and profile, doctor command"
 
 ---
 
+### Nacharbeit nach der Gesamtprüfung von Plan 1c
+
+Die Gesamtprüfung (alle sieben Tasks) ergab „bereit mit Nacharbeiten“. Behoben in `52b7880`, `8bf46ba` und `691cbaf`,
+nachgeschärft in `04ec24d`; maßgeblich ist das Repository.
+
+| Befund | Jetzt |
+|---|---|
+| Der Anthropic-Adapter baute ohne eigenen Schlüssel einen Client; das SDK nahm dann einen Schlüssel aus der Umgebung und sandte ihn an den eingestellten Endpunkt | Ohne eigenen Schlüssel wird kein Client gebaut; der Endpunkt wird immer ausdrücklich übergeben, `ANTHROPIC_BASE_URL` aus der Umgebung wirkt nicht |
+| Der Endpunkt eines API-Anbieters war nicht Teil der Vorgabe des Fachbereichs | `llm.endpoints` im Profil; bei verbindlicher Liste gilt nur der Endpunkt aus dem Profil oder der übliche des Anbieters (`registry.endpoint`) |
+| Vor dem ersten Lauf erschien nicht, was an den Anbieter geht (Spezifikation 6.3) | Einmal je Projekt, Anbieter und Endpunkt zeigt `run`, was wohin geht, und fragt nach Zustimmung (`state.data["disclosed"]`) |
+| `key_env = "OPENBIS_TOKEN"` hätte das openBIS-Token als API-Schlüssel gesendet | `settings.api_key` lehnt solche Namen ab |
+| Geheimnisse ohne die üblichen Namensteile erreichten die CLIs (`GH_PAT`, `NPM_AUTH`, `…_PRIVATE_KEY`, der eigene `key_env`) | Weitere Kennzeichen, geprüft an den Namensteilen zwischen Unterstrichen (`SESSIONNAME` oder `PWD` bleiben); die `key_env`-Namen der App werden den CLIs entzogen, außer es ist der eigene Schlüssel der CLI und die Person hat das API-Konto gewählt |
+| Der Suchprozess der Dateiwerkzeuge überlebte ein hartes Ende der App; ein Ordner `bam_cli_*` blieb im Temp-Ordner | Der Suchprozess liegt in einer Jobgruppe; das Aufräumen wartet und wiederholt |
+| Bereitschaftsprüfungen der API-Anbieter ohne Zeitgrenze; die Zeitgrenze eines Laufs konnte sich bei stockendem Strom fast verdoppeln | 20 Sekunden und keine Wiederholung für Prüfungen; Lesezeit je Anfrage höchstens 60 Sekunden |
+| `.cmd`-Regel sah den Pfad des Programms selbst nicht an | Der Programmpfad wird so gelesen wie von `cmd.exe`: Mit Leerzeichen steht er in Anführungszeichen, dann sind nur `%`, `!` und `"` gefährlich; ohne Leerzeichen auch `&|<>^()`. Der Arbeitsordner wird nicht geprüft (ihn liest `cmd.exe` nie) |
+| Kosten einer Aufgabe wurden gezählt, aber nie gezeigt | Hinweis nach jeder Aufgabe mit echtem Anbieter; „unvollständig“, wenn ein Preis fehlt |
+
+Bewusst offen, zu entscheiden: Eine Aufgabe hat keine Gesamtgrenze. Die Kostengrenze gilt je Lauf; eine große
+Strukturaufgabe kann aus bis zu 40 Teilläufen, einer Gegenprüfung und zwei Korrekturen bestehen, jeder mit der vollen
+Grenze. Die Zeitgrenze der CLIs hat keinen eigenen Schalter bei Claude Code (dort beendet die App den Prozess).
+`ProviderError.ABORTED` wird nie gemeldet: Ein Abbruch durch die Person beendet den Lauf als Unterbrechung.
+
+---
+
 ### Task 8: Echte Läufe (von Hand, kosten jeweils wenige Cent)
 
 Die Tests bis hier brauchen kein Konto. Dieser Task prüft die Adapter gegen die echten Programme und schließt, was am 2026-11-24 nicht messbar war.
@@ -2110,6 +2134,21 @@ Mistral Vibe:
 17. Exit-Code, `outcome` und `stop_reason`, wenn `--max-price`, `--max-turns` oder `--time-limit` greift (der Code
     nimmt Exit-Code 3 an); wie sieht ein fehlender oder ungültiger Schlüssel aus?
 18. Legt `vibe --version` auf einem Rechner ohne Konfiguration Dateien an oder startet eine Einrichtung?
+
+Weitere Fragen aus der Gesamtprüfung:
+19. Laden Claude Code oder Vibe Anweisungsdateien aus übergeordneten Ordnern (eine `CLAUDE.md` oder `AGENTS.md` im
+    Arbeitsordner der App, im Benutzerordner)?
+20. Bedeuten `--max-budget-usd` und `total_cost_usd` bei Anmeldung mit Abo etwas? Ist `--time-limit` von Vibe in
+    Sekunden, `cost_usd` in USD?
+21. Startet Claude Code bei `-p` oder `--version` eine Aktualisierung, die die Jobgruppe der App mitten im Vorgang
+    beenden würde?
+22. Was sieht die Person, wenn ihre CLI über einen Cloud-Zugang eingerichtet ist, dessen Zugangsdaten die App aus der
+    Umgebung entfernt?
+23. Ändert der einfache Befehl `doctor` (`claude auth status`, `--version`) etwas an der Konfiguration der Person, und
+    hinterlässt `doctor --try` den Probeordner in der Projektliste von Claude Code oder den vertrauenswürdigen Ordnern
+    von Vibe?
+24. Im BAM-Netz: Erreichen die API-Anbieter ihr Ziel durch den Proxy (das SDK nutzt weder die automatische
+    Proxy-Konfiguration noch den Zertifikatsspeicher von Windows)? Braucht Claude Code `NODE_EXTRA_CA_CERTS`?
 
 - [ ] **Step 8: Commit**
 

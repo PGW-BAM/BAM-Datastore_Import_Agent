@@ -264,7 +264,7 @@ Aufgabe (fest) und die Größe des Projekts (gemessen). Die Person muss dafür n
 | Anbieter | leicht | mittel | schwer |
 |---|---|---|---|
 | Anthropic (`api_anthropic`, `claude_cli`) | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-opus-5-5` |
-| Mistral (`api_openai`, `vibe_cli`) | Mistral Small 4 | `mistral-large-4-0` | `mistral-large-4-0` mit hohem Denkaufwand |
+| Mistral (`api_openai`, `vibe_cli`) | Mistral Small 4 | `mistral-large-4-0` | `mistral-large-4-0` (einen eigenen Schalter für den Denkaufwand setzt die App hier nicht; mittel und schwer unterscheiden sich bei Mistral nur in den Grenzen) |
 | anderer OpenAI-kompatibler Endpunkt | im Profil einzutragen | im Profil einzutragen | im Profil einzutragen |
 
 Die Zuordnung steht in `providers/models.yaml` und lässt sich im Fachbereichsprofil überschreiben (z. B. „schwer“ auf
@@ -336,17 +336,30 @@ App kein Ausgabeschema des Anbieters und behandelt alle gleich.
 | Adapter | Aufruf | Dateiwerkzeuge | Grenzen | Anmeldung prüfen |
 |---|---|---|---|---|
 | `claude_cli` | `claude -p --output-format json`, Anweisung über stdin, Arbeitsverzeichnis = Arbeitsordner | `--tools Read,Write,Edit,Glob,Grep`, `--permission-mode acceptEdits` | `--max-turns`, `--max-budget-usd` | `claude --version`, `claude auth status` |
-| `vibe_cli` | `vibe -p --prompt-file AUFGABE.md --workdir … --output json --output-dir … --trust --agent bam-app` | Agent-Datei im Arbeitsordner: nur `read_file`, `write_file`, `edit`, `grep`; `outside_workdir = "deny"` | `--max-turns`, `--max-price`, `--time-limit` | `vibe --version` (mindestens 3.0), kleiner Probelauf |
-| `api_anthropic` | Messages API mit Werkzeugaufrufen, eigene Schleife | `file_tools.py` | Runden, Token, Zeit | Probeaufruf |
-| `api_openai` | Chat Completions mit Werkzeugaufrufen, `base_url` frei wählbar | `file_tools.py` | Runden, Token, Zeit | Probeaufruf |
+| `vibe_cli` | `vibe --prompt-file AUFGABE.md --workdir . --output json --output-dir vibe --trust --agent accept-edits` | eingebauter Agent `accept-edits`, über `--enabled-tools` nur `read_file`, `write_file`, `edit`, `grep` | `--max-turns`, `--max-price`, `--time-limit` | `vibe --version` (mindestens 2.26); die Anmeldung zeigt sich erst beim ersten Lauf |
+| `api_anthropic` | Messages API mit Werkzeugaufrufen, eigene Schleife | `file_tools.py` | Runden, Kosten, Zeit | Probeaufruf |
+| `api_openai` | Chat Completions mit Werkzeugaufrufen; der Endpunkt kommt aus dem Fachbereichsprofil oder den eigenen Einstellungen (Abschnitt 7) | `file_tools.py` | Runden, Kosten, Zeit | Probeaufruf |
 
 - `api_openai` deckt Mistral (`https://api.mistral.ai/v1`) und einen möglichen BAM-internen Endpunkt ab.
-- `file_tools.py` kennt vier Werkzeuge: `liste`, `lies` (mit Zeilenbereich, weil `catalog.json` 2 MB hat), `suche`
-  (regulärer Ausdruck) und `schreibe`. Jeder Pfad wird aufgelöst und muss im Arbeitsordner liegen; `schreibe` nimmt nur
-  die Dateinamen aus `Task.writable` unter `out/` an.
-- **Umgebung der CLI-Prozesse:** Die App entfernt `OPENBIS_TOKEN` immer. Ist „persönliches Konto“ gewählt, entfernt sie
-  auch `ANTHROPIC_API_KEY` bzw. `MISTRAL_API_KEY`, weil ein geerbter Schlüssel sonst Vorrang vor der Anmeldung hätte.
-- Die CLI wird über `shutil.which` gefunden (unter Windows `claude.cmd` bzw. `claude.exe`), Ein- und Ausgabe sind UTF-8.
+- **Die Grenze des Arbeitsordners** halten bei den beiden API-Anbietern die Werkzeuge der App selbst
+  (`file_tools.py`: `liste`, `lies`, `suche`, `schreibe`): Ein Pfad wird zuerst an seinen Teilen beurteilt, kein Teil
+  des Weges darf eine Verknüpfung sein, gelesen werden nur gewöhnliche Dateien ohne zweiten Namen, und `schreibe`
+  ersetzt nur die Dateinamen aus `Task.writable` unter `out/`. **Bei den beiden CLIs ist diese Grenze nicht geprüft:**
+  Sie bringen eigene Dateiwerkzeuge mit. Die ursprünglich vorgesehene eigene Agent-Datei für Vibe mit
+  `outside_workdir = "deny"` gibt es nicht; ob die eingebauten Mittel dasselbe leisten, klärt erst die Handprüfung
+  (Plan 1c, Task 8). Bis dahin weist die App bei jedem Lauf mit einer CLI darauf hin, sie nicht für vertrauliche Inhalte
+  zu verwenden.
+- **Umgebung der CLI-Prozesse:** Die App entfernt alles, was wie ein Geheimnis heißt (Token, Schlüssel, Passwörter,
+  auch die anderer Dienste), und lässt nur stehen, was die jeweilige CLI für ihre eigene Anmeldung braucht. Ist
+  „persönliches Konto“ gewählt, entfernt sie auch `ANTHROPIC_API_KEY` bzw. `MISTRAL_API_KEY`, weil ein geerbter
+  Schlüssel sonst Vorrang vor der Anmeldung hätte. Die Werte der Variablen sieht sie nicht an.
+- **Start der CLI:** Ausgabe in Dateien, beim Zeitlimit und bei jedem Abbruch (auch Strg+C) wird der ganze Prozessbaum
+  beendet. Ein Programm, das unter Windows eine `.cmd`-Datei ist, wird nicht mit Argumenten oder aus einem Ordner
+  gestartet, die `cmd.exe` anders lesen würde.
+- **Schlüssel:** Ein API-Anbieter sendet nur seinen eigenen Schlüssel und nur an den Endpunkt, der für ihn gilt; ohne
+  eigenen Schlüssel wird keine Verbindung aufgebaut. Der Schlüssel steht in keiner Datei, Meldung oder Ausnahme.
+- **Kosten:** Jede Runde zählt, auch die gescheiterte, im Zweifel zu hoch. Hat ein Modell keinen Preis, rechnet die
+  Grenze mit dem höchsten Preis der Tabelle; ausgewiesen wird dann „unbekannt“, nie 0.
 
 ### 6.3 Verbinden
 
@@ -359,15 +372,20 @@ gedacht. Anthropics Bedingungen verlangen für Produkte API-Schlüssel und regel
 Werkzeug nicht eindeutig; Mistral verbietet nur die Einbindung in Produkte für Dritte. Für den Regelbetrieb im
 Fachbereich empfiehlt die App deshalb einen API-Schlüssel oder einen Team-/Enterprise-Vertrag.
 
-Vor dem ersten Lauf zeigt die App einmal, was an den Anbieter geht: Interview-Antworten, PRD, Katalog des Standards
-und der Export der Instanz (Typen, Projekte, Collections, Namen der Geräte im Inventar). Zugangsdaten und Messdaten
+Vor dem ersten Lauf zeigt die App einmal je Projekt, Anbieter und Endpunkt, was an den Anbieter geht und wohin:
+Interview-Antworten, PRD, Katalog des Standards und der Export der Instanz (Typen, Projekte, Collections, Namen der
+Geräte im Inventar). Die Person bestätigt das; die Zustimmung steht im Status des Projekts. Zugangsdaten und Messdaten
 gehen nie hinaus.
 
 ## 7. Fachbereichsprofil
 
 Datei `profiles/<fachbereich>.yaml`, gepflegt von Data Store Steward oder Fachbereichsleitung. Die App hat keine eigene
 Rechteverwaltung: Pflegen kann, wer in den Ordner schreiben darf. Alles im Profil ist eine Empfehlung mit Begründung.
-Eine Ausnahme kann verbindlich sein: die Liste der erlaubten KI-Anbieter (Datenschutz).
+Eine Ausnahme kann verbindlich sein: die Liste der erlaubten KI-Anbieter (Datenschutz). Zur Liste gehört, wohin ein
+API-Anbieter sendet (`llm.endpoints`): Ist die Liste verbindlich, gilt für jeden Anbieter der Endpunkt aus dem Profil,
+sonst der übliche des Anbieters; ein eigener Endpunkt aus den Einstellungen der Person oder der Umgebung wird dann
+abgelehnt. Ohne verbindliche Liste darf die Person einen eigenen Endpunkt eintragen. Lässt sich die Liste nicht sicher
+bestimmen (Profil nicht lesbar, widersprüchlich), ist kein Anbieter erlaubt.
 
 ```yaml
 division: FB 7.2
@@ -390,6 +408,8 @@ llm:
   allowed: [api_openai, vibe_cli, claude_cli, api_anthropic]
   binding: false
   default: api_openai
+  endpoints:                    # optional; wohin ein API-Anbieter sendet
+    api_openai: "https://api.mistral.ai/v1"
   models:                       # optional; überschreibt providers/models.yaml
     api_anthropic: {schwer: "claude-fable-5-2"}
 ```
