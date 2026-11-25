@@ -15,11 +15,12 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 from typing import Callable
 
 from . import models
-from .base import Probe, ProviderError, RunResult, Task, as_cost, is_link, run_cli, scrub_env, write_log
+from .base import Probe, ProviderError, RunResult, Task, as_cost, is_link, remove_tree, run_cli, scrub_env, write_log
 
 TOOLS = ("read_file", "write_file", "edit", "grep")
 KEY_VARS = ("MISTRAL_API_KEY",)
@@ -61,7 +62,8 @@ class VibeCli:
     id = "vibe_cli"
 
     def __init__(self, overrides: dict | None = None, personal_account: bool = True, command: list[str] | None = None,
-                 grace: int = 30):
+                 grace: int = 30, drop_env: tuple[str, ...] = ()):
+        self.drop_env = tuple(drop_env)     # variables the app takes its own API keys from: never handed to Vibe
         self.overrides = overrides
         self.personal_account = personal_account
         self.command = command
@@ -74,22 +76,28 @@ class VibeCli:
         return [exe] if exe else None
 
     def _env(self) -> dict:
-        env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP)
+        env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP, self.drop_env)
         env["PYTHONIOENCODING"] = "utf-8"
         return env
 
     def probe(self) -> Probe:
+        """Asked in a new empty folder, not in the person's current one: the program may load settings from where it starts."""
+        folder = None
         try:
-            return self._probe()
+            folder = Path(tempfile.mkdtemp(prefix="bam_probe_"))
+            return self._probe(folder)
         except Exception as e:      # noqa: BLE001 - a probe never raises
             return Probe(False, "nicht prüfbar", f"Vibe ließ sich nicht prüfen: {e}")
+        finally:
+            if folder is not None:
+                remove_tree(folder)
 
-    def _probe(self) -> Probe:
+    def _probe(self, cwd: Path | None = None) -> Probe:
         cmd = self._cmd()
         install = "Mistral Vibe installieren: uv tool install mistral-vibe"
         if cmd is None:
             return Probe(False, "nicht installiert", install)
-        out = run_cli(cmd + ["--version"], env=self._env(), timeout=PROBE_SECONDS)
+        out = run_cli(cmd + ["--version"], cwd=cwd, env=self._env(), timeout=PROBE_SECONDS)
         if out.missing:
             return Probe(False, "nicht installiert", install)
         if out.timed_out:

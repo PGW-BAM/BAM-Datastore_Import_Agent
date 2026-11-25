@@ -72,10 +72,13 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
     """overrides: llm.models of the division profile. base_url: the address endpoint() decided on (else the person's
     own or the default). Only constructs: nothing is started or contacted."""
     personal = (cfg.get("personal_account", True) if isinstance(cfg, dict) else True) is not False
+    # the variables the app's own API keys come from (as the settings name them) must not reach a command-line program
+    drop = tuple(n for n in (_text(_section(cfg, p), "key_env") for p in ("api_anthropic", "api_openai")) if n)
     if provider_id == "claude_cli":
-        return ClaudeCli(overrides=overrides, personal_account=personal, isolate=_section(cfg, "claude_cli").get("isolate") is True)
+        return ClaudeCli(overrides=overrides, personal_account=personal, isolate=_section(cfg, "claude_cli").get("isolate") is True,
+                         drop_env=drop)
     if provider_id == "vibe_cli":
-        return VibeCli(overrides=overrides, personal_account=personal)
+        return VibeCli(overrides=overrides, personal_account=personal, drop_env=drop)
     if provider_id == "api_anthropic":
         own = _section(cfg, "api_anthropic")
         key_env = _text(own, "key_env", "ANTHROPIC_API_KEY")

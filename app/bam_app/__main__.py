@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -14,7 +13,7 @@ from typing import Callable
 from . import cli, openbis, settings, sizing, standard, steps
 from . import profile as profiles
 from .providers import registry
-from .providers.base import Task
+from .providers.base import Task, remove_tree
 from .providers.fake import FakeProvider, replay
 from .state import State, StateError
 from .workspace import Locked, Workspace
@@ -63,7 +62,12 @@ def _try(try_id: str, cfg: dict) -> int:
         return 1
     if try_id in registry.CLI_IDS:
         print(CLI_NOTICE)
-    work = Path(tempfile.mkdtemp(prefix="bam_probe_"))
+    try:
+        work = Path(tempfile.mkdtemp(prefix="bam_probe_"))
+    except OSError:
+        print(f"{try_id}: Der Probelauf braucht einen temporären Ordner, und der ließ sich nicht anlegen. "
+              "Bitte prüfen, ob auf dem Laufwerk für temporäre Dateien noch Platz ist.")
+        return 1
     try:
         (work / "in").mkdir()
         (work / "out").mkdir()
@@ -74,8 +78,11 @@ def _try(try_id: str, cfg: dict) -> int:
                     tier="leicht", max_turns=8, max_cost=0.5, time_limit=180)
         r = provider.run(task)
         wrote = (work / "out" / "wort.txt").is_file()
+    except OSError:
+        print(f"{try_id}: Der Probelauf konnte seine Dateien im temporären Ordner nicht anlegen.")
+        return 1
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        remove_tree(work)
     if not r.ok:
         print(f"{try_id}: Probelauf gescheitert ({r.error.value if r.error else 'ohne Angabe'}). {r.message}")
         return 1

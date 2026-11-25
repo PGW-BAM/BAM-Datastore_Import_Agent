@@ -23,7 +23,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .base import Task, is_link
+from .base import Task, close_job, is_link, kill_with_me
 
 READ_LINES = 400       # default and maximum per call
 LINE_CHARS = 2000
@@ -254,10 +254,11 @@ def _suche(task: Task, muster: str, pfad: str = "in") -> str:
     mine, theirs = ctx.Pipe(duplex=False)
     child = ctx.Process(target=_search, args=(muster, [str(p) for p in paths], str(root), (MAX_HITS, LINE_CHARS), theirs),
                         daemon=True)
-    result = None
+    result, job = None, None
     try:
         child.start()
-        theirs.close()                 # so that the end of the child shows as end of file
+        job = kill_with_me(child)      # Windows: the child ends with the app, also when the app is killed hard
+        theirs.close()               # so that the end of the child shows as end of file
         try:
             # wait for the answer or for the end of the child, whichever comes first (a child that dies at its
             # start must not make the model wait the whole time)
@@ -276,6 +277,7 @@ def _suche(task: Task, muster: str, pfad: str = "in") -> str:
             child.kill()
         if child.pid is not None:
             child.join()
+        close_job(job)
     if result is None:
         raise ToolError("Die Suche ist fehlgeschlagen.")
     hits, reached = result

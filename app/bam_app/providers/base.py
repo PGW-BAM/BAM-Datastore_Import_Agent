@@ -79,26 +79,39 @@ class Provider(Protocol):
     def run(self, task: Task, on_event: Callable[[str], None] | None = None) -> RunResult: ...
 
 
-SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL",
+                "PRIVATE_KEY", "PASS", "PWD", "_AUTH", "DSN", "JWT", "SESSION")
+SECRET_ENDINGS = ("_PAT", "_KEY")
+SECRET_NAMES = ("PAT",)
+NOT_SECRET = ("SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE")   # match a mark, are kept
 ALWAYS_DROP = ("OPENBIS", "PYBIS")
 
 
-def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (), keep: tuple[str, ...] = ()) -> dict:
-    """Environment for a CLI subprocess. Dropped: whatever belongs to openBIS or pybis (in every case), and every
-    variable whose name says it is a secret (token, API key, password, credential, ...), so that no other service's
-    secret reaches the program. Kept regardless: the names in keep (the provider's own sign-in variables); the names in
-    key_vars (its own API keys) only when no personal login is meant. Everything else the program needs stays (PATH,
-    the user profile, proxies, certificates, ...). Names are compared without regard to case, as Windows does."""
-    keep_names = {k.upper() for k in keep}
+def scrub_env(env: dict, personal_account: bool, key_vars: tuple[str, ...] = (), keep: tuple[str, ...] = (),
+              also_drop: tuple[str, ...] = ()) -> dict:
+    """Environment for a CLI subprocess. Dropped: whatever belongs to openBIS or pybis (in every case), the names in
+    also_drop (in every case: the variables the app itself takes its API keys from), and every variable whose name
+    says it is a secret (token, API key, private key, password, auth, PAT, DSN, JWT, session, ...), so that no other
+    service's secret reaches the program. Kept regardless: the names in keep (the provider's own sign-in variables) and
+    a few names that only look like secrets (SSH_AUTH_SOCK, the client key of Claude Code); the names in key_vars (its
+    own API keys) only when no personal login is meant. Everything else the program needs stays (PATH, the user
+    profile, proxies, certificates, ...). Names are compared without regard to case, as Windows does.
+
+    Only names are looked at, never values: a variable with an innocent name that holds a secret (a DATABASE_URL with
+    a password in it) is passed on."""
+    keep_names = {k.upper() for k in keep} | set(NOT_SECRET)
     key_names = {k.upper() for k in key_vars}
+    drop_names = {k.upper() for k in also_drop}
     out = {}
     for name, value in env.items():
         upper = name.upper()
-        if any(part in upper for part in ALWAYS_DROP):
+        if any(part in upper for part in ALWAYS_DROP) or upper in drop_names:
             continue
+        looks_secret = (any(part in upper for part in SECRET_PARTS) or upper.endswith(SECRET_ENDINGS)
+                        or upper in SECRET_NAMES)
         if upper in keep_names or (upper in key_names and not personal_account):
             out[name] = value
-        elif upper in key_names or any(part in upper for part in SECRET_PARTS):
+        elif upper in key_names or looks_secret:
             continue
         else:
             out[name] = value
@@ -167,12 +180,21 @@ def _kill_group(proc: subprocess.Popen) -> None:
             pass
 
 
-def _job_for(proc: subprocess.Popen):
-    """Windows: a job object that ends every process in it when its handle is closed, with the program in it.
-    Returns the handle, or None when it cannot be made (the caller then goes on without; never raises)."""
+def kill_with_me(proc):
+    """Windows: a job object that ends every process in it when its handle is closed (or when this process ends, also
+    when it is killed hard), with the program in it. proc: a subprocess.Popen, a multiprocessing.Process or the
+    process handle itself. Returns what close_job() takes, or None when no job can be made (the caller then goes on
+    without; never raises). Elsewhere nothing is done."""
     if os.name != "nt":
         return None
     try:
+        handle = getattr(proc, "_handle", None)
+        if handle is None:
+            handle = getattr(getattr(proc, "_popen", None), "_handle", None)      # multiprocessing.Process (spawn)
+        if handle is None and isinstance(proc, int):
+            handle = proc
+        if handle is None:
+            return None
         import ctypes
         from ctypes import wintypes
 
@@ -205,7 +227,7 @@ def _job_for(proc: subprocess.Popen):
         if not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ...ExtendedLimitInformation
             k.CloseHandle(job)
             return None
-        if not k.AssignProcessToJobObject(job, int(proc._handle)):
+        if not k.AssignProcessToJobObject(job, int(handle)):
             k.CloseHandle(job)
             return None
         return job
@@ -213,7 +235,8 @@ def _job_for(proc: subprocess.Popen):
         return None
 
 
-def _close_job(job) -> None:
+def close_job(job) -> None:
+    """Close what kill_with_me returned: ends every process still in the job. Never raises."""
     if job:
         try:
             import ctypes
@@ -250,6 +273,9 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
     if cwd is not None and not Path(cwd).is_dir():
         return CliRun(None, stderr=f"Der Arbeitsordner {cwd} fehlt.")
     if os.name == "nt" and args and str(args[0]).lower().endswith((".cmd", ".bat")):
+        for own in (str(args[0]), str(cwd) if cwd is not None else ""):      # the path of the program and the folder, too
+            if any(c in CMD_UNSAFE for c in own):                            # (white space is fine: Python quotes it)
+                return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt diesen Pfad nicht: {own}")
         for arg in args[1:]:           # cmd.exe would read these as something other than text
             if any(c.isspace() or c in CMD_UNSAFE for c in str(arg)):
                 return CliRun(None, stderr=f"Das Programm ist eine .cmd-Datei und verträgt dieses Argument nicht: {arg}")
@@ -276,7 +302,7 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
                     return CliRun(None, missing=True)
                 except (OSError, ValueError) as e:
                     return CliRun(None, stderr=str(e))
-                job = _job_for(proc)
+                job = kill_with_me(proc)
                 timed_out = too_much = False
                 limit = MAX_CLI_OUTPUT * OUTPUT_STOP_FACTOR
                 deadline = time.monotonic() + timeout
@@ -308,10 +334,28 @@ def run_cli(args: list[str], cwd: Path | None = None, env: dict | None = None, s
     except Exception as e:             # noqa: BLE001 - run_cli never raises (Ctrl+C passes through, after cleanup)
         return CliRun(None, stderr=str(e))
     finally:
-        _close_job(job)                # ends whatever of the program's tree is still running, also after a normal exit
+        close_job(job)                # ends whatever of the program's tree is still running, also after a normal exit
         if proc is not None:
             _kill_group(proc)
-        shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                proc.wait(timeout=2)   # the program itself is gone before its files are removed
+            except (subprocess.SubprocessError, OSError):
+                pass
+        remove_tree(tmp)
+
+
+def remove_tree(path: Path, attempts: int = 8) -> None:
+    """Remove a folder of ours that processes may still hold files of for a moment (Windows: a program that was just
+    stopped, a virus scanner). Retried with short pauses; never raises."""
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.1 * (attempt + 1))
+    shutil.rmtree(path, ignore_errors=True)
 
 
 MAX_PLAUSIBLE_COST = 10_000.0          # USD; a CLI's report of more than this is not believed

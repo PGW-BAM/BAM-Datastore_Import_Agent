@@ -29,11 +29,13 @@ except ImportError:  # the package is only needed when this provider is used
     openai = None
 
 MISTRAL = "https://api.mistral.ai/v1"
+PROBE_TIMEOUT = 20           # seconds; the SDK's own default would wait for minutes (and retry)
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 SHOWN_ARGUMENTS = 300       # how much of unreadable arguments goes back to the model
 ALLOWED_EXTRA = ("temperature", "top_p", "max_tokens", "seed", "extra_body")   # what a setting may add to a request
+OWN_FIELDS = ("model", "messages", "tools", "tool_choice", "stream", "n")      # fields of the request that extra_body may not carry
 MAX_TURN_RESULT = 400_000   # characters of tool results that go back to the model in one turn
 NAME_CHARS = 100            # tool names are cut to this length in the log
 TOO_LONG = ("too long", "context length", "context window", "too many tokens", "maximum context", "context_length")
@@ -168,7 +170,7 @@ class ApiOpenAI:
 
     def _probe(self) -> Probe:
         wanted = {models.model_for(self.id, t, self.overrides, self.table) for t in ("leicht", "mittel", "schwer")}
-        listing = self._client().models.list()
+        listing = self._client().with_options(timeout=PROBE_TIMEOUT, max_retries=0).models.list()
         known = {getattr(m, "id", None) for m in (getattr(listing, "data", None) or [])}
         missing = sorted(m for m in wanted if m not in known)
         where = _origin(self.base_url)
@@ -190,7 +192,7 @@ class ApiOpenAI:
             return RunResult(False, ProviderError.OTHER, f"Die Modelltabelle ließ sich nicht verwenden ({type(e).__name__}).")
         if model is None:
             return RunResult(False, ProviderError.OTHER, "Für diese Stufe ist kein Modell festgelegt.")
-        state = {"in": 0, "out": 0, "calls": [], "ignored": []}
+        state = {"in": 0, "out": 0, "last_in": 0, "calls": [], "ignored": []}
         log = task.workdir / "anbieter.json"
 
         def bound() -> float:
@@ -223,7 +225,16 @@ class ApiOpenAI:
         wanted = self.extra.get(tier)
         wanted = wanted if isinstance(wanted, dict) else {}
         state["ignored"] = sorted({str(k)[:40] for k in wanted if k not in ALLOWED_EXTRA})
-        return {k: v for k, v in wanted.items() if k in ALLOWED_EXTRA}
+        kept = {k: v for k, v in wanted.items() if k in ALLOWED_EXTRA}
+        if "extra_body" in kept:       # raw fields of the request: the ones the adapter owns may not be replaced
+            body = kept["extra_body"]
+            if isinstance(body, dict):
+                state["ignored"] += sorted(f"extra_body.{str(k)[:40]}" for k in body if k in OWN_FIELDS or not isinstance(k, str))
+                kept["extra_body"] = {k: v for k, v in body.items() if isinstance(k, str) and k not in OWN_FIELDS}
+            else:
+                state["ignored"].append("extra_body")
+                del kept["extra_body"]
+        return kept
 
     def _loop(self, task: Task, model: str, state: dict, bound, done) -> RunResult:
         tools = [{"type": "function", "function": {"name": s["name"], "description": s["description"], "parameters": s["parameters"]}}
@@ -242,10 +253,17 @@ class ApiOpenAI:
                 resp = self._client().with_options(timeout=remaining, max_retries=0).chat.completions.create(
                     model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
             except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
+                if not _is(e, "AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError"):
+                    # a time-out, a lost connection: the request was sent and may have been billed (as the Anthropic
+                    # adapter counts it): the input of the last answer and the largest answer that was allowed
+                    body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
+                    state["in"] += state["last_in"]
+                    state["out"] += _count(extra.get("max_tokens", body.get("max_tokens")))
                 kind, text = self._classify(e)
                 return done(False, kind, text)
             usage = getattr(resp, "usage", None)
-            state["in"] += _count(getattr(usage, "prompt_tokens", None))
+            state["last_in"] = _count(getattr(usage, "prompt_tokens", None))
+            state["in"] += state["last_in"]
             state["out"] += _count(getattr(usage, "completion_tokens", None))
             choices = getattr(resp, "choices", None)
             if not isinstance(choices, (list, tuple)) or not choices:

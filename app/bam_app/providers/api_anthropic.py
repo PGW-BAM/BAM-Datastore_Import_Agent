@@ -31,6 +31,8 @@ except ImportError:  # the package is only needed when this provider is used
 
 DEFAULT_URL = "https://api.anthropic.com"
 MAX_TOKENS = 64000
+PROBE_TIMEOUT = 20           # seconds; the SDK's own default would wait for minutes (and retry)
+READ_TIMEOUT = 60            # seconds without a byte from the server, at most
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 NO_FALLBACK = ("claude-haiku",)     # no server-side fallback for these models
 INSTALL = "Das Paket anthropic fehlt: python -m pip install anthropic"
@@ -208,7 +210,7 @@ class ApiAnthropic:
         for tier in ("leicht", "mittel", "schwer"):
             model = models.model_for(self.id, tier, self.overrides, self.table)
             try:
-                self._client().models.retrieve(model)
+                self._client().with_options(timeout=PROBE_TIMEOUT, max_retries=0).models.retrieve(model)
             except Exception as e:  # noqa: BLE001
                 if not _is(e, "NotFoundError"):
                     raise
@@ -229,7 +231,8 @@ class ApiAnthropic:
         kw = dict(model=model, max_tokens=MAX_TOKENS, system=file_tools.SYSTEM, tools=tools, messages=messages,
                   thinking={"type": "adaptive"}, output_config={"effort": models.effort(tier, self.table)},
                   cache_control={"type": "ephemeral"})
-        client = self._client().with_options(timeout=remaining, max_retries=0)   # the SDK would retry a timeout twice
+        # the SDK would retry a timeout twice; the read timeout restarts with every chunk, so it is capped as well as the whole
+        client = self._client().with_options(timeout=min(remaining, READ_TIMEOUT), max_retries=0)
         if direct and not model.startswith(NO_FALLBACK):
             return client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **kw)
         return client.messages.stream(**kw)

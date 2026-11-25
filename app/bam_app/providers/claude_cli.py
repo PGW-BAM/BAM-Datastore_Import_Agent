@@ -10,11 +10,12 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable
 
 from . import models
-from .base import Probe, ProviderError, RunResult, Task, as_cost, run_cli, scrub_env, write_log
+from .base import Probe, ProviderError, RunResult, Task, as_cost, remove_tree, run_cli, scrub_env, write_log
 
 TOOLS = "Read,Write,Edit,Glob,Grep"
 KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
@@ -29,7 +30,8 @@ class ClaudeCli:
     id = "claude_cli"
 
     def __init__(self, overrides: dict | None = None, personal_account: bool = True, command: list[str] | None = None,
-                 isolate: bool = False):
+                 isolate: bool = False, drop_env: tuple[str, ...] = ()):
+        self.drop_env = tuple(drop_env)            # variables the app takes its own API keys from: never handed to the CLI
         self.overrides = overrides
         self.personal_account = personal_account   # True: subscription login, API keys are kept away from the CLI
         self.command = command
@@ -42,19 +44,25 @@ class ClaudeCli:
         return [exe] if exe else None
 
     def _env(self) -> dict:
-        return scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP)
+        return scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP, self.drop_env)
 
     def probe(self) -> Probe:
+        """Asked in a new empty folder, not in the person's current one: the program may load settings from where it starts."""
+        folder = None
         try:
-            return self._probe()
+            folder = Path(tempfile.mkdtemp(prefix="bam_probe_"))
+            return self._probe(folder)
         except Exception as e:      # noqa: BLE001 - a probe never raises
             return Probe(False, "nicht prüfbar", f"Claude Code ließ sich nicht prüfen: {e}")
+        finally:
+            if folder is not None:
+                remove_tree(folder)
 
-    def _probe(self) -> Probe:
+    def _probe(self, cwd: Path | None = None) -> Probe:
         cmd = self._cmd()
         if cmd is None:
             return Probe(False, "nicht installiert", "Claude Code installieren: https://claude.com/claude-code")
-        v = run_cli(cmd + ["--version"], env=self._env(), timeout=PROBE_SECONDS)
+        v = run_cli(cmd + ["--version"], cwd=cwd, env=self._env(), timeout=PROBE_SECONDS)
         if v.missing:
             return Probe(False, "nicht installiert", "Claude Code installieren: https://claude.com/claude-code")
         if v.timed_out:
@@ -63,7 +71,7 @@ class ClaudeCli:
         if v.code != 0 or not m:
             return Probe(False, "unerwartete Antwort", "Claude Code nennt seine Version nicht. Ist es richtig installiert?")
         version = m.group(0)
-        st = run_cli(cmd + ["auth", "status"], env=self._env(), timeout=PROBE_SECONDS)
+        st = run_cli(cmd + ["auth", "status"], cwd=cwd, env=self._env(), timeout=PROBE_SECONDS)
         if st.timed_out:
             return Probe(False, "antwortet nicht", "Claude Code hat auf die Frage nach der Anmeldung nicht geantwortet.", version)
         try:
