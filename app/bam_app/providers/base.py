@@ -97,7 +97,9 @@ SECRET_PARTS = ("TOKEN", "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "C
 SECRET_WORDS = ("PASS", "PASSPHRASE", "PW", "PWD", "CRED", "CREDS", "AUTH", "DSN", "JWT", "SESSION", "PAT", "SAS",
                 "LOGIN")                                                   # a part of a name between _ (or -)
 SECRET_LAST = ("KEY", "KEYS")                                              # the last part of a name
-NOT_SECRET = ("PWD", "OLDPWD", "SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE")   # match a mark, are kept
+NOT_SECRET = ("PWD", "OLDPWD", "SSH_AUTH_SOCK", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+              "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+              "CLAUDE_CODE_API_KEY_HELPER_TTL_MS")      # match a mark, are kept (the last three are switches of Claude Code)
 NOT_BY_PART = NOT_SECRET + ("WT_SESSION", "TERM_SESSION_ID", "DBUS_SESSION_BUS_ADDRESS", "NPM_CONFIG_ALWAYS_AUTH")  # the part rules spare these
 NOT_BY_PART_PREFIX = ("XDG_SESSION_",)
 ALWAYS_DROP = ("OPENBIS", "PYBIS")

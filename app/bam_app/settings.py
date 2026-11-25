@@ -46,7 +46,7 @@ def safe_address(url) -> bool:
         return False
     if parts.scheme.casefold() == "https":
         return True
-    return parts.scheme.casefold() == "http" and (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"))
+    return parts.scheme.casefold() == "http" and host in ("localhost", "127.0.0.1", "::1")
 
 
 def _read(path) -> tuple[dict, list[str]]:

@@ -208,7 +208,8 @@ def test_the_endpoint_rule_reads_all_profiles_of_the_division_and_no_others(root
 
 @pytest.mark.parametrize("url, safe", [("https://llm.intern.example/v1", True), ("http://localhost:8000/v1", True),
                                        ("http://127.0.0.1:8000/v1", True), ("http://[::1]:8000/v1", True),
-                                       ("http://modell.localhost/v1", True), ("http://llm.intern.example/v1", False),
+                                       ("http://localhost:11434/v1", True), ("http://evil.localhost/v1", False),
+                                       ("http://app.localhost:8080", False), ("http://llm.intern.example/v1", False),
                                        ("http://localhost.evil.example/v1", False), ("ftp://localhost/x", False),
                                        ("https://u:p@llm.example/v1", False), ("llm.example/v1", False), ("https://", False)])
 def test_which_addresses_are_safe(url, safe):
@@ -218,6 +219,15 @@ def test_which_addresses_are_safe(url, safe):
 def test_a_plain_http_address_is_named_by_the_settings_and_refused_by_the_provider(root, made, capsys):
     _settings('[api_openai]\nbase_url = "http://llm.intern.example/v1"\n')
     assert "api_openai.base_url" in " ".join(settings.problems())
+    assert _go(root, "--provider", "api_openai") == 2 and made == []
+    assert "nicht erlaubt" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("url", ["http://evil.localhost/v1", "http://app.localhost:8080"])
+def test_a_name_below_localhost_is_not_this_machine(root, made, capsys, url):
+    _settings(f'[api_openai]\nbase_url = "{url}"\n')
+    assert "api_openai.base_url" in " ".join(settings.problems())
+    assert registry.endpoint("api_openai", settings.load(), None, False)[0] is None
     assert _go(root, "--provider", "api_openai") == 2 and made == []
     assert "nicht erlaubt" in capsys.readouterr().out
 

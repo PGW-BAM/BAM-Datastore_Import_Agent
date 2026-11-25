@@ -47,6 +47,15 @@ def test_the_reviewers_names_go_and_the_harmless_ones_stay():
     assert set(STAY) == set(out), set(STAY) ^ set(out)
 
 
+def test_three_switches_of_claude_code_are_not_secrets_and_the_oauth_token_is_unchanged():
+    switches = ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS")
+    out = scrub_env({n: "1" for n in switches}, True)
+    assert set(out) == set(switches)
+    env = {"CLAUDE_CODE_OAUTH_TOKEN": "t"}
+    assert scrub_env(env, True, keep=("CLAUDE_CODE_OAUTH_TOKEN",)) == env      # kept where the adapter lists it
+    assert scrub_env(env, True) == {}                                         # dropped where nobody does
+
+
 # --- N5: what the notice says -------------------------------------------------------------------------------------------
 
 def test_the_notice_names_the_further_content_of_the_task_folder(root, monkeypatch, capsys):
