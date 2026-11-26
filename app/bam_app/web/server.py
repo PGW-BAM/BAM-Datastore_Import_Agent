@@ -16,6 +16,7 @@ import os
 import secrets
 import socket
 import sys
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -63,7 +64,6 @@ class Config:
 
     def __post_init__(self):
         if self.clock is None:
-            import time
             self.clock = time.monotonic
 
 
@@ -211,7 +211,7 @@ def _open_routes(app: FastAPI) -> None:
     def launch(request: Request):
         gate = request.app.state.gate
         nonce = request.headers.get("x-launch-nonce")
-        if not gate.check_launch(nonce, request.headers.get("x-launch-proof")):
+        if not gate.check_launch(nonce, request.headers.get("x-launch-time"), request.headers.get("x-launch-proof")):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         ticket = gate.new_ticket()
         return JSONResponse({"ticket": ticket, "proof": gate.server_proof(nonce, ticket)})
@@ -305,8 +305,10 @@ def _request_ticket(port: int, launch_key: str) -> str | None:
     Whatever else holds the port (the process of the state file died and the port was reused) gets nothing it could use,
     and nothing is opened for it. None for any failure or a wrong proof."""
     nonce = secrets.token_urlsafe(16)
+    stamp = int(time.time())
     body = _local(f"http://127.0.0.1:{port}/launch", method="POST", timeout=5.0, headers={
-        "X-Launch-Nonce": nonce, "X-Launch-Proof": security.launch_client_proof(launch_key, nonce)})
+        "X-Launch-Nonce": nonce, "X-Launch-Time": str(stamp),
+        "X-Launch-Proof": security.launch_client_proof(launch_key, nonce, stamp)})
     try:
         answer = json.loads(body) if body else None
         ticket, proof = answer["ticket"], answer["proof"]

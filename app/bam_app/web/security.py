@@ -31,7 +31,8 @@ MAX_FIELDS = 200
 MAX_TICKETS = 20
 MAX_SESSIONS = 20
 OPEN_PATHS = frozenset({"/enter", "/launch"})       # everything else is a session page, below the server's random prefix
-MAX_NONCES = 200
+MAX_NONCES = 1000
+LAUNCH_WINDOW = 60          # seconds a launch proof may differ from our time
 OPEN_PREFIXES = ("/static/",)
 # model-influenced review pages (review_docs.py): open, GET/HEAD only, and every answer there in the sandbox policy
 REVIEW_PREFIX = "/r/"
@@ -52,8 +53,9 @@ COMMON_HEADERS = {
 }
 
 
-def launch_client_proof(key: str, nonce: str) -> str:
-    return hmac.new(key.encode("utf-8"), b"c" + nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+def launch_client_proof(key: str, nonce: str, stamp: int | str) -> str:
+    """HMAC(key, "c" + nonce + "|" + time): the proof is bound to the time (seconds since 1970) the client names."""
+    return hmac.new(key.encode("utf-8"), f"c{nonce}|{stamp}".encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def launch_server_proof(key: str, nonce: str, ticket: str) -> str:
@@ -66,8 +68,16 @@ class SecretMask(logging.Filter):
     looks like key=..., token=..., password=... . Used on the handler of the server log (exception messages are verbatim)."""
 
     NAMES = ("REQUESTY_API_KEY", "MISTRAL_API_KEY", "ANTHROPIC_API_KEY", "BAM_APP_CUSTOM_API_KEY", "VIBE_MISTRAL_API_KEY")
-    PATTERN = re.compile(r"""(?i)\b([\w-]*(?:key|token|password|passwd|secret)[\w-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&'"]+)""")
+    LIMIT = 16 * 1024            # every text is cut to this before any pattern runs: the cost cannot grow with hostile input
     TTL = 60.0
+    # a name before a separator: a whole word (a letter or digit or _ or - before it is not allowed), at most 64 characters,
+    # optionally in quotes ('api_key': ..., "api_key": ...). Each start position costs at most 64 steps: linear overall.
+    PAIR = re.compile(r"""(?<![\w-])([\w-]{1,64})(["']?)[ \t]*[=:][ \t]*""")
+    SCHEME = re.compile(r"(?i)(?:bearer|basic)[ \t]+")
+    BEARER = re.compile(r"(?i)(?<![\w-])bearer[ \t]+[\w.~+/=-]{8,}")
+    SECRET_WORDS = frozenset({"key", "token", "password", "passwd", "pwd", "secret", "authorization", "bearer", "credential",
+                              "credentials", "apikey"})
+    STOP = " \t\r\n,;&)}]"
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         super().__init__()
@@ -90,10 +100,46 @@ class SecretMask(logging.Filter):
             self._until = self._clock() + self.TTL
         return self._values
 
+    @classmethod
+    def secret_name(cls, name: str) -> bool:
+        """api_key, API-KEY, apiKey, OPENAI_API_KEY, token, password, authorization ...: the LAST word of the name is a secret
+        word. KeyError, monkey, key_error, token_count are not."""
+        parts = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).replace("-", "_").lower().split("_")
+        return parts[-1] in cls.SECRET_WORDS
+
+    def _pairs(self, text: str) -> str:
+        out, pos, n = [], 0, len(text)
+        while True:
+            m = self.PAIR.search(text, pos)
+            if m is None:
+                break
+            if not self.secret_name(m.group(1)):
+                out.append(text[pos:m.end()])
+                pos = m.end()
+                continue
+            start = m.end()
+            scheme = self.SCHEME.match(text, start)
+            body = scheme.end() if scheme else start
+            if body < n and text[body] in "\"'":
+                close = text.find(text[body], body + 1)
+                end = n if close < 0 else close + 1
+            else:
+                end = body
+                while end < n and text[end] not in self.STOP and text[end] not in "\"'":
+                    end += 1
+            out.append(text[pos:start])
+            if end > start:
+                out.append("***")
+            pos = max(end, start)
+        out.append(text[pos:])
+        return "".join(out)
+
     def mask(self, text: str) -> str:
         for value in self._secrets():
-            text = text.replace(value, "***")
-        return self.PATTERN.sub(lambda m: f"{m.group(1)}{m.group(2)}***", text)
+            text = text.replace(value, "***")        # linear; on the whole text, so a key at the cut is not left half visible
+        if len(text) > self.LIMIT:
+            text = text[:self.LIMIT] + " …(gekürzt)"
+        return self.BEARER.sub("Bearer ***", self._pairs(text))
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
@@ -118,16 +164,26 @@ class Gate:
         self._clock = clock
         self._tickets: list[tuple[str, float]] = []
         self._sessions: list[str] = []
-        self._nonces: list[str] = []
+        self._nonces: list[tuple[str, float]] = []        # (nonce, forget at this wall-clock time), oldest first
+        self.wall: Callable[[], float] = time.time        # real time: the other end of /launch is another process
 
-    def check_launch(self, nonce: str | None, proof: str | None) -> bool:
-        """A second start proves it knows the launch key without sending it: proof = HMAC(key, "c" + nonce). A nonce counts once."""
-        if not (isinstance(nonce, str) and 16 <= len(nonce) <= 128 and isinstance(proof, str)):
+    def check_launch(self, nonce: str | None, stamp: str | None, proof: str | None) -> bool:
+        """A second start proves it knows the launch key without sending it: proof = HMAC(key, "c" + nonce + "|" + time).
+        The time must be within 60 seconds of ours, and a nonce counts once; nonces are kept for 120 seconds (twice the
+        window), so a recorded request cannot come back by pushing it out of the memory with many others."""
+        if not (isinstance(nonce, str) and 16 <= len(nonce) <= 128 and isinstance(proof, str)
+                and isinstance(stamp, str) and stamp.isascii() and stamp.isdigit() and len(stamp) <= 12):
             return False
-        ok = hmac.compare_digest(proof.encode("utf-8"), launch_client_proof(self.launch_key, nonce).encode("utf-8"))
-        seen = any(hmac.compare_digest(n.encode("utf-8"), nonce.encode("utf-8")) for n in self._nonces)
-        if ok and not seen:
-            self._nonces = (self._nonces + [nonce])[-MAX_NONCES:]
+        now = self.wall()
+        if abs(now - int(stamp)) > LAUNCH_WINDOW:
+            return False
+        self._nonces = [(n, t) for n, t in self._nonces if t > now]
+        ok = hmac.compare_digest(proof.encode("utf-8"), launch_client_proof(self.launch_key, nonce, stamp).encode("utf-8"))
+        seen = False
+        for n, _ in self._nonces:
+            seen |= hmac.compare_digest(n.encode("utf-8"), nonce.encode("utf-8"))
+        if ok and not seen and len(self._nonces) < MAX_NONCES:     # a full memory refuses (only the key's holder can fill it)
+            self._nonces.append((nonce, now + 2 * LAUNCH_WINDOW))
             return True
         return False
 

@@ -52,10 +52,13 @@ def client(app, prefixed: bool = False, **kwargs):
     return (_prefixing_client_class() if prefixed else TestClient)(app, base_url=BASE, **kwargs)
 
 
-def launch_headers(nonce: str = "n" * 22, key: str = "launch-key-for-tests") -> dict:
-    """The headers of a second start asking for a ticket: a nonce and the proof of the key (the key itself is never sent)."""
+def launch_headers(nonce: str = "n" * 22, key: str = "launch-key-for-tests", stamp: int | None = None) -> dict:
+    """The headers of a second start asking for a ticket: a nonce, the time and the proof of the key bound to both (the key
+    itself is never sent). stamp: seconds since 1970, default now."""
+    import time
     from bam_app.web import security
-    return {"X-Launch-Nonce": nonce, "X-Launch-Proof": security.launch_client_proof(key, nonce)}
+    stamp = int(time.time()) if stamp is None else stamp
+    return {"X-Launch-Nonce": nonce, "X-Launch-Time": str(stamp), "X-Launch-Proof": security.launch_client_proof(key, nonce, stamp)}
 
 
 def browser_form_headers(app) -> dict:

@@ -9,8 +9,39 @@ The dialog window stays on top of the browser.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+
+
+def is_local_folder(text: str) -> bool:
+    """An existing folder on this machine. A UNC path (\\\\host\\share, //host/share) or a network drive is never asked
+    about: looking at it would make the machine contact that host, and the text comes from a form."""
+    if not text or "\x00" in text or text.startswith(("\\\\", "//")):
+        return False
+    if os.name == "nt":
+        drive = os.path.splitdrive(text)[0]
+        if drive.startswith(("\\\\", "//")):
+            return False
+        if len(drive) == 2 and drive[1] == ":":
+            import ctypes
+            if ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") in (4, 0, 1):      # remote, unknown, no root
+                return False
+    try:
+        return Path(text).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def start_folder(start: str | None) -> str:
+    """Where the dialog opens: the given folder, else its parent, if that is an existing local folder; else the home folder."""
+    if start and "\x00" not in start and not start.startswith(("\\\\", "//")):
+        if is_local_folder(start):
+            return start
+        parent = str(Path(start).parent)
+        if parent not in (start, ".") and is_local_folder(parent):
+            return parent
+    return str(Path.home())
 
 
 def ask(start: str | None) -> str:
@@ -21,8 +52,7 @@ def ask(start: str | None) -> str:
     root.attributes("-topmost", True)
     try:
         root.update()
-        initial = start if start and Path(start).is_dir() else (str(Path(start).parent) if start and Path(start).parent.is_dir()
-                                                               else str(Path.home()))
+        initial = start_folder(start)
         chosen = filedialog.askdirectory(parent=root, initialdir=initial, mustexist=False,
                                          title="Arbeitsordner auswählen")
     finally:

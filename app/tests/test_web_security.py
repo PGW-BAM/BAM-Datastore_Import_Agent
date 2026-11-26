@@ -348,20 +348,46 @@ def test_launch_with_the_proof_gives_a_ticket_that_enters_and_proves_the_server(
 
 
 def test_the_client_and_the_server_proofs_differ_in_kind():
-    assert security.launch_client_proof("k", "n" * 22) != security.launch_server_proof("k", "n" * 22, "")
+    assert security.launch_client_proof("k", "n" * 22, 5) != security.launch_server_proof("k", "n" * 22, "")
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-Launch-Key": LAUNCH_KEY}, {"X-Launch-Nonce": "n" * 22},
-                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": "falsch"},
-                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "m" * 22)},
-                                     {"X-Launch-Nonce": "kurz", "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "kurz")},
-                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": security.launch_client_proof("anderer", "n" * 22)}])
-def test_launch_with_a_wrong_proof_is_refused(headers):
+def _now():
+    import time
+    return int(time.time())
+
+
+WRONG_PROOFS = {
+    "nothing": lambda: {},
+    "the key itself": lambda: {"X-Launch-Key": LAUNCH_KEY},
+    "nonce only": lambda: {"X-Launch-Nonce": "n" * 22},
+    "no time": lambda: {k: v for k, v in launch_headers().items() if k != "X-Launch-Time"},
+    "no proof": lambda: {k: v for k, v in launch_headers().items() if k != "X-Launch-Proof"},
+    "bad proof": lambda: {**launch_headers(), "X-Launch-Proof": "falsch"},
+    "proof of another nonce": lambda: {**launch_headers(), "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "m" * 22, _now())},
+    "proof of another time": lambda: {**launch_headers(), "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "n" * 22, _now() - 1)},
+    "short nonce": lambda: launch_headers("kurz"),
+    "other key": lambda: launch_headers(key="anderer"),
+    "time not a number": lambda: {**launch_headers(), "X-Launch-Time": "heute"},
+    "time too long": lambda: {**launch_headers(), "X-Launch-Time": "9" * 40},
+    "time 61 s ago": lambda: launch_headers(stamp=_now() - 61),
+    "time 61 s ahead": lambda: launch_headers(stamp=_now() + 61),
+}
+
+
+@pytest.mark.parametrize("name", list(WRONG_PROOFS))
+def test_launch_with_a_wrong_proof_is_refused(name):
     app = make_app()
-    r = client(app).post("/launch", headers=headers)
+    r = client(app).post("/launch", headers=WRONG_PROOFS[name]())
     assert r.status_code == 403
     assert "ticket" not in r.text
     assert app.state.gate._tickets == []
+
+
+def test_a_time_within_a_minute_is_accepted():
+    app = make_app()
+    c = client(app)
+    assert c.post("/launch", headers=launch_headers("p" * 22, stamp=_now() - 50)).status_code == 200
+    assert c.post("/launch", headers=launch_headers("q" * 22, stamp=_now() + 50)).status_code == 200
 
 
 def test_a_nonce_works_once():
@@ -370,6 +396,38 @@ def test_a_nonce_works_once():
     assert c.post("/launch", headers=launch_headers("r" * 22)).status_code == 200
     assert c.post("/launch", headers=launch_headers("r" * 22)).status_code == 403      # a replayed request gets nothing
     assert c.post("/launch", headers=launch_headers("s" * 22)).status_code == 200
+
+
+def test_a_recorded_launch_cannot_be_replayed_after_many_more_launches():
+    """The nonce memory is bound to time, not to a count: flooding it with launches does not make an old one valid again."""
+    app = make_app()
+    gate = app.state.gate
+    now = [1_000_000.0]
+    gate.wall = lambda: now[0]
+    c = client(app)
+    recorded = launch_headers("old" * 8, stamp=int(now[0]))
+    assert c.post("/launch", headers=recorded).status_code == 200
+    accepted = 0
+    for i in range(1100):
+        accepted += c.post("/launch", headers=launch_headers(f"n{i:05d}" * 3, stamp=int(now[0]))).status_code == 200
+    assert accepted == 999                                          # the memory is capped: when it is full, launches are refused
+    assert c.post("/launch", headers=recorded).status_code == 403    # and the old one is never pushed out to be valid again
+    assert len(gate._nonces) == 1000
+    now[0] += 61                                                                    # later the old stamp is too old by itself
+    assert c.post("/launch", headers=recorded).status_code == 403
+
+
+def test_nonces_are_forgotten_by_time_not_by_count():
+    app = make_app()
+    gate = app.state.gate
+    now = [1_000_000.0]
+    gate.wall = lambda: now[0]
+    c = client(app)
+    c.post("/launch", headers=launch_headers("a" * 22, stamp=int(now[0])))
+    assert len(gate._nonces) == 1
+    now[0] += 121
+    c.post("/launch", headers=launch_headers("b" * 22, stamp=int(now[0])))
+    assert len(gate._nonces) == 1                                                   # the first one expired after 120 s
 
 
 def test_launch_with_a_foreign_origin_is_refused_even_with_the_proof():
@@ -843,6 +901,49 @@ def test_the_log_mask_knows_the_key_env_of_the_settings(keys):
     rec = record("Fehler: %s", "mein-eigener-wert-1234")
     security.SecretMask().filter(rec)
     assert "mein-eigener-wert-1234" not in rec.getMessage()
+
+
+@pytest.mark.parametrize("text", [
+    "{'api_key': 'sk-geheim-123456'}", '{"api_key": "sk-geheim-123456"}', '{"apiKey":"sk-geheim-123456"}',
+    "Authorization: Bearer sk-geheim-123456", "authorization=Basic c2stZ2VoZWlt", "Bearer sk-geheim-1234567890abc",
+    "OPENAI_API_KEY=sk-geheim-123456", "x-api-key: sk-geheim-123456", "password: sk-geheim-123456",
+    "client_secret='sk-geheim-123456'", "access-token=sk-geheim-123456", "url?token=sk-geheim-123456&x=1",
+    "headers={'Authorization': 'Bearer sk-geheim-123456'}", "PASSWORD = sk-geheim-123456",
+])
+def test_the_log_mask_knows_the_usual_shapes(text, keys):
+    rec = record("Fehler: %s", text)
+    security.SecretMask().filter(rec)
+    out = rec.getMessage()
+    assert "geheim" not in out and "c2stZ2VoZWlt" not in out, out
+    assert out.startswith("Fehler: ")
+
+
+@pytest.mark.parametrize("text", [
+    "KeyError: 'workspace'", "monkey: x", "keyboard=us", "Der Schlüssel fehlt", "tokenizer: fast", "token_count=5", "key_error: 3",
+    "ValueError: bad value", "IndexError: 4", "hockey=1", "turkey: 2", "SecretError: nicht gefunden", "TokenException: x",
+    "line 12, in <module>", "File \"a.py\", line 3", "a = b", "http://127.0.0.1:5000/x?y=1", "Fehler 7f3a im Schritt 4",
+])
+def test_the_log_mask_leaves_harmless_text_alone(text, keys):
+    rec = record("%s", text)
+    security.SecretMask().filter(rec)
+    assert rec.getMessage() == text
+
+
+HOSTILE = {"keykey": "keykey" * 20000, "key=": "key=" * 30000, "key:": "key: " * 30000, "a=": "a=" * 60000, "quotes": "'" * 100000,
+           "json": '"key": "' * 15000, "x": "x" * 100000, "long names": ("k" * 70 + "=") * 2000, "bearer": "Bearer " * 20000,
+           "equals": "token " + "=" * 100000, "late": " " * 100000 + "key=1"}
+
+
+@pytest.mark.parametrize("name", list(HOSTILE))
+def test_the_log_mask_is_fast_on_hostile_text(name, keys):
+    import time
+    text = HOSTILE[name]
+    mask = security.SecretMask()
+    mask.mask("warm")
+    started = time.perf_counter()
+    out = mask.mask(text)
+    assert time.perf_counter() - started < 0.2
+    assert len(out) <= 2 * security.SecretMask.LIMIT                         # cut before any search (masks may add a few characters)
 
 
 def test_the_log_mask_never_breaks_logging(monkeypatch):

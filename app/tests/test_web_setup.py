@@ -62,6 +62,28 @@ def test_the_folder_page_shows_the_saved_folder(tmp_path):
     assert str(tmp_path / "Gespeichert") in c.get(url(app, "/einrichtung/ordner")).text
 
 
+def test_the_folder_dialog_starts_only_in_a_local_folder(tmp_path, monkeypatch):
+    """The start folder comes from a form: a UNC path would make the machine contact that host just by being looked at."""
+    from bam_app.web import pick_folder
+    home = tmp_path / "Home"
+    home.mkdir()
+    monkeypatch.setattr(pick_folder.Path, "home", classmethod(lambda cls: home))
+    probed = []
+    real = pick_folder.Path.is_dir
+    monkeypatch.setattr(pick_folder.Path, "is_dir", lambda self: probed.append(str(self)) or real(self))
+    here = tmp_path / "Hier"
+    here.mkdir()
+    assert pick_folder.start_folder(str(here)) == str(here)
+    assert pick_folder.start_folder(str(here / "neu")) == str(here)                  # not there yet: its parent
+    assert pick_folder.start_folder(None) == pick_folder.start_folder("") == str(home)
+    probed.clear()
+    for hostile in ("\\\\server\\share\\ordner", "//server/share/ordner", "\\\\?\\UNC\\server\\share", "\\\\127.0.0.1\\c$",
+                    "//evil.example/x", "ordner\x00x"):
+        assert pick_folder.start_folder(hostile) == str(home), hostile
+    assert not any(p.startswith(("\\\\", "//")) or "server" in p or "evil" in p for p in probed), probed   # never even looked at
+    assert pick_folder.is_local_folder(str(here)) and not pick_folder.is_local_folder(str(here / "x"))
+
+
 def test_the_folder_form_works_as_a_real_browser_sends_it(tmp_path):
     """Chromium: Origin "null" (no-referrer), Sec-Fetch-Site same-origin, mode navigate. The test client sends none of it."""
     import web_kit

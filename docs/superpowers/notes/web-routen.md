@@ -38,10 +38,15 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
   `/static/`) setzt die Middleware bei jeder Antwort selbst und überschreibt, was eine Route gesetzt hat.
 - **HEAD** wird wie GET behandelt, ohne Körper.
 - **Fehler:** eine unerwartete Ausnahme zeigt eine Seite mit kurzer Kennung, die Einzelheiten stehen im Protokoll
-  (`~/.bam_app/server.log`). Der Protokollfilter `SecretMask` ersetzt Werte aus dem Schlüsselspeicher und Paare wie
-  `key=…`, `token=…`, `password=…`. Eigene Fehlerseiten sind nur über `pages.error_response` zu erzeugen.
-- **Zweiter Start:** weist sich über Nonce und HMAC aus; der Startschlüssel wird nie gesendet, und es wird kein Browser
-  an eine Stelle geöffnet, die den Beweis nicht liefert.
+  (`~/.bam_app/server.log`). Der Protokollfilter `SecretMask` kürzt jeden Text auf 16 KiB (bevor ein Muster läuft; der
+  Filter läuft auf der Ereignisschleife und darf nie lange rechnen), ersetzt Werte aus dem Schlüsselspeicher und Paare
+  `Name=Wert`, `Name: Wert`, `'name': 'Wert'`, `"name": "Wert"` und `Authorization: Bearer …`, wenn das LETZTE Wort des
+  Namens ein Geheimniswort ist (key, token, password, secret, authorization …; `apiKey` und `OPENAI_API_KEY` ja,
+  `KeyError`, `monkey`, `token_count` nein). Eigene Fehlerseiten sind nur über `pages.error_response` zu erzeugen.
+- **Zweiter Start:** weist sich über Nonce, Zeit und HMAC aus (`HMAC(Schlüssel, "c"+Nonce+"|"+Zeit)`); die Zeit darf
+  höchstens 60 s von der des Servers abweichen, eine Nonce gilt einmal und wird 120 s gemerkt (nach Zeit, höchstens 1000;
+  ist der Speicher voll, werden Starts abgelehnt statt alte Einträge zu verdrängen). Der Startschlüssel wird nie
+  gesendet, und es wird kein Browser an eine Stelle geöffnet, die den Beweis nicht liefert.
 
 ## Was Sie nicht tun dürfen
 
@@ -72,5 +77,9 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
 
 - Die eigenen 400- und die letzte 500-Antwort von uvicorn und Starlette (kaputte Anfragen, bevor die Middleware sie
   sieht) tragen die Köpfe nicht. Sie enthalten keine Seiteninhalte.
+- Antwortet ein laufender Server auf `/launch` langsamer als 5 Sekunden, hält ein zweiter `serve` ihn für tot, startet
+  einen weiteren Server und überschreibt die Statusdatei. Bewusst so gelassen (Verfügbarkeit, keine Sicherheitslücke).
+- Der Startordner des Ordnerdialogs kommt aus einem Formular: `pick_folder.start_folder` nimmt ihn nur, wenn er ein
+  vorhandener lokaler Ordner ist (kein UNC-Pfad, kein Netzlaufwerk), sonst den Benutzerordner.
 - Zwei gleichzeitige `serve`-Aufrufe können beide einen Server starten (kein Sperrmechanismus für den Start).
 - Sitzungen enden mit „Beenden“ bzw. dem Ende des Servers; es gibt keine Abmeldung einzelner Fenster.
