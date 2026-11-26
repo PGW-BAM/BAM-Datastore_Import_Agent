@@ -6,7 +6,8 @@ rem die Befehle von "python -m bam_app" lieber im Menü wählen. Sie richtet die
 rem Datei, dieselbe wie bei start_app.bat) und zeigt ein Menü.
 rem
 rem Arbeitsordner (projects\, profiles\): ein eigener Ordner, nicht das Repository der App. Zum Ändern die
-rem Umgebungsvariable BAM_APP_WORKSPACE setzen oder die folgende Zeile anpassen.
+rem Umgebungsvariable BAM_APP_WORKSPACE setzen; ohne sie gilt der Ordner aus den Einstellungen der App (Schlüssel
+rem workspace in ~/.bam_app/config.toml), sonst die folgende Zeile.
 setlocal EnableExtensions DisableDelayedExpansion
 set "WS=%USERPROFILE%\BAM_DataStore_Arbeitsordner"
 if defined BAM_APP_WORKSPACE set "WS=%BAM_APP_WORKSPACE%"
@@ -36,6 +37,11 @@ echo(
 if errorlevel 1 goto :venv_failed
 if not exist "!PY!" goto :venv_failed
 :have_venv
+rem A changed pyproject.toml (other hash in the marker) installs again, as in the launcher.
+call :get_hash
+set "LEVEL="
+if exist "!MARK!" set /p LEVEL=<"!MARK!"
+if exist "!MARK!" if defined HASH if not "!LEVEL!"=="!HASH!" del "!MARK!" >nul 2>nul
 if not exist "!MARK!" call :install
 if not exist "!MARK!" goto :install_failed
 "!PY!" -c "import bam_app" <nul >nul 2>nul
@@ -46,6 +52,17 @@ if not exist "!MARK!" goto :install_failed
 "!PY!" -c "import bam_app" <nul >nul 2>nul
 if errorlevel 1 goto :install_failed
 :installed
+rem Without BAM_APP_WORKSPACE the work folder of the settings counts (the web interface writes it there).
+if defined BAM_APP_WORKSPACE goto :ws_known
+set "PYTHONIOENCODING=utf-8"
+set "WSTMP=!TEMP!\bam_ws_!RANDOM!.tmp"
+"!PY!" -c "from bam_app import settings; print(settings.load().get('workspace',''))" <nul >"!WSTMP!" 2>nul
+set "WSV="
+if exist "!WSTMP!" set /p WSV=<"!WSTMP!"
+del "!WSTMP!" >nul 2>nul
+if defined WSV set "WS=!WSV!"
+if defined WSV call :clean WS
+:ws_known
 if not exist "!WS!\projects" mkdir "!WS!\projects"
 if not exist "!WS!\profiles" mkdir "!WS!\profiles"
 if not exist "!WS!\projects" goto :no_workspace
@@ -210,20 +227,29 @@ if errorlevel 1 goto :eof
 call :write_marker kern
 goto :eof
 
-:write_marker
-rem Same marker as start_app.bat (the launcher): line 1 the sha256 of app\pyproject.toml, line 2 "teilweise" after an
-rem install without the optional packages. %1 is voll or kern. Without a usable hash (certutil missing or failing) the
-rem old words voll/kern are written, which only costs one reinstall in the launcher.
+:get_hash
+rem HASH = sha256 of app\pyproject.toml (lower case hex, as the launcher writes it); empty when certutil is missing
+rem or fails.
 set "HASH="
 for /f "skip=1 delims=" %%H in ('certutil -hashfile "!ROOT!\app\pyproject.toml" SHA256 ^<nul 2^>nul') do if not defined HASH set "HASH=%%H"
-if not defined HASH goto :marker_plain
+if not defined HASH goto :eof
 set "HASH=!HASH: =!"
-if not "!HASH:~64!"=="" goto :marker_plain
-if "!HASH:~63!"=="" goto :marker_plain
+if not "!HASH:~64!"=="" set "HASH="
+if defined HASH if "!HASH:~63!"=="" set "HASH="
+if not defined HASH goto :eof
 echo(!HASH!| findstr /r /x "[0-9a-f]*" >nul
-if errorlevel 1 goto :marker_plain
+if errorlevel 1 set "HASH="
+goto :eof
+
+:write_marker
+rem Same marker as start_app.bat (the launcher): line 1 the sha256 of app\pyproject.toml, line 2 "teilweise" after an
+rem install without the optional packages, then root=<folder of the app>. %1 is voll or kern. Without a usable hash
+rem the old words voll/kern are written, which only costs one reinstall in the launcher.
+call :get_hash
+if not defined HASH goto :marker_plain
 >"!MARK!" echo !HASH!
 if "%~1"=="kern" >>"!MARK!" echo teilweise
+>>"!MARK!" echo root=!ROOT!
 goto :eof
 :marker_plain
 >"!MARK!" echo %~1

@@ -72,18 +72,62 @@ def test_any_other_error_is_a_sentence_too():
     assert shortcut.create(ROOT, run=Fake(raises=RuntimeError("x"))) != ""
 
 
-def test_exists_reads_the_answer():
-    yes = Fake(out="ja\r\n")
-    assert shortcut.exists(run=yes) is True
-    command = yes.calls[0][0][4]
-    assert "BAM Data Store.lnk" in command and "GetFolderPath" in command
-    assert shortcut.exists(run=Fake(out="nein")) is False
+def test_exists_is_true_only_for_this_roots_start_app(tmp_path):
+    target = str(ROOT / "start_app.bat")
+    yes = Fake(out=target + "\r\n")
+    assert shortcut.exists(ROOT, run=yes) is True
+    args, _, timeout = yes.calls[0]
+    assert "BAM Data Store.lnk" in args[4] and "GetFolderPath" in args[4] and "TargetPath" in args[4]
+    assert timeout == 5
+    assert shortcut.exists(ROOT, run=Fake(out=target.lower())) is True  # Windows paths ignore case
+    assert shortcut.exists(ROOT, run=Fake(out=r"D:\Alt\start_app.bat")) is False  # the folder was moved
+    assert shortcut.exists(ROOT, run=Fake(out="")) is False  # no shortcut at all
 
 
 def test_exists_never_raises():
-    assert shortcut.exists(run=Fake(raises=subprocess.TimeoutExpired("p", 20))) is False
-    assert shortcut.exists(run=Fake(raises=OSError("x"))) is False
-    assert shortcut.exists(run=Fake(code=1, out="ja")) is False
+    assert shortcut.exists(ROOT, run=Fake(raises=subprocess.TimeoutExpired("p", 5))) is False
+    assert shortcut.exists(ROOT, run=Fake(raises=OSError("x"))) is False
+    assert shortcut.exists(ROOT, run=Fake(code=1, out=str(ROOT / "start_app.bat"))) is False
+
+
+def test_exists_command_contains_no_path():
+    fake = Fake(out="")
+    shortcut.exists(ROOT, run=fake)
+    assert "Wurzel" not in fake.calls[0][0][4]
+
+
+def test_exists_is_cached_for_a_minute(monkeypatch):
+    shortcut._cache.clear()
+    fake = Fake(out=str(ROOT / "start_app.bat"))
+    monkeypatch.setattr(shortcut, "_run", fake)
+    now = [100.0]
+    assert shortcut.exists(ROOT, clock=lambda: now[0]) is True
+    now[0] += 30
+    assert shortcut.exists(ROOT, clock=lambda: now[0]) is True
+    assert len(fake.calls) == 1
+    now[0] += 31
+    assert shortcut.exists(ROOT, clock=lambda: now[0]) is True
+    assert len(fake.calls) == 2
+    shortcut._cache.clear()
+
+
+def test_create_refreshes_the_cache(monkeypatch):
+    shortcut._cache.clear()
+    fake = Fake()
+    assert shortcut.create(ROOT, run=fake) == ""
+    other = Fake(out="")
+    monkeypatch.setattr(shortcut, "_run", other)
+    assert shortcut.exists(ROOT) is True  # answered from what create() just did, no PowerShell call
+    assert other.calls == []
+    shortcut._cache.clear()
+
+
+def test_the_shortcut_has_an_icon_from_the_environment():
+    fake = Fake()
+    shortcut.create(ROOT, run=fake)
+    args, env, _ = fake.calls[0]
+    assert "IconLocation" in args[4]
+    assert env["BAM_APP_LNK_ICON"].lower().endswith("shell32.dll,13")
 
 
 def test_default_root_is_the_repository_root():
