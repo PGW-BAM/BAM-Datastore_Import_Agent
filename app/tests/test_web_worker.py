@@ -1,0 +1,546 @@
+"""The worker of the web interface: the loop over messages (in the process) and the real process around it."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import kit
+import pytest
+from test_second_project import fake_instance, make_repo
+
+from bam_app import backend, cli, openbis, steps
+from bam_app.state import State
+from bam_app.web import worker
+
+APP = Path(__file__).resolve().parents[1]
+TOKEN = "MARKER-TOKEN-4711"
+USER, PASSWORD = "marker-user-4711", "MARKER-PASSWORD-4711"
+
+
+class Person:
+    """The server side of a test: records what the worker sends and answers the last stop the way a content person would."""
+
+    def __init__(self, answers=None):
+        self.sent: list[dict] = []
+        self.answers = answers or {}          # kind -> function(stop message, number of times asked) -> answer dict
+        self.asked: dict[str, int] = {}
+
+    def send(self, message: dict) -> None:
+        json.dumps(message)                   # what is sent must be JSON
+        self.sent.append(copy.deepcopy(message))
+
+    def stops(self, kind=None) -> list[dict]:
+        return [m for m in self.sent if m["type"] == "stop" and (kind is None or m["kind"] == kind)]
+
+    def recv(self) -> dict | None:
+        stop = self.stops()[-1]
+        key = stop["kind"] + ("/confirm" if stop["data"].get("confirm") else "")
+        self.asked[key] = self.asked.get(key, 0) + 1
+        make = self.answers.get(key) or DEFAULT[key]
+        return {"type": "answer", **make(stop, self.asked[key])}
+
+    @property
+    def end(self) -> dict:
+        assert self.sent[-1]["type"] == "end", self.sent[-1]
+        return self.sent[-1]
+
+
+DEFAULT = {
+    "fragen": lambda stop, n: {"answers": {q["id"]: "Antwort" for q in stop["data"]["fragen"]}},
+    "freigabe": lambda stop, n: {"text": f"{stop['gate']} freigegeben"},
+    "vorprojekt": lambda stop, n: {"pick": None, "mode": "new", "note": "anderer Ablauf"},
+    "senden": lambda stop, n: {"link": steps.ISSUES + "42"},
+    "openbis": lambda stop, n: {"token": TOKEN},
+    "openbis/confirm": lambda stop, n: {"confirm": True},
+}
+
+
+def advancing(monkeypatch, *stops):
+    seen = iter(stops)
+    monkeypatch.setattr(steps, "advance", lambda f: next(seen))
+
+
+def run_loop(flow, person, login=None):
+    return worker.loop(flow, person.recv, person.send, login=login or (lambda instance, **cred: pytest.fail("no sign-in")))
+
+
+# --------------------------------------------------------------------------------------------
+# the two loops must not drift apart
+
+
+def normalized(root: Path) -> dict:
+    pdir = root / "projects" / kit.NEW
+    data = State.load(pdir).data
+    files = sorted(str(p.relative_to(pdir)).replace("\\", "/") for p in pdir.rglob("*")
+                   if p.is_file() and p.name not in (".lock",) and not p.name.startswith("status.json")
+                   and "embedded" not in p.parts and "__pycache__" not in p.parts)
+    return {"steps": {k: v.get("state") for k, v in data["steps"].items()},
+            "gates": {k: v.get("state") for k, v in data["gates"].items()},
+            "interview": data["interview"], "precedent": data.get("precedent"), "design": data["design"],
+            "request": data["request"], "build": {k: v for k, v in data["build"].items() if k in ("structure", "dryrun")},
+            "disclosed": data.get("disclosed"), "files": files}
+
+
+def console_answers():
+    """ask() of the console for the same answers as DEFAULT."""
+    def ask(prompt):
+        if "freigegeben“ oder" in prompt:
+            return f"{prompt.split('„')[1][0]} freigegeben"
+        if "Link des Issues" in prompt:
+            return steps.ISSUES + "42"
+        if "Nummer zum Übernehmen" in prompt:
+            return "n"
+        if "Kurze Begründung" in prompt:
+            return "anderer Ablauf"
+        if "(ja/nein)" in prompt:
+            return "ja"
+        return "Antwort"
+    return ask
+
+
+def test_the_worker_loop_ends_in_the_same_state_as_the_console_loop(root, openbis, monkeypatch, tmp_path):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root)
+    assert cli.loop(flow, ask=console_answers(), say=lambda line: None, login=lambda instance: kit.session(root, openbis)) == 0
+    expected = normalized(root)
+
+    root2 = make_repo(tmp_path / "ws2")
+    openbis2 = fake_instance(root2)
+    kit.spec_stub(monkeypatch, root2)
+    flow2 = kit.make_flow(root2)
+    person = Person()
+    assert run_loop(flow2, person, login=lambda instance, **cred: kit.session(root2, openbis2)) == 0
+    assert normalized(root2) == expected
+    assert expected["gates"]["E"] == "approved" and "/TEST_SPACE/AG_NANO/AG-01" in openbis2.samples
+    assert person.end["code"] == 0 and person.sent[0] == {"type": "working"}
+    kinds = {m["kind"] for m in person.stops()}
+    assert {"fragen", "freigabe", "senden", "openbis", "fertig"} <= kinds     # every kind of stop was met
+    assert [m for m in person.sent if m["type"] == "end"] == [person.end]       # "end" is the only one and the last
+
+
+def test_a_stop_message_has_the_agreed_shape_and_json_safe_data(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+    advancing(monkeypatch, steps.Stop("senden", "Senden.", page=Path("a") / "b.html",
+                                      data={"issue": Path("x"), "mail": "m", "url": "u", "n": {1, 2}}),
+              steps.Stop("fertig", "Fertig."))
+    monkeypatch.setattr(steps, "sent", lambda f, link: None)
+    assert run_loop(flow, person) == 0
+    stop = person.stops("senden")[0]
+    assert set(stop) == {"type", "kind", "text", "gate", "page", "embedded_page", "data", "error"}
+    assert stop["page"] == str(Path("a") / "b.html") and stop["data"]["issue"] == "x" and stop["data"]["n"] == [1, 2]
+    assert stop["error"] is None and stop["gate"] is None and stop["embedded_page"] is None
+
+
+def test_notes_are_said_like_the_console_prints_them(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+
+    def advance(f):
+        f.notes.append("Kosten dieser Aufgabe: 0.10 USD")
+        return steps.Stop("fertig", "Fertig.")
+
+    monkeypatch.setattr(steps, "advance", advance)
+    assert run_loop(flow, person) == 0 and flow.notes == []
+    assert {"type": "say", "text": "[hinweis] Kosten dieser Aufgabe: 0.10 USD"} in person.sent
+
+
+def test_provider_events_are_sent_cut_to_300_characters(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+
+    def advance(f):
+        f.ctx.on_event("x" * 1000)
+        return steps.Stop("fertig", "Fertig.")
+
+    monkeypatch.setattr(steps, "advance", advance)
+    run_loop(flow, person)
+    events = [m for m in person.sent if m["type"] == "event"]
+    assert len(events) == 1 and events[0]["text"] == "x" * 300
+
+
+def test_the_end_codes_of_the_console(root, monkeypatch):
+    flow = kit.make_flow(root)
+    cases = ((steps.Stop("fehler", "kaputt"), 1), (steps.Stop("admin", "Warten.", data={"followup": "Nachfrage"}), 2),
+             (steps.Stop("fehler", "Defekt.", data={"unexpected": True}), 1), (steps.Stop("sonst", "?"), 1),
+             (steps.Stop("openbis", "Nichts zu tun.", data={"action": "pruefen"}), 1))
+    for stop, code in cases:
+        person = Person()
+        advancing(monkeypatch, stop)
+        flow.session = openbis.Session(instance="https://x", call=lambda *a: {}) if stop.kind == "openbis" else None
+        assert run_loop(flow, person) == code and person.end["code"] == code
+        if stop.kind == "admin":
+            assert "Nachfrage" in person.end["text"] and person.stops("admin")[0]["data"]["followup"] == "Nachfrage"
+        if stop.data.get("unexpected"):
+            assert any(m["type"] == "say" and "Fehler der App" in m["text"] for m in person.sent)
+
+
+def test_an_unexpected_error_of_the_app_ends_with_70_and_a_sentence_with_the_class_only(root, monkeypatch, capsys):
+    flow = kit.make_flow(root)
+    person = Person()
+
+    def advance(f):
+        raise KeyError("geheimer Text " + TOKEN)
+
+    monkeypatch.setattr(steps, "advance", advance)
+    assert run_loop(flow, person) == 70
+    end = person.end
+    assert end["code"] == 70 and "KeyError" in end["text"] and TOKEN not in json.dumps(person.sent)
+    assert "Traceback" in capsys.readouterr().err               # the traceback goes to stderr
+
+
+@pytest.mark.parametrize("when", [0, 1, 2])
+def test_a_closed_input_ends_the_run_with_130_at_any_point(root, monkeypatch, when):
+    flow = kit.make_flow(root)
+    person = Person()
+    calls = []
+
+    def recv():
+        calls.append(1)
+        return person.recv() if len(calls) <= when else None
+
+    advancing(monkeypatch, *(steps.Stop("senden", "Senden.", data={"issue": "i", "mail": "m", "url": "u"}),) * 3)
+    monkeypatch.setattr(steps, "sent", lambda f, link: None)
+    assert worker.loop(flow, recv, person.send) == 130
+    assert person.end["code"] == 130 and "Abgebrochen" in person.end["text"]
+
+
+def test_a_cancel_during_a_step_ends_with_130(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+
+    def advance(f):
+        raise KeyboardInterrupt                                 # what the input thread does to a working step
+
+    monkeypatch.setattr(steps, "advance", advance)
+    assert run_loop(flow, person) == 130 and person.end["code"] == 130
+
+
+# --------------------------------------------------------------------------------------------
+# refused answers
+
+
+def test_a_refused_link_is_sent_again_with_an_error_then_goes_on(root, monkeypatch):
+    flow = kit.make_flow(root)
+    links = iter(["kein link", steps.ISSUES + "7"])
+    person = Person({"senden": lambda stop, n: {"link": next(links)}})
+    advancing(monkeypatch, steps.Stop("senden", "Senden.", data={"issue": "i", "mail": "m", "url": "u"}), steps.Stop("fertig", "Fertig."))
+    sent = []
+    real = steps.sent
+    monkeypatch.setattr(steps, "sent", lambda f, link: real(f, link) if "7" not in link else sent.append(link))
+    assert run_loop(flow, person) == 0
+    stops = person.stops("senden")
+    assert [s["error"] is None for s in stops] == [True, False] and "kein Link" in stops[1]["error"]
+    assert sent == [steps.ISSUES + "7"]
+
+
+def test_three_refused_answers_end_the_run_with_1(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person({"senden": lambda stop, n: {"link": "kein link"}})
+    advancing(monkeypatch, steps.Stop("senden", "Senden.", data={"issue": "i", "mail": "m", "url": "u"}))
+    assert run_loop(flow, person) == 1
+    stops = person.stops("senden")
+    assert len(stops) == 3 and [s["error"] is None for s in stops] == [True, False, False]
+    assert person.end["code"] == 1 and "kein Link" in person.end["text"]
+
+
+MALFORMED = {
+    "fragen": [{"answers": "text"}, {"foo": 1}, {"answers": {"gibt-es-nicht": "x"}}, {"answers": {"ablauf": 5}}, {},
+               {"answers": {"ablauf": "x" * 20_001}}],
+    "freigabe": [{"text": 5}, {"text": ""}, {"text": "  "}, {"text": "A freigegeben", "mehr": 1}, {}],
+    "vorprojekt": [{"mode": "x"}, {"mode": "adopt", "pick": "gibt-es-nicht"}, {"mode": "adopt"}, {"mode": 5}, {"pick": "synthese"},
+                   {"mode": "new", "note": 5}, {"mode": "new", "extra": 1}],
+    "senden": [{"link": 5}, {"link": ""}, {"url": "x"}, {}],
+    "openbis": [{"token": 5}, {"token": ""}, {"user": "a"}, {"user": "a", "password": ""}, {"token": "t", "user": "a"}, {}],
+}
+
+
+@pytest.mark.parametrize("kind", list(MALFORMED))
+def test_malformed_answers_are_refused_with_an_error_and_end_after_three(root, monkeypatch, kind):
+    flow = kit.make_flow(root)
+    data = {"fragen": {"fragen": [{"id": "ablauf", "frage": "?"}]}, "freigabe": {"shown": {}},
+            "vorprojekt": {"precedents": [{"project": "synthese", "title": "T", "name_de": "N"}]},
+            "senden": {"issue": "i", "mail": "m", "url": "u"}, "openbis": {"action": "lesen", "instance": "https://x"}}[kind]
+    stop = steps.Stop(kind, "Frage.", gate="A" if kind == "freigabe" else None, data=data)
+    for bad in MALFORMED[kind]:
+        person = Person({kind: lambda s, n, bad=bad: bad})
+        advancing(monkeypatch, stop)
+        monkeypatch.setattr(worker, "_embedded_page", lambda f, s: None)
+        assert run_loop(flow, person, login=lambda instance, **cred: pytest.fail("signed in with a malformed answer")) == 1, bad
+        stops = person.stops(kind)
+        assert len(stops) == 3 and stops[0]["error"] is None and all(s["error"] for s in stops[1:]), bad
+        assert person.end["code"] == 1
+
+
+def test_a_failed_sign_in_asks_again_with_an_error(root, monkeypatch):
+    flow = kit.make_flow(root)
+    tokens = iter(["falsch", "richtig"])
+    person = Person({"openbis": lambda stop, n: {"token": next(tokens)}})
+    advancing(monkeypatch, steps.Stop("openbis", "Bitte anmelden.", data={"action": "lesen", "instance": "https://x"}),
+              steps.Stop("fertig", "Fertig."))
+
+    def login(instance, token=None, **cred):
+        if token == "falsch":
+            raise openbis.LoginError("Anmeldung ging nicht (ConnectionError). VPN an?")
+        return kit.session(root, lambda *a: {})
+
+    assert run_loop(flow, person, login=login) == 0 and flow.session is not None
+    stops = person.stops("openbis")
+    assert stops[0]["error"] is None and "Anmeldung ging nicht" in stops[1]["error"]
+
+
+def test_three_failed_sign_ins_end_with_1_and_the_error_is_a_sentence(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person({"openbis": lambda stop, n: {"user": USER, "password": PASSWORD}})
+    advancing(monkeypatch, steps.Stop("openbis", "Bitte anmelden.", data={"action": "lesen", "instance": "https://x"}))
+
+    def login(instance, **cred):                 # a library that is careless with the text of its error
+        raise ConnectionError(f"Verbindung zu {instance} mit {cred['password']} gescheitert")
+
+    assert run_loop(flow, person, login=login) == 1
+    assert len(person.stops("openbis")) == 3 and flow.session is None
+    text = json.dumps(person.sent)
+    assert PASSWORD not in text and USER not in text and "ConnectionError" in text
+
+
+# --------------------------------------------------------------------------------------------
+# secrets
+
+
+def test_no_token_or_password_appears_in_anything_the_worker_sends(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    for credentials in ({"token": TOKEN}, {"user": USER, "password": PASSWORD}):
+        shutil.rmtree(root / "projects" / kit.NEW, ignore_errors=True)
+        flow = kit.make_flow(root)
+        person = Person({"openbis": lambda stop, n, c=credentials: dict(c)})
+        got = []
+
+        def login(instance, **cred):
+            got.append(dict(cred))
+            return kit.session(root, openbis)
+
+        assert run_loop(flow, person, login=login) == 0
+        assert got == [credentials]                              # the sign-in did get them
+        everything = json.dumps(person.sent, ensure_ascii=False)
+        for secret in (TOKEN, USER, PASSWORD):
+            assert secret not in everything
+        assert "openbis" in {m["kind"] for m in person.stops()}
+
+
+def test_every_text_goes_through_clean_once_a_session_exists(root, monkeypatch):
+    flow = kit.make_flow(root)
+    flow.session = openbis.Session(instance="https://x", call=lambda *a: {}, secret=TOKEN)
+    person = Person()
+    advancing(monkeypatch, steps.Stop("fehler", f"Es ging nicht: {TOKEN}", data={"detail": [f"x {TOKEN}"]}))
+
+    def advance_with_note(f):
+        f.notes.append(f"Hinweis {TOKEN}")
+        f.ctx.on_event(f"Ereignis {TOKEN}")
+        return steps.Stop("fehler", f"Es ging nicht: {TOKEN}", data={"detail": [f"x {TOKEN}"]}, page=Path(f"/p/{TOKEN}"))
+
+    monkeypatch.setattr(steps, "advance", advance_with_note)
+    run_loop(flow, person)
+    text = json.dumps(person.sent)
+    assert TOKEN not in text and text.count("***") >= 5
+
+
+# --------------------------------------------------------------------------------------------
+# the review page of a checkpoint
+
+
+def test_a_checkpoint_stop_names_the_plain_and_the_embedded_page(root):
+    flow = kit.make_flow(root)
+    person = Person()
+    original = person.recv
+
+    def recv():
+        return None if person.stops()[-1]["kind"] == "freigabe" else original()      # the input closes at the first checkpoint
+
+    assert worker.loop(flow, recv, person.send) == 130
+    stop = person.stops("freigabe")[0]
+    plain, embedded = Path(stop["page"]), Path(stop["embedded_page"])
+    assert plain.name == "prd.html" and embedded == flow.ctx.pdir / "review" / "embedded" / "prd.html"
+    assert plain.is_file() and embedded.is_file()
+    assert "bam-review" in embedded.read_text(encoding="utf-8") and "bam-review" not in plain.read_text(encoding="utf-8")
+    assert stop["data"]["shown"] and stop["gate"] == "A"
+
+
+def test_the_backend_renders_the_embedded_page_to_a_file_and_leaves_the_default_alone(root, tmp_path):
+    plain = backend.render_review(root, "synthese", "prd")
+    before = plain.read_bytes()
+    out = tmp_path / "irgendwo" / "prd.html"
+    page = backend.render_review(root, "synthese", "prd", embedded=True, out=out)
+    assert page == out and "bam-review" in out.read_text(encoding="utf-8")
+    assert plain.read_bytes() == before and b"bam-review" not in before
+    assert backend.render_review(root, "synthese", "prd") == plain and plain.read_bytes() == before
+
+
+# --------------------------------------------------------------------------------------------
+# what the core prints
+
+
+def test_printing_becomes_say_messages_line_by_line():
+    messages = []
+    out = worker._SayOut(messages.append)
+    out.write("Erste Zeile\nZweite")
+    out.write(" Zeile\r\n\n")
+    out.buffer.write("Über\n".encode("utf-8"))
+    print("Dritte", flush=True, file=out)
+    out.write("ohne Ende")
+    out.finish()
+    assert [m["text"] for m in messages] == ["Erste Zeile", "Zweite Zeile", "Über", "Dritte", "ohne Ende"]
+    assert all(m["type"] == "say" for m in messages)
+
+
+def test_printed_lines_are_held_during_the_preparation_and_taken_along_by_a_question():
+    messages = []
+    out = worker._SayOut(messages.append)
+    out.hold()
+    print("Das Projekt ist gesperrt.", file=out)
+    assert messages == [] and out.take() == ["Das Projekt ist gesperrt."] and out.take() == []
+    print("noch eine", file=out)
+    out.release()
+    assert [m["text"] for m in messages] == ["noch eine"]
+    print("danach", file=out)
+    assert [m["text"] for m in messages] == ["noch eine", "danach"]
+
+
+# --------------------------------------------------------------------------------------------
+# the real process
+
+
+def environment(tmp_path: Path, extra_path: str = "") -> dict:
+    """An environment in which the worker neither reads the person's settings nor their key store."""
+    env = dict(os.environ)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env.update(USERPROFILE=str(home), HOME=str(home), PYTHONPATH=os.pathsep.join(p for p in (str(APP), extra_path) if p),
+               PYTHONUTF8="1")
+    for key in [k for k in env if "TOKEN" in k.upper() or "API_KEY" in k.upper()]:
+        env.pop(key)
+    return env
+
+
+def replay_folder(root: Path, tmp_path: Path) -> Path:
+    """Finished results for the tasks, as test_cli's replay folders: the interview is complete after the first question."""
+    folder = tmp_path / "replay"
+    shutil.copytree(root / "projects" / "synthese", folder, ignore=shutil.ignore_patterns("__pycache__", "status.json*", ".lock"))
+    (folder / "ablauf.md").write_text("# Ablauf\n\n| Nr. | Schritt | Was passiert |\n|---|---|---|\n| 01 | Einwaage / Weighing | wiegen |\n",
+                                      encoding="utf-8")
+    (folder / "runde.json").write_text(json.dumps({"fertig": True, "schritt": "x", "verstanden": "y", "fragen": []}), encoding="utf-8")
+    return folder
+
+
+class Process:
+    def __init__(self, args, env, cwd=None):
+        self.proc = subprocess.Popen([sys.executable, "-X", "utf8", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, env=env, cwd=cwd)
+        self.lines: list[dict] = []
+
+    def read(self, until=None) -> dict:
+        """Read messages up to the first one of that type (or kind of stop)."""
+        while True:
+            raw = self.proc.stdout.readline()
+            assert raw, "the worker ended without the message " + str(until)
+            message = json.loads(raw.decode("utf-8"))               # every line of stdout is a JSON object
+            assert isinstance(message, dict)
+            self.lines.append(message)
+            if until is None or message["type"] == until or message.get("kind") == until:
+                return message
+
+    def write(self, message: dict) -> None:
+        self.proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+
+
+def test_the_real_worker_keeps_the_protocol_clean_when_the_core_prints(root, tmp_path):
+    kit.new_project(root)
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(APP)!r})\n"
+        "from bam_app import steps\n"
+        "from bam_app.web import worker\n"
+        "orig = steps.advance\n"
+        "def advance(f):\n"
+        "    print('Hallo vom Kern: äöü')\n"
+        "    sys.stdout.write('Zeile ohne Ende\\n{\"type\": \"end\"}\\n')\n"      # a print that looks like a protocol line
+        "    sys.stdout.flush()\n"
+        "    return orig(f)\n"
+        "steps.advance = advance\n"
+        "sys.exit(worker.main(sys.argv[1:]))\n", encoding="utf-8")
+    replay = replay_folder(root, tmp_path)
+    p = Process([str(wrapper), "--workspace", str(root), "--replay", str(replay), "--offline", kit.NEW], environment(tmp_path))
+    try:
+        assert p.read("hello") == {"type": "hello", "project": kit.NEW, "pid": p.proc.pid}
+        stop = p.read("stop")
+        assert stop["kind"] == "fragen" and stop["data"]["fragen"][0]["id"] == "ablauf"
+        says = [m["text"] for m in p.lines if m["type"] == "say"]
+        assert "Hallo vom Kern: äöü" in says and "Zeile ohne Ende" in says and '{"type": "end"}' in says
+        assert not any(m["type"] == "end" for m in p.lines)
+        assert (root / "projects" / kit.NEW / ".lock").is_file()            # the worker holds the lock while it waits
+        p.proc.stdin.close()                                                 # the server dies or cancels
+        last = p.read("end")
+        assert last["code"] == 130 and p.proc.stdout.read() == b""
+        assert p.proc.wait(timeout=30) == 130
+        assert not (root / "projects" / kit.NEW / ".lock").exists()
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+
+
+def test_the_real_worker_goes_on_after_an_answer_and_offers_the_review_page(root, tmp_path):
+    kit.new_project(root)
+    replay = replay_folder(root, tmp_path)
+    p = Process(["-m", "bam_app.web.worker", "--workspace", str(root), "--replay", str(replay), "--offline", kit.NEW],
+                environment(tmp_path))
+    try:
+        p.read("fragen")
+        p.write({"type": "answer", "answers": {"ablauf": "Wir wiegen und rühren."}})
+        stop = p.read("freigabe")
+        assert stop["gate"] == "A" and Path(stop["embedded_page"]).is_file() and Path(stop["page"]).is_file()
+        p.write({"type": "answer", "text": 5})                                # refused: the same stop again, with an error
+        again = p.read("freigabe")
+        assert again["error"] and again["gate"] == "A"
+        p.proc.stdin.close()
+        assert p.read("end")["code"] == 130
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+
+
+def test_the_real_worker_refuses_a_project_that_does_not_exist(root, tmp_path):
+    p = Process(["-m", "bam_app.web.worker", "--workspace", str(root), "--replay", str(tmp_path), "--offline", "gibt_es_nicht"],
+                environment(tmp_path))
+    try:
+        assert p.read("hello")["project"] == "gibt_es_nicht"
+        end = p.read("end")
+        assert end["code"] == 2 and "gibt_es_nicht" in end["text"] and p.proc.wait(timeout=30) == 2
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+
+
+def test_the_real_worker_asks_before_it_lifts_a_stale_lock(root, tmp_path):
+    from test_cli import ended_pid, write_lock
+
+    kit.new_project(root)
+    lock = write_lock(root, kit.NEW, ended_pid())
+    replay = replay_folder(root, tmp_path)
+    p = Process(["-m", "bam_app.web.worker", "--workspace", str(root), "--replay", str(replay), "--offline", kit.NEW],
+                environment(tmp_path))
+    try:
+        ask = p.read("confirm")
+        assert ask["id"] == "unlock" and "nicht mehr aktiv" in ask["text"] and ask["text"].rstrip().endswith("(ja/nein)")
+        p.write({"type": "confirm", "id": "unlock", "ok": False})
+        end = p.read("end")
+        assert end["code"] == 3 and lock.exists() and p.proc.wait(timeout=30) == 3
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()

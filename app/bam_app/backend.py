@@ -75,15 +75,23 @@ def schema_errors(data, kind: str) -> list[str]:
     return _check_files._schema_errors(data, kind)
 
 
-def render_review(root: Path, name: str, view: str) -> Path:
-    """Write review/<view>.html and .md. view: prd | struktur | antrag | trockenlauf."""
+def render_review(root: Path, name: str, view: str, embedded: bool = False, out: Path | None = None) -> Path:
+    """Write review/<view>.html and .md. view: prd | struktur | antrag | trockenlauf.
+
+    embedded: the page also reports its answer, height and readiness to the page that embeds it (iframe).
+    out: the page goes there (the .md beside it) instead of review/<view>.html. Without both, nothing changes."""
     _safe(name)
     if view not in _render_review.VIEWS:
         raise ToolError(f"Unbekannte Prüfseite {view!r} (möglich: {', '.join(sorted(_render_review.VIEWS))})")
-    code, text = _quiet(_render_review.main, [name, view, "--repo", str(root)])
+    argv = [name, view, "--repo", str(root)]
+    if embedded:
+        argv.append("--embedded")
+    if out is not None:
+        argv += ["--out", str(Path(out).resolve())]
+    code, text = _quiet(_render_review.main, argv)
     if code != 0:
         raise ToolError(text)
-    return Path(root) / "projects" / name / "review" / f"{view}.html"
+    return Path(out) if out is not None else Path(root) / "projects" / name / "review" / f"{view}.html"
 
 
 def build_request(root: Path, name: str, with_tools: bool = True) -> dict:
