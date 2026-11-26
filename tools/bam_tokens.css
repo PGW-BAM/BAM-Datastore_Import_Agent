@@ -1,0 +1,12 @@
+/* BAM Design System (00_BAM_Design_System): Petrol #002832 für Überschriften und dunkle Flächen, Cyan #00AFF0 als einziger
+   Akzent, Rot nur für Warnungen; BAM-Hausschrift Klavika (lokal installiert), Barlow als Web-Ersatz; eckig, Pillen nur für Tags; nur heller Modus.
+   Objektfarben (Reihenfolge der Objekte je Hauptobjekt): 1 Petrol (gefüllt), 2 Steel, 3 Cyan, 4 Grau, weitere Grau */
+:root{color-scheme:light;
+--bam-petrol:#002832;--bam-cyan:#00aff0;--bam-steel:#00556a;--bam-red:#d2001f;--cyan-tint:#e0f5fd;--petrol-tint:#e6ebec;
+--gray-1:#f4f7f8;--gray-2:#e6ebec;--gray-3:#c9d3d6;--gray-4:#9fadb2;--gray-5:#66787f;
+--bg:var(--gray-1);--paper:#ffffff;--fg:#1c343c;--head:var(--bam-petrol);--muted:var(--gray-5);--line:var(--gray-3);
+--accent:var(--bam-cyan);--accent-strong:#0079ab;--success:#1e7d5a;--warning:#b96a00;
+--probe:var(--bam-petrol);--probe-bg:var(--bam-petrol);--scan:var(--bam-steel);--scan-bg:#e3eef1;
+--test:var(--accent-strong);--test-bg:var(--cyan-tint);--fracture:var(--gray-5);--fracture-bg:var(--gray-2);--extra:var(--gray-5);--extra-bg:var(--gray-2);
+--shadow-card:0 1px 3px rgba(0,40,50,.10),0 4px 16px rgba(0,40,50,.08);
+--f:"BAM Klavika Light","Klavika Light","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--fh:"BAM Klavika Medium","Klavika Medium","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--m:"Fira Mono",ui-monospace,Consolas,monospace}

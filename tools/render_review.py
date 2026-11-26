@@ -22,6 +22,23 @@ import openbis_bridge as ob  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 E = html.escape
+TOKENS_CSS = Path(__file__).resolve().parent / "bam_tokens.css"  # design tokens, shared with the app's web interface
+
+
+class TokenFileError(RuntimeError):
+    """The design token file is missing or unreadable: better no page than a page without colours."""
+
+
+def load_tokens() -> str:
+    try:
+        text = TOKENS_CSS.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TokenFileError(f"Die Design-Token-Datei {TOKENS_CSS} fehlt oder ist nicht lesbar ({exc}). Ohne sie hätte die Prüfseite "
+                             "keine Farben und Schriften; bitte die Datei aus dem Repository wiederherstellen.") from exc
+    text = text.replace("\r\n", "\n").rstrip("\n")
+    if ":root{" not in text:
+        raise TokenFileError(f"Die Design-Token-Datei {TOKENS_CSS} enthält keine :root-Regel; bitte aus dem Repository wiederherstellen.")
+    return text
 
 TYPE_DE = {
     "VARCHAR": "Text", "MULTILINE_VARCHAR": "Text, mehrzeilig", "REAL": "Zahl", "INTEGER": "ganze Zahl",
@@ -1316,18 +1333,7 @@ def md_trockenlauf(m: Model) -> str:
 
 
 CSS = """
-/* BAM Design System (00_BAM_Design_System): Petrol #002832 für Überschriften und dunkle Flächen, Cyan #00AFF0 als einziger
-   Akzent, Rot nur für Warnungen; BAM-Hausschrift Klavika (lokal installiert), Barlow als Web-Ersatz; eckig, Pillen nur für Tags; nur heller Modus.
-   Objektfarben (Reihenfolge der Objekte je Hauptobjekt): 1 Petrol (gefüllt), 2 Steel, 3 Cyan, 4 Grau, weitere Grau */
-:root{color-scheme:light;
---bam-petrol:#002832;--bam-cyan:#00aff0;--bam-steel:#00556a;--bam-red:#d2001f;--cyan-tint:#e0f5fd;--petrol-tint:#e6ebec;
---gray-1:#f4f7f8;--gray-2:#e6ebec;--gray-3:#c9d3d6;--gray-4:#9fadb2;--gray-5:#66787f;
---bg:var(--gray-1);--paper:#ffffff;--fg:#1c343c;--head:var(--bam-petrol);--muted:var(--gray-5);--line:var(--gray-3);
---accent:var(--bam-cyan);--accent-strong:#0079ab;--success:#1e7d5a;--warning:#b96a00;
---probe:var(--bam-petrol);--probe-bg:var(--bam-petrol);--scan:var(--bam-steel);--scan-bg:#e3eef1;
---test:var(--accent-strong);--test-bg:var(--cyan-tint);--fracture:var(--gray-5);--fracture-bg:var(--gray-2);--extra:var(--gray-5);--extra-bg:var(--gray-2);
---shadow-card:0 1px 3px rgba(0,40,50,.10),0 4px 16px rgba(0,40,50,.08);
---f:"BAM Klavika Light","Klavika Light","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--fh:"BAM Klavika Medium","Klavika Medium","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--m:"Fira Mono",ui-monospace,Consolas,monospace}
+@@BAM_TOKENS@@
 *{box-sizing:border-box}body{overflow-wrap:anywhere;margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 var(--f);-webkit-font-smoothing:antialiased}
 .wrap{max-width:1000px;margin:0 auto;padding-block:32px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:48px}
 h1,h2,h3,h4{margin:0;line-height:1.15;text-wrap:balance;color:var(--head);font-family:var(--fh);font-weight:500}
@@ -1492,13 +1498,32 @@ JS = """
 })();
 """
 
+EMBED_JS = """
+(function(){
+  var VIEW=@@VIEW@@;
+  function post(m){try{m.source="bam-review";m.view=VIEW;window.parent.postMessage(m,"*")}catch(e){}}
+  var last=-1;
+  function height(){var b=document.body,d=document.documentElement;
+    return Math.ceil(b?b.getBoundingClientRect().height:d.scrollHeight)}
+  function report(){var h=height();if(h!==last){last=h;post({type:"height",height:h})}}
+  [].forEach.call(document.querySelectorAll("button[data-copy]"),function(btn){btn.addEventListener("click",function(){
+    var el=document.querySelector(btn.dataset.copy);post({type:"answer",text:el?el.textContent:""})})});
+  function ready(){post({type:"ready"});report();
+    try{if(window.ResizeObserver){var ro=new ResizeObserver(report);ro.observe(document.body||document.documentElement)}}catch(e){}
+    window.addEventListener("resize",report)}
+  if(document.readyState==="complete")ready();else window.addEventListener("load",ready);
+})();
+"""
+
 FONTS = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600'
          '&family=Fira+Mono:wght@400;500&display=swap">')
 
 
-def page(title: str, body: str, fragment: bool) -> str:
+def page(title: str, body: str, fragment: bool, embedded: bool = False, view: str = "") -> str:
+    """embedded: the page also reports to the page that embeds it (postMessage to window.parent: ready, height, answer)."""
+    extra = f'<script>{EMBED_JS.replace("@@VIEW@@", json.dumps(view))}</script>\n' if embedded else ""
     inner = (f'<title>{E(title)}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n{FONTS}\n'
-             f'<style>{CSS}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{JS}</script>\n')
+             f'<style>{CSS.replace("@@BAM_TOKENS@@", load_tokens(), 1)}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{JS}</script>\n{extra}')
     if fragment:
         return inner
     return ('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'
@@ -1518,6 +1543,8 @@ def main(argv=None) -> int:
     ap.add_argument("projekt")
     ap.add_argument("ansicht", choices=sorted(VIEWS))
     ap.add_argument("--fragment", action="store_true", help="nur den Seiteninhalt ausgeben (ohne <html>-Gerüst)")
+    ap.add_argument("--embedded", action="store_true",
+                    help="die Seite meldet Antwort, Höhe und Bereitschaft per postMessage an die einbettende Seite (iframe)")
     ap.add_argument("--out", type=Path, help="Zieldatei (Standard: projects/<projekt>/review/<ansicht>.html)")
     ap.add_argument("--repo", type=Path, default=REPO, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -1534,7 +1561,7 @@ def main(argv=None) -> int:
     m = Model(a.repo, a.projekt)
     out = a.out or m.project["dir"] / "review" / f"{a.ansicht}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment), encoding="utf-8")
+    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment, a.embedded, a.ansicht), encoding="utf-8")
     print(out)
     if not a.fragment:  # same content as Markdown, readable directly on GitHub
         md = out.with_suffix(".md")
