@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -62,10 +63,12 @@ def test_foreign_host_is_refused_before_anything_else(ctx, host, path):
     assert "set-cookie" not in r.headers
 
 
-def test_own_hosts_are_accepted(ctx):
+def test_only_the_numeric_address_is_the_own_host(ctx):
+    """localhost may resolve to [::1] in a browser, where another process can hold the same port."""
     app, c, token = ctx
-    assert c.get("/ping", headers={"Host": f"localhost:{PORT}"}).status_code == 200
     assert c.get("/ping", headers={"Host": f"127.0.0.1:{PORT}"}).status_code == 200
+    assert c.get("/ping", headers={"Host": f"localhost:{PORT}"}).status_code == 421
+    assert c.post("/puls", headers={"X-CSRF": token, "Origin": f"http://localhost:{PORT}"}).status_code == 403
 
 
 def test_foreign_host_is_refused_for_posts_too(ctx):
@@ -256,7 +259,7 @@ def test_a_post_with_a_foreign_origin_is_refused(ctx, origin):
     assert app.state.last_pulse == before            # nothing happened
 
 
-@pytest.mark.parametrize("origin", [BASE, f"http://localhost:{PORT}"])
+@pytest.mark.parametrize("origin", [BASE])
 def test_a_post_with_the_own_origin_passes(ctx, origin):
     app, c, token = ctx
     assert c.post("/puls", headers={"X-CSRF": token, "Origin": origin}).status_code == 204
@@ -402,7 +405,7 @@ def test_the_sandboxed_document_cannot_act_with_the_origin_of_the_app(ctx):
     assert r.status_code == 200 and "erzeugte Seite" in r.text
     assert r.headers["content-security-policy"] == (
         "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-        "img-src data:; frame-ancestors 'self'")
+        "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
     assert "allow-same-origin" not in r.headers["content-security-policy"]
     assert r.headers["x-frame-options"] == "SAMEORIGIN"
     assert r.headers["cache-control"] == "no-store"
@@ -441,9 +444,155 @@ def test_a_body_over_the_cap_without_a_length_is_refused_too(ctx):
     assert r.status_code == 413
 
 
-def test_a_body_over_the_cap_is_refused_before_the_session_is_checked():
-    r = client(make_app()).post("/puls", content=b"x" * (security.MAX_BODY + 1))
-    assert r.status_code in (413, 401)
+def raw_call(app, method, path, headers, receive):
+    """One request straight into the ASGI app with our own receive(); returns (status, sent messages)."""
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
+             "query_string": b"", "scheme": "http", "server": ("127.0.0.1", PORT), "client": ("127.0.0.1", 5000), "root_path": "",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+    asyncio.run(app(scope, receive, send))
+    return sent[0]["status"], sent
+
+
+class Hang:
+    """A receive() that never gets a byte, and counts how often it was asked."""
+
+    def __init__(self):
+        self.asked = 0
+
+    async def __call__(self):
+        self.asked += 1
+        await asyncio.sleep(3600)
+
+
+def test_no_body_is_read_without_a_session():
+    app = make_app()
+    hang = Hang()
+    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "content-length": "5"}, hang)
+    assert status == 401 and hang.asked == 0
+
+
+def test_an_oversized_body_with_a_session_is_413_without_reading_it():
+    app, c, token = signed_in()
+    hang = Hang()
+    cookie = f"bam_session={c.cookies.get('bam_session')}"
+    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token,
+                                               "content-length": str(security.MAX_BODY + 1)}, hang)
+    assert status == 413 and hang.asked == 0
+
+
+def test_a_body_that_never_arrives_ends_with_408(monkeypatch):
+    monkeypatch.setattr(security, "BODY_TIMEOUT", 0.2)
+    app, c, token = signed_in()
+    cookie = f"bam_session={c.cookies.get('bam_session')}"
+    hang = Hang()
+    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token}, hang)
+    assert status == 408 and hang.asked == 1
+    # the open path /launch caps and times out its body as well
+    hang = Hang()
+    status, _ = raw_call(app, "POST", "/launch", {"host": f"127.0.0.1:{PORT}", "x-launch-key": LAUNCH_KEY}, hang)
+    assert status == 408
+    assert app.state.gate._tickets == []
+
+
+def test_the_open_launch_path_caps_its_body():
+    app = make_app()
+    r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY}, content=b"x" * (security.MAX_BODY + 1))
+    assert r.status_code == 413
+
+
+# --- the sandbox marker cannot loosen a page ------------------------------------------------------------------------
+
+def test_a_route_that_smuggles_the_marker_only_makes_its_page_stricter(ctx):
+    app, c, token = ctx
+
+    async def smuggle():
+        return Response("<p>normal</p>", media_type="text/html", headers={security.SANDBOX_MARK: "1"})
+
+    async def smuggle_weak():
+        return Response("<p>x</p>", media_type="text/html", headers={security.SANDBOX_MARK: "1", "Content-Security-Policy": "default-src *",
+                                                                     "X-Frame-Options": "ALLOWALL", "Cache-Control": "public"})
+
+    app.add_api_route("/t/smuggle", smuggle, methods=["GET"])
+    app.add_api_route("/t/smuggle-weak", smuggle_weak, methods=["GET"])
+    for path in ("/t/smuggle", "/t/smuggle-weak"):
+        r = c.get(path)
+        assert r.headers["content-security-policy"] == security.SANDBOX_CSP, path
+        assert r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["cache-control"] == "no-store"
+        assert r.headers["x-content-type-options"] == "nosniff" and "x-bam-sandboxed" not in r.headers
+
+
+def test_the_sandbox_policy_also_forbids_forms_and_base():
+    assert "base-uri 'none'" in security.SANDBOX_CSP and "form-action 'none'" in security.SANDBOX_CSP
+    assert security.SANDBOX_CSP.startswith("sandbox allow-scripts;")
+
+
+# --- cookies of other local apps cannot sign the person out ------------------------------------------------------------
+
+PASSED = 405          # GET /puls: past the session check, then "method not allowed" (401 would mean: no session)
+
+
+def cookie_get(app, header):
+    return raw_get(app, "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": header})
+
+
+def raw_get(app, path, headers):
+    async def receive():
+        return {"type": "http.disconnect"}
+    return raw_call(app, "GET", path, headers, receive)[0]
+
+
+@pytest.mark.parametrize("odd", ['pref={"a":1}', 'a="x', "a=b\\c", "=", "novalue", 'x="y;z"', "a=\x7f", ""])
+def test_one_odd_foreign_cookie_does_not_hide_the_session(ctx, odd):
+    app, c, token = ctx
+    good = c.cookies.get("bam_session")
+    assert cookie_get(app, f"{odd}; bam_session={good}") == PASSED
+    assert cookie_get(app, f"bam_session={good}; {odd}") == PASSED
+
+
+def test_two_session_cookies_any_valid_one_counts(ctx):
+    app, c, token = ctx
+    good = c.cookies.get("bam_session")
+    assert cookie_get(app, f"bam_session=fake; bam_session={good}") == PASSED
+    assert cookie_get(app, f"bam_session={good}; bam_session=fake") == PASSED
+    assert cookie_get(app, "bam_session=fake; bam_session=other") == 401
+    assert cookie_get(app, "bam_session=; a=b") == 401
+
+
+def test_the_form_token_belongs_to_the_valid_session_among_several(ctx):
+    app, c, token = ctx
+    good = c.cookies.get("bam_session")
+    r = c.post("/puls", headers={"X-CSRF": token, "Cookie": f"bam_session=fake; bam_session={good}"})
+    assert r.status_code == 204
+    r = c.post("/puls", headers={"X-CSRF": token, "Cookie": f"bam_session={good}; bam_session=fake"})
+    assert r.status_code == 204
+
+
+def test_several_cookie_headers_are_all_considered(ctx):
+    app, c, token = ctx
+    good = c.cookies.get("bam_session")
+    async def receive():
+        return {"type": "http.disconnect"}
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "path": "/puls", "raw_path": b"/puls",
+             "query_string": b"", "scheme": "http", "server": ("127.0.0.1", PORT), "client": ("127.0.0.1", 5), "root_path": "",
+             "headers": [(b"host", f"127.0.0.1:{PORT}".encode()), (b"cookie", b"bam_session=fake"), (b"cookie", f"bam_session={good}".encode())]}
+    asyncio.run(app(scope, receive, send))
+    assert sent[0]["status"] == PASSED
+
+
+# --- structure ------------------------------------------------------------------------------------------------------
+
+def test_the_security_middleware_is_the_outermost_one():
+    app = make_app()
+    assert app.user_middleware[0].cls is security.SecurityMiddleware
 
 
 # --- form() ------------------------------------------------------------------------------------------------------

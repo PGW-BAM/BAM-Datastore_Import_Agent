@@ -10,11 +10,11 @@ the launch key, and content produced by an AI model (see sandboxed_document).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
 import urllib.parse
-from http.cookies import SimpleCookie
 from typing import Callable
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -34,7 +34,8 @@ SANDBOX_MARK = "x-bam-sandboxed"      # set by sandboxed_document, removed by th
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
        "connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 SANDBOX_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-               "img-src data:; frame-ancestors 'self'")
+               "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+BODY_TIMEOUT = 10.0          # seconds to wait for each piece of a request body
 COMMON_HEADERS = {
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
@@ -88,6 +89,14 @@ class Gate:
             ok |= hmac.compare_digest(s.encode("utf-8"), session.encode("utf-8"))
         return ok
 
+    def find_session(self, candidates: list[str]) -> str | None:
+        """The valid one among several cookie values (other local apps may send values of the same name), or None."""
+        found = None
+        for value in candidates:
+            if self.valid_session(value):          # every candidate is compared against every session
+                found = found or value
+        return found
+
     def csrf_for(self, session: str) -> str:
         return hmac.new(self._secret, session.encode("utf-8"), hashlib.sha256).hexdigest()
 
@@ -123,20 +132,22 @@ def sandboxed_document(html: str) -> Response:
     return response
 
 
-def own_hosts(port: int) -> tuple[str, str]:
-    return f"127.0.0.1:{port}", f"localhost:{port}"
+def own_host(port: int) -> str:
+    """The only host name of the app. localhost is not accepted: a browser may resolve it to [::1], where another process
+    can hold the same port."""
+    return f"127.0.0.1:{port}"
 
 
-def _cookie(headers: Headers, name: str) -> str | None:
-    raw = headers.get("cookie")
-    if not raw:
-        return None
-    jar = SimpleCookie()
-    try:
-        jar.load(raw)
-    except Exception:           # noqa: BLE001 - a malformed Cookie header is no session
-        return None
-    return jar[name].value if name in jar else None
+def _cookies(headers: Headers, name: str) -> list[str]:
+    """Every value of the cookie `name`, read leniently: other local apps share the cookie jar of 127.0.0.1 and may send
+    cookies that no strict parser accepts. Our own value needs no unquoting."""
+    values = []
+    for raw in headers.getlist("cookie"):
+        for part in raw.split(";"):
+            key, sep, value = part.partition("=")
+            if sep and key.strip() == name:
+                values.append(value.strip())
+    return values
 
 
 class Replay:
@@ -156,6 +167,10 @@ class TooLarge(Exception):
     pass
 
 
+class TimedOut(Exception):
+    pass
+
+
 async def read_body(headers: Headers, receive) -> bytes:
     length = headers.get("content-length")
     if length is not None:
@@ -166,7 +181,10 @@ async def read_body(headers: Headers, receive) -> bytes:
             raise TooLarge from None
     chunks, size = [], 0
     while True:
-        message = await receive()
+        try:
+            message = await asyncio.wait_for(receive(), BODY_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise TimedOut from None
         if message["type"] == "http.disconnect":
             raise TooLarge
         size += len(message.get("body", b""))
@@ -213,16 +231,18 @@ class SecurityMiddleware:
     @staticmethod
     def finish_headers(message: dict, path: str) -> None:
         headers = MutableHeaders(raw=message["headers"])
-        sandboxed = SANDBOX_MARK in headers
-        if sandboxed:
+        if SANDBOX_MARK in headers:         # whatever the route set: the marker means the strict sandbox policy, nothing else
             del headers[SANDBOX_MARK]
+            headers["content-security-policy"] = SANDBOX_CSP
+            headers["x-frame-options"] = "SAMEORIGIN"
+            headers["cache-control"] = "no-store"
         else:
             headers["content-security-policy"] = CSP
             headers["x-frame-options"] = "DENY"
+            if not path.startswith(OPEN_PREFIXES):
+                headers["cache-control"] = "no-store"
         for name, value in COMMON_HEADERS.items():
             headers[name] = value
-        if not path.startswith(OPEN_PREFIXES):
-            headers["cache-control"] = "no-store"
 
     async def refuse(self, scope, receive, send, status: int, **extra) -> None:
         await self.pages.error_response(scope["app"], scope, status, **extra)(scope, receive, send)
@@ -231,35 +251,39 @@ class SecurityMiddleware:
         app, path, method = scope["app"], scope["path"], scope["method"]
         headers = Headers(scope=scope)
         port = app.state.config.port
+        gate: Gate = app.state.gate
 
-        if headers.get("host") not in own_hosts(port):                                   # DNS rebinding
+        if headers.get("host") != own_host(port):                                        # DNS rebinding
             return await self.refuse(scope, receive, send, 421)
 
-        if method not in SAFE_METHODS:
+        safe = method in SAFE_METHODS
+        if not safe:
             origin, site = headers.get("origin"), headers.get("sec-fetch-site")
-            if origin is not None and origin not in {f"http://{h}" for h in own_hosts(port)}:
+            if origin is not None and origin != f"http://{own_host(port)}":
                 return await self.refuse(scope, receive, send, 403)
             if site is not None and site not in ("same-origin", "none"):
                 return await self.refuse(scope, receive, send, 403)
+
+        is_open = path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)
+        session = None
+        if not is_open:                     # the session first: nobody without one makes the server read a body
+            session = gate.find_session(_cookies(headers, SESSION_COOKIE))
+            if session is None:
+                return await self.refuse(scope, receive, send, 401)
+            scope.setdefault("state", {})["csrf"] = gate.csrf_for(session)
+            scope["state"]["session"] = session
+
+        body = b""
+        if not safe:
             try:
                 body = await read_body(headers, receive)
             except TooLarge:
                 return await self.refuse(scope, receive, send, 413)
+            except TimedOut:                # a client that stops sending: 408
+                return await self.refuse(scope, receive, send, 408)
             receive = Replay(body, receive)
-        else:
-            body = b""
 
-        gate: Gate = app.state.gate
-        if path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
-            return await self.app(scope, receive, send)
-
-        session = _cookie(headers, SESSION_COOKIE)
-        if not gate.valid_session(session):
-            return await self.refuse(scope, receive, send, 401)
-        scope.setdefault("state", {})["csrf"] = gate.csrf_for(session)
-        scope["state"]["session"] = session
-
-        if method not in SAFE_METHODS:
+        if session is not None and not safe:
             given = headers.get("x-csrf")
             if given is None:
                 try:
