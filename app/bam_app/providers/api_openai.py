@@ -32,7 +32,8 @@ except ImportError:  # the package is only needed when this provider is used
 MISTRAL = "https://api.mistral.ai/v1"
 ENV_NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID")   # never taken from the environment
 MAX_MODELS = 2000           # ids of the model list that list_models() returns
-MAX_LISTED = 100_000        # entries of the list that are looked at
+MAX_ID = 200                # longer ids of the model list are dropped
+MAX_LISTED = 100_000       # entries of the list that are looked at
 PROBE_TIMEOUT = 20          # seconds; the SDK's own default would wait for minutes (and retry)
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
@@ -202,7 +203,7 @@ class ApiOpenAI:
         try:
             listing = self._options(timeout=PROBE_TIMEOUT, max_retries=0).models.list()
             found = {i for i in (getattr(m, "id", None) for m in itertools.islice(getattr(listing, "data", None) or [], MAX_LISTED))
-                     if isinstance(i, str) and models.MODEL_NAME.fullmatch(i)}
+                     if isinstance(i, str) and len(i) <= MAX_ID and models.MODEL_NAME.fullmatch(i)}
         except Exception as e:      # noqa: BLE001 - the text of an SDK exception may hold the key
             return [], f"Die Modellliste von {where} ließ sich nicht abfragen ({type(e).__name__})."
         if not found:
@@ -223,15 +224,16 @@ class ApiOpenAI:
         if model is None:
             return RunResult(False, ProviderError.OTHER, "Für diese Stufe ist kein Modell festgelegt.")
         # reported: the sum of the costs the endpoint named (only for a model without a price, see _reported_cost);
+        # counted: what those turns count for the limit, each at least its tokens at the cheapest price of the table;
         # rin/rout: the tokens of those turns; plain: the turns that were billed without a figure of the endpoint
-        state = {"in": 0, "out": 0, "last_in": 0, "calls": [], "ignored": [], "reported": 0.0, "rin": 0, "rout": 0, "plain": 0,
-                 "turns": 0}
+        state = {"in": 0, "out": 0, "last_in": 0, "calls": [], "ignored": [], "reported": 0.0, "counted": 0.0, "rin": 0, "rout": 0,
+                 "plain": 0, "turns": 0}
         log = task.workdir / "anbieter.json"
 
         def bound() -> float:
             """The cost for the limit: the figures of the endpoint where it named them (model without a price), and for
             the rest the price of the model or, without one, the highest price of the table."""
-            return state["reported"] + models.cost_bound(model, state["in"] - state["rin"], state["out"] - state["rout"], self.table)
+            return state["counted"] + models.cost_bound(model, state["in"] - state["rin"], state["out"] - state["rout"], self.table)
 
         def done(ok: bool, error: ProviderError | None = None, message: str = "") -> RunResult:
             by_provider = state["turns"] > 0 and state["plain"] == 0
@@ -259,10 +261,12 @@ class ApiOpenAI:
 
     def _reported_cost(self, model: str, usage) -> float | None:
         """The cost (USD) the endpoint names in usage.cost, only for a model that has no price in the table: a number that
-        is not negative, finite and at most as_cost's bound. Anything else is None, and the turn is counted as before."""
+        is finite, greater than 0 and at most as_cost's bound. Anything else (a cost of 0 as well: a request that used
+        tokens was not free) is None, and the turn is counted as before at the highest price of the table."""
         if usage is None or models.cost(model, 0, 0, self.table) is not None:
             return None
-        return as_cost(_field(usage, "cost"))
+        value = as_cost(_field(usage, "cost"))
+        return value if value is not None and value > 0 else None
 
     def _tier_extra(self, tier: str, state: dict) -> dict:
         """The additional request fields the settings name for this tier: only ALLOWED_EXTRA, the rest is named in the log."""
@@ -314,9 +318,11 @@ class ApiOpenAI:
             if reported is None:
                 state["plain"] += 1
             else:
+                turn_out = _count(getattr(usage, "completion_tokens", None))
                 state["reported"] += reported
+                state["counted"] += max(reported, models.cost_floor(state["last_in"], turn_out, self.table))
                 state["rin"] += state["last_in"]
-                state["rout"] += _count(getattr(usage, "completion_tokens", None))
+                state["rout"] += turn_out
                 state["turns"] += 1
             choices = getattr(resp, "choices", None)
             if not isinstance(choices, (list, tuple)) or not choices:

@@ -33,25 +33,28 @@ def personal(provider, **tiers):
 @pytest.mark.parametrize("pid", ["api_openai", "api_anthropic"])
 def test_personal_models_apply_where_the_profile_names_none(pid):
     cfg = personal(pid, leicht="mein-leicht", schwer="mein-schwer")
-    assert registry.make(pid, cfg).overrides == {pid: {"leicht": "mein-leicht", "schwer": "mein-schwer"}}       # personal only
-    assert registry.make(pid, {}, {pid: {"mittel": "profil"}}).overrides == {pid: {"mittel": "profil"}}        # profile only
-    both = registry.make(pid, cfg, {pid: {"leicht": "profil-leicht", "mittel": "profil-mittel"}, "claude_cli": {"schwer": "x"}})
+    assert registry.make(pid, cfg, personal_models=True).overrides == {pid: {"leicht": "mein-leicht", "schwer": "mein-schwer"}}   # personal only
+    assert registry.make(pid, {}, {pid: {"mittel": "profil"}}, personal_models=True).overrides == {pid: {"mittel": "profil"}}  # profile only
+    both = registry.make(pid, cfg, {pid: {"leicht": "profil-leicht", "mittel": "profil-mittel"}, "claude_cli": {"schwer": "x"}},
+                         personal_models=True)
     assert both.overrides == {pid: {"leicht": "profil-leicht", "mittel": "profil-mittel", "schwer": "mein-schwer"},
                               "claude_cli": {"schwer": "x"}}
 
 
 def test_the_dictionary_of_the_profile_is_not_changed_and_none_falls_back_to_the_personal_model():
     profile = {"api_openai": {"leicht": None, "mittel": "profil"}}
-    adapter = registry.make("api_openai", personal("api_openai", leicht="mein-leicht", mittel="mein-mittel"), profile)
+    adapter = registry.make("api_openai", personal("api_openai", leicht="mein-leicht", mittel="mein-mittel"), profile,
+                            personal_models=True)
     assert adapter.overrides["api_openai"] == {"leicht": "mein-leicht", "mittel": "profil"}
     assert profile == {"api_openai": {"leicht": None, "mittel": "profil"}}
 
 
 def test_the_adapter_uses_the_personal_model(tmp_path):
-    adapter = registry.make("api_openai", personal("api_openai", mittel="anthropic/claude-sonnet-5-5"))
+    adapter = registry.make("api_openai", personal("api_openai", mittel="anthropic/claude-sonnet-5-5"), personal_models=True)
     adapter.client = Client(reply())
     assert adapter.run(stubs.task(tmp_path)).ok and adapter.client.requests[0]["model"] == "anthropic/claude-sonnet-5-5"
-    adapter = registry.make("api_openai", personal("api_openai", mittel="mein-modell"), {"api_openai": {"mittel": "profil-modell"}})
+    adapter = registry.make("api_openai", personal("api_openai", mittel="mein-modell"), {"api_openai": {"mittel": "profil-modell"}},
+                            personal_models=True)
     adapter.client = Client(reply())
     adapter.run(stubs.task(tmp_path))
     assert adapter.client.requests[0]["model"] == "profil-modell"
@@ -61,15 +64,16 @@ def test_an_invalid_personal_entry_never_reaches_the_adapter(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('[api_openai.models]\nleicht = "--option"\nmittel = "gut"\n', encoding="utf-8")
     cfg = settings.load(path)
-    assert registry.make("api_openai", cfg).overrides == {"api_openai": {"mittel": "gut"}}
+    assert registry.make("api_openai", cfg, personal_models=True).overrides == {"api_openai": {"mittel": "gut"}}
     hand_made = personal("api_openai", leicht="--option", mittel=5, extrem="x", schwer="ok ")       # a dictionary not made by _read
-    assert registry.make("api_openai", hand_made).overrides == {"api_openai": {"schwer": "ok"}}
-    assert registry.make("api_openai", personal("api_openai", leicht="--option")).overrides is None
+    assert registry.make("api_openai", hand_made, personal_models=True).overrides == {"api_openai": {"schwer": "ok"}}
+    assert registry.make("api_openai", personal("api_openai", leicht="--option"), personal_models=True).overrides is None
 
 
 def test_the_command_line_providers_have_no_personal_models():
     cfg = {**personal("api_openai", leicht="x"), "claude_cli": {"models": {"leicht": "y"}}}
-    assert registry.make("claude_cli", cfg).overrides is None and registry.make("vibe_cli", cfg).overrides is None
+    assert registry.make("claude_cli", cfg, personal_models=True).overrides is None
+    assert registry.make("vibe_cli", cfg, personal_models=True).overrides is None
 
 
 def test_probe_all_sees_the_personal_models(monkeypatch):
@@ -84,8 +88,8 @@ def test_probe_all_sees_the_personal_models(monkeypatch):
 
     real = registry.make
 
-    def spy(pid, cfg, overrides=None, base_url=None):
-        seen[pid] = real(pid, cfg, overrides).overrides
+    def spy(pid, cfg, overrides=None, base_url=None, personal_models=False):
+        seen[pid] = real(pid, cfg, overrides, personal_models=personal_models).overrides
         return Fake(None)
 
     monkeypatch.setattr(registry, "make", spy)
@@ -124,13 +128,6 @@ def test_vibe_gets_the_stored_key_only_with_own_key(tmp_path, keys, monkeypatch,
     assert not adapter.has_key
 
 
-def test_own_key_without_a_stored_key_changes_nothing(tmp_path, keys, monkeypatch):
-    monkeypatch.delenv("VIBE_MISTRAL_API_KEY", raising=False)
-    adapter, folder = vibe(tmp_path, {"vibe_cli": {"own_key": True}})
-    assert not adapter.has_key and adapter.run(stubs.task(tmp_path)).ok
-    assert stubs.record(folder)["env"]["MISTRAL_API_KEY"] is None
-
-
 def test_the_key_survives_drop_env_and_the_environment_is_looked_up_too(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBE_MISTRAL_API_KEY", SECRET)         # the environment counts as api_key() says
     adapter, folder = vibe(tmp_path, {"vibe_cli": {"own_key": True}, "api_openai": {"key_env": "MISTRAL_API_KEY"}})
@@ -138,14 +135,14 @@ def test_the_key_survives_drop_env_and_the_environment_is_looked_up_too(tmp_path
     assert stubs.record(folder)["env"]["MISTRAL_API_KEY"] == SECRET and stubs.record(folder)["env"]["VIBE_MISTRAL_API_KEY"] is None
 
 
-def test_probe_gets_the_key_too(tmp_path, keys, monkeypatch):
+def test_probe_does_not_get_the_key_and_a_probe_without_own_key_is_unchanged(tmp_path, keys, monkeypatch):
     keys["VIBE_MISTRAL_API_KEY"] = SECRET
     seen = []
     monkeypatch.setattr("bam_app.providers.vibe_cli.run_cli", lambda args, cwd=None, env=None, **kw: seen.append(env) or CliRun(0, "vibe 2.26.1"))
     adapter = registry.make("vibe_cli", {"vibe_cli": {"own_key": True}})
     adapter.command = ["vibe"]
     p = adapter.probe()
-    assert p.ready and seen[0]["MISTRAL_API_KEY"] == SECRET and SECRET not in repr(p)
+    assert p.ready and "MISTRAL_API_KEY" not in seen[0] and SECRET not in repr(p)
     seen.clear()
     adapter = registry.make("vibe_cli", {})
     adapter.command = ["vibe"]

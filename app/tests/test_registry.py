@@ -17,15 +17,15 @@ def test_settings_file_and_keys(tmp_path, monkeypatch):
     assert settings.load(tmp_path / "fehlt.toml") == {"provider": "claude_cli", "personal_account": True}
     path = tmp_path / "config.toml"
     path.write_text('provider = "api_openai"\npersonal_account = false\n\n[api_openai]\nbase_url = "https://llm.intern.example/v1"\n'
-                    'key_env = "INTERN_KEY"\n', encoding="utf-8")
+                    'key_env = "INTERN_API_KEY"\n', encoding="utf-8")
     cfg = settings.load(path)
     assert cfg["provider"] == "api_openai" and cfg["api_openai"]["base_url"].startswith("https://llm.intern")
     assert settings.problems(path) == []
-    monkeypatch.setenv("INTERN_KEY", "abc")
-    assert settings.api_key("INTERN_KEY") == "abc"
-    monkeypatch.delenv("INTERN_KEY")
-    monkeypatch.setattr(settings, "_keyring", lambda name: "aus dem Schlüsselspeicher" if name == "INTERN_KEY" else None)
-    assert settings.api_key("INTERN_KEY") == "aus dem Schlüsselspeicher" and settings.api_key("ANDERER") is None
+    monkeypatch.setenv("INTERN_API_KEY", "abc")
+    assert settings.api_key("INTERN_API_KEY") == "abc"
+    monkeypatch.delenv("INTERN_API_KEY")
+    monkeypatch.setattr(settings, "_keyring", lambda name: "aus dem Schlüsselspeicher" if name == "INTERN_API_KEY" else None)
+    assert settings.api_key("INTERN_API_KEY") == "aus dem Schlüsselspeicher" and settings.api_key("ANDERER") is None
 
 
 def test_the_default_settings_file_is_not_the_persons(tmp_path):
@@ -45,10 +45,10 @@ def test_a_broken_settings_file_gives_the_defaults_and_a_sentence(tmp_path):
 
 def test_wrong_types_are_ignored_value_by_value(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('provider = 7\npersonal_account = "ja"\napi_openai = "x"\n\n[api_anthropic]\nbase_url = 5\nkey_env = "MEIN_KEY"\n'
+    path.write_text('provider = 7\npersonal_account = "ja"\napi_openai = "x"\n\n[api_anthropic]\nbase_url = 5\nkey_env = "MEIN_API_KEY"\n'
                     '[claude_cli]\nisolate = "ja"\n[vibe_cli]\nx = 1\n', encoding="utf-8")
     cfg = settings.load(path)
-    assert cfg == {"provider": "claude_cli", "personal_account": True, "api_anthropic": {"key_env": "MEIN_KEY"}}
+    assert cfg == {"provider": "claude_cli", "personal_account": True, "api_anthropic": {"key_env": "MEIN_API_KEY"}}
     text = " ".join(settings.problems(path))
     for part in ("provider", "personal_account", "api_openai", "api_anthropic.base_url", "claude_cli.isolate"):
         assert part in text
@@ -62,15 +62,15 @@ def test_api_key_never_raises_and_only_looks_up_variable_names(monkeypatch):
     assert settings.api_key("GIBT_ES_NICHT_XY") is None
     for bad in ("", "1ABC", "A B", "A-B", "A=B", None, 5, "KEY\n"):
         assert settings.api_key(bad) is None
-    monkeypatch.setenv("MEIN_KEY", "  geheim \n")
-    assert settings.api_key("MEIN_KEY") == "geheim"
-    monkeypatch.setenv("MEIN_KEY", "   ")
-    assert settings.api_key("MEIN_KEY") is None
-    monkeypatch.delenv("MEIN_KEY")
+    monkeypatch.setenv("MEIN_API_KEY", "  geheim \n")
+    assert settings.api_key("MEIN_API_KEY") == "geheim"
+    monkeypatch.setenv("MEIN_API_KEY", "   ")
+    assert settings.api_key("MEIN_API_KEY") is None
+    monkeypatch.delenv("MEIN_API_KEY")
     monkeypatch.setattr(settings, "_keyring", lambda name: "  ")
-    assert settings.api_key("MEIN_KEY") is None
+    assert settings.api_key("MEIN_API_KEY") is None
     monkeypatch.setattr(settings, "_keyring", lambda name: 5)
-    assert settings.api_key("MEIN_KEY") is None
+    assert settings.api_key("MEIN_API_KEY") is None
 
 
 def test_the_keyring_failing_gives_no_key(monkeypatch):
@@ -88,10 +88,10 @@ def test_the_keyring_failing_gives_no_key(monkeypatch):
 
 
 def test_registry_builds_every_provider_with_its_settings(monkeypatch):
-    monkeypatch.setenv("MISTRAL_API_KEY", "m")
+    monkeypatch.setenv("X_API_KEY", "m")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(settings, "_keyring", lambda name: None)
-    cfg = {"provider": "vibe_cli", "personal_account": False, "api_openai": {"base_url": "https://x.example/v1", "key_env": "MISTRAL_API_KEY"}}
+    cfg = {"provider": "vibe_cli", "personal_account": False, "api_openai": {"base_url": "https://x.example/v1", "key_env": "X_API_KEY"}}
     overrides = {"claude_cli": {"schwer": "claude-fable-5-2"}}
     made = {pid: registry.make(pid, cfg, overrides) for pid in registry.IDS}
     assert [p.id for p in made.values()] == list(registry.IDS) == ["claude_cli", "vibe_cli", "api_anthropic", "api_openai"]
@@ -101,10 +101,10 @@ def test_registry_builds_every_provider_with_its_settings(monkeypatch):
 
 
 def test_registry_names_the_variable_of_the_key_and_never_shows_the_key(monkeypatch):
-    monkeypatch.setenv("INTERN_KEY", "streng-geheim")
-    cfg = {"api_openai": {"key_env": "INTERN_KEY"}, "api_anthropic": {"key_env": "ANDERS_KEY"}}
+    monkeypatch.setenv("INTERN_API_KEY", "streng-geheim")
+    cfg = {"api_openai": {"key_env": "INTERN_API_KEY"}, "api_anthropic": {"key_env": "ANDERS_API_KEY"}}
     openai, anthropic = registry.make("api_openai", cfg), registry.make("api_anthropic", cfg)
-    assert openai.key_env == "INTERN_KEY" and anthropic.key_env == "ANDERS_KEY"
+    assert openai.key_env == "INTERN_API_KEY" and anthropic.key_env == "ANDERS_API_KEY"
     assert openai.has_key and not anthropic.has_key
     assert "streng-geheim" not in repr(openai) and "streng-geheim" not in str(vars(openai).keys())
     default = registry.make("api_openai", {})
@@ -137,7 +137,7 @@ def test_probe_all_probes_each_once_in_order_and_never_raises(monkeypatch):
                 raise OSError("Schlüssel sk-geheim")
             return Probe(True, "bereit")
 
-    def make(pid, cfg, overrides=None):
+    def make(pid, cfg, overrides=None, base_url=None, personal_models=False):
         if pid == "api_anthropic":
             raise KeyError("sk-geheim")
         return Fake(pid)
@@ -161,7 +161,7 @@ def test_doctor_lists_every_provider(monkeypatch, capsys):
     probes = {"claude_cli": Probe(False, "nicht angemeldet", "Im Terminal anmelden: claude auth login", "2.1.197"),
               "vibe_cli": Probe(True, "bereit", "", "2.26.1"), "api_anthropic": Probe(False, "nicht installiert", "pip"),
               "api_openai": Probe(True, "bereit", "https://api.mistral.ai/v1")}
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Fake(pid, probes[pid]))
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Fake(pid, probes[pid]))
     assert main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "claude_cli" in out and "nicht angemeldet" in out and "claude auth login" in out
@@ -171,8 +171,8 @@ def test_doctor_lists_every_provider(monkeypatch, capsys):
 
 def test_doctor_shows_the_problems_of_the_settings_file_but_no_key(tmp_path, monkeypatch, capsys):
     settings.FILE.parent.mkdir(parents=True)
-    settings.FILE.write_text('personal_account = "ja"\n[api_openai]\nkey_env = "INTERN_KEY"\n', encoding="utf-8")
-    monkeypatch.setenv("INTERN_KEY", "streng-geheim")
+    settings.FILE.write_text('personal_account = "ja"\n[api_openai]\nkey_env = "INTERN_API_KEY"\n', encoding="utf-8")
+    monkeypatch.setenv("INTERN_API_KEY", "streng-geheim")
     monkeypatch.setattr(registry, "probe_all", lambda cfg, overrides=None: {pid: Probe(True, "bereit") for pid in registry.IDS})
     assert main(["doctor"]) == 0
     out = capsys.readouterr().out

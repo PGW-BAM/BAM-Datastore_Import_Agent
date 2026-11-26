@@ -2,15 +2,15 @@
 
   provider = "claude_cli"            # claude_cli | vibe_cli | api_anthropic | api_openai
   personal_account = true            # CLI providers: use the personal login, keep API keys away from the CLI
+  workspace = "D:/BAM_DataStore_Arbeitsordner"   # absolute path of the work folder (a TOML string, so / or '...')
 
   [claude_cli]
   isolate = false
 
-  workspace = "D:/BAM_DataStore_Arbeitsordner"   # absolute path of the work folder (a TOML string, so / or '...')
-
   [api_openai]
   base_url = "https://api.mistral.ai/v1"
-  key_env = "MISTRAL_API_KEY"        # name of the environment variable or keyring entry with the key
+  key_env = "MISTRAL_API_KEY"        # name of the variable or key store entry with the key; it must end in _API_KEY,
+                                     # and REQUESTY_API_KEY / MISTRAL_API_KEY only go to their own service's addresses
 
   [api_openai.models]                # the person's own model per tier (the division profile wins, tier by tier)
   leicht = "mistral-small-latest"
@@ -23,7 +23,8 @@
   [vibe_cli]
   own_key = false                    # true: the key stored under VIBE_MISTRAL_API_KEY goes to Vibe, for its runs only
 
-save() merges changes into the file and writes it atomically; whatever the app does not know stays as it is.
+save() merges changes into the file and writes it atomically; whatever the app does not know stays as it is (comments and
+formatting do not: the old file is then kept as config.toml.bak and last_note() says so).
 store_key() / forget_key() / has_key() keep API keys in the operating system's key store (service "bam_app"); a key is
 never returned, shown, logged or part of a message.
 
@@ -58,10 +59,32 @@ _TYPE_WORDS = {bool: "ein Wahrheitswert (true oder false)", str: "ein Text", dic
 
 
 def valid_key_name(name) -> bool:
-    """A name that looks like a variable name and does not belong to openBIS or pybis (that token must not be used
-    as an API key, also not by a setting)."""
-    return (isinstance(name, str) and bool(NAME_RE.fullmatch(name))
+    """A name that looks like a variable name, ends in _API_KEY (upper or lower case) and does not belong to openBIS or
+    pybis (that token must not be used as an API key, also not by a setting). Any other variable (GITHUB_TOKEN, PATH)
+    is not an API key of this app."""
+    return (isinstance(name, str) and bool(NAME_RE.fullmatch(name)) and name.upper().endswith("_API_KEY")
             and not any(part in name.upper() for part in ("OPENBIS", "PYBIS")))
+
+
+DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+MAX_PATH_TEXT = 1024
+
+
+def valid_workspace(value) -> bool:
+    """An absolute path for the work folder: no control characters, no \\\\.\\ or \\\\?\\ prefix, no drive root, no
+    .. part, no part that is a Windows device name (con, nul, com1, ...), at most 1024 characters. A UNC share is allowed."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or len(text) > MAX_PATH_TEXT or any(c < " " or c == "\x7f" for c in text):
+        return False
+    norm = text.replace("/", "\\")
+    if norm.startswith(("\\\\?\\", "\\\\.\\")):
+        return False
+    path = Path(text)
+    if not path.is_absolute() or (not norm.startswith("\\\\") and len(path.parts) <= 1):
+        return False
+    return all(part != ".." and part.split(".")[0].rstrip(" ").upper() not in DEVICE_NAMES for part in path.parts[1:])
 
 
 def safe_address(url) -> bool:
@@ -100,7 +123,7 @@ def _read(path) -> tuple[dict, list[str]]:
     try:
         if not path.is_file():
             return cfg, problems
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))      # a byte order mark (Notepad) is no part of the TOML
     except (OSError, ValueError, RecursionError, MemoryError) as e:     # ValueError: bad TOML and bad UTF-8
         kind = "nicht gelesen werden" if isinstance(e, OSError) else "nicht als TOML verstanden werden"
         return cfg, [f"Die Einstellungsdatei {path.name} kann {kind}. Es gelten die Standardwerte."]
@@ -119,10 +142,12 @@ def _parse(data: dict, cfg: dict, problems: list[str]) -> tuple[dict, list[str]]
             problems.append("Einstellung „provider“ muss ein Text sein. Es gilt der Standard.")
     if "workspace" in data:
         value = data["workspace"]
-        if isinstance(value, str) and value.strip() and "\x00" not in value and Path(value.strip()).is_absolute():
+        if valid_workspace(value):
             cfg["workspace"] = value.strip()
         else:
-            problems.append("Einstellung „workspace“ muss ein absoluter Pfad (ein Text) sein und wird ignoriert.")
+            problems.append("Einstellung „workspace“ muss ein absoluter Pfad (ein Text) zu einem Ordner sein, nicht das "
+                            "Hauptverzeichnis eines Laufwerks, ohne „..“, Gerätenamen wie con oder nul und Steuerzeichen; "
+                            "sie wird ignoriert.")
     if "personal_account" in data:
         if isinstance(data["personal_account"], bool):
             cfg["personal_account"] = data["personal_account"]
@@ -145,8 +170,8 @@ def _parse(data: dict, cfg: dict, problems: list[str]) -> tuple[dict, list[str]]
             else:
                 problems.append(f"Einstellung „{section}.{key}“ muss {_TYPE_WORDS[kind]} sein und wird ignoriert.")
         if "key_env" in kept and not valid_key_name(kept["key_env"]):
-            problems.append(f"Einstellung „{section}.key_env“ muss ein Name aus Buchstaben, Ziffern und _ sein "
-                            "(nie einer, der zu openBIS gehört) und wird ignoriert.")
+            problems.append(f"Einstellung „{section}.key_env“ muss ein Name aus Buchstaben, Ziffern und _ sein, "
+                            "der auf _API_KEY endet (nie einer, der zu openBIS gehört); er wird ignoriert, es gilt der Standardname.")
             del kept["key_env"]
         if "models" in kept:
             kept["models"] = _model_table(section, kept["models"], problems)
@@ -230,8 +255,11 @@ def api_key(name) -> str | None:
 def _key_name_problem(name) -> str:
     if valid_key_name(name):
         return ""
-    return ("Der Name des Schlüssels muss aus Buchstaben, Ziffern und _ bestehen und mit einem Buchstaben oder _ beginnen; "
-            "Namen, die zu openBIS gehören, sind nicht erlaubt.")
+    return ("Der Name des Schlüssels muss aus Buchstaben, Ziffern und _ bestehen, mit einem Buchstaben oder _ beginnen und "
+            "auf _API_KEY enden; Namen, die zu openBIS gehören, sind nicht erlaubt.")
+
+
+KEY_FORM = re.compile(r"[A-Za-z0-9._~+/=:-]{8,4096}")      # what an API key looks like: no blanks, quotes, backslashes, umlauts
 
 
 def store_key(name, value) -> str:
@@ -248,6 +276,9 @@ def store_key(name, value) -> str:
         return f"Der Schlüssel ist zu lang (höchstens {MAX_KEY} Zeichen)."
     if any(c.isspace() or not c.isprintable() for c in value):
         return "Der Schlüssel darf keine Leerzeichen, Zeilenumbrüche oder Steuerzeichen enthalten."
+    if not KEY_FORM.fullmatch(value):
+        return ("Der Schlüssel hat nicht die übliche Form: erlaubt sind mindestens 8 Zeichen aus Buchstaben, Ziffern und "
+                ". _ ~ + / = : - (ohne Anführungszeichen, Backslash, Umlaute). Bitte kopieren Sie ihn noch einmal.")
     try:
         return _keyring_set(name, value)
     except Exception:                  # noqa: BLE001 - the text of an exception may hold the key
@@ -299,6 +330,42 @@ def _unknown(changes: dict) -> list[str]:
     return out
 
 
+def _shape(changes: dict) -> list[str]:
+    """A table where the app expects a single value (it would be dropped as empty and so remove the value): refused."""
+    out = []
+    for key, value in changes.items():
+        if key in TOP_LEVEL:
+            if isinstance(value, dict):
+                out.append(f"Die Einstellung „{key}“ ist ein einzelner Wert, kein Abschnitt.")
+        elif key in SECTIONS:
+            if value is not None and not isinstance(value, dict):
+                out.append(f"Die Einstellung „{key}“ muss ein Abschnitt sein.")
+            elif isinstance(value, dict):
+                for k, v in value.items():
+                    if isinstance(v, dict) and SECTIONS[key].get(k) is not dict:
+                        out.append(f"Die Einstellung „{key}.{str(k)[:40]}“ ist ein einzelner Wert, kein Abschnitt.")
+                    elif k == "models" and isinstance(v, dict) and any(isinstance(x, dict) for x in v.values()):
+                        out.append(f"Die Einstellung „{key}.models“ nennt je Stufe ein Modell, keinen Abschnitt.")
+    return out
+
+
+def _drop_foreign_key_env(merged: dict, changes: dict) -> None:
+    """A change of api_openai.base_url without a key_env: a stored key_env that belongs to another service than the new
+    address is removed, so that the default for the address applies (the key of one service must not go to another)."""
+    section = changes.get("api_openai")
+    if not isinstance(section, dict) or "base_url" not in section or "key_env" in section:
+        return
+    own = merged.get("api_openai")
+    if not isinstance(own, dict):
+        return
+    from .providers import presets             # imported here: presets imports this module
+    owner = presets.key_owner(own.get("key_env"))
+    if owner is not None and presets.for_address(section["base_url"]) != owner:
+        del own["key_env"]
+        if not own:
+            del merged["api_openai"]
+
+
 def _merge(base: dict, changes: dict) -> dict:
     """base with changes laid over it key by key (tables recursively); a None removes the key. base is not changed."""
     out = dict(base)
@@ -319,30 +386,51 @@ def _merge(base: dict, changes: dict) -> dict:
 def save(changes: dict, path=None) -> list[str]:
     """Merge changes into the settings file and write it atomically. Returns German problem sentences; an empty list
     means it was written. Never raises. Top-level values and the tables of a provider are merged key by key, a value of
-    None removes the key, and whatever the app does not know stays as it is. Nothing is written when a change would
-    not be read back (the same rules as when the file is read), when the existing file is not valid TOML (it is not
-    overwritten) or when the file or its folder cannot be written."""
+    None removes the key, and whatever the app does not know stays as it is. A change of api_openai.base_url without a
+    key_env in the same change removes a stored key_env that belongs to another service (REQUESTY_API_KEY, MISTRAL_API_KEY)
+    than the new address, so that the default key name for the address applies. Nothing is written when a change would
+    not be read back (the same rules as when the file is read, and a table where a single value belongs is refused),
+    when the existing file is not valid TOML (it is not overwritten), when what is about to be written does not read
+    back as the merged settings, or when the file or its folder cannot be written.
+
+    Comments and formatting of an existing file do not survive (the file is written from its data): then the old file is
+    first copied to <name>.bak, and last_note() returns the German sentence that says so (and "" after any other save).
+    The file is read and written as UTF-8; a byte order mark is accepted and not written."""
+    global _last_note
+    _last_note = ""
     try:
         return _save(changes, Path(FILE if path is None else path))
     except Exception as e:             # noqa: BLE001 - save never raises
+        _last_note = ""
         return [f"Die Einstellungen konnten nicht gespeichert werden ({type(e).__name__})."]
 
 
+_last_note = ""
+
+
+def last_note() -> str:
+    """A German sentence about the last save() (comments of the file were not kept; where the old version lies), or ""."""
+    return _last_note
+
+
 def _save(changes, path: Path) -> list[str]:
+    global _last_note
     if not isinstance(changes, dict) or any(not isinstance(k, str) for k in changes):
         return ["Die Änderungen der Einstellungen müssen eine Liste von Namen und Werten sein."]
-    wanted = _without_none(changes)
-    refused = _unknown(changes)
+    refused = _unknown(changes) + _shape(changes)
     if not refused:
-        _, refused = _parse(wanted, {}, [])
+        _, refused = _parse(_without_none(changes), {}, [])
     if refused:
         return [*refused, "Es wurde nichts gespeichert."]
     existing: dict = {}
+    raw = None
     if path.is_dir():
         return [f"{path.name} ist ein Ordner und keine Einstellungsdatei. Es wurde nichts gespeichert."]
     if path.exists():
         try:
-            existing = tomllib.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_bytes()
+            old_text = raw.decode("utf-8-sig")
+            existing = tomllib.loads(old_text)
         except OSError:
             return [f"Die Einstellungsdatei {path.name} kann nicht gelesen werden. Es wurde nichts gespeichert."]
         except (ValueError, RecursionError, MemoryError):
@@ -350,11 +438,27 @@ def _save(changes, path: Path) -> list[str]:
                     "Bitte reparieren oder löschen Sie die Datei."]
     try:
         import tomli_w
-        text = tomli_w.dumps(_merge(existing, changes))
+        merged = _merge(existing, changes)
+        _drop_foreign_key_env(merged, changes)
+        text = tomli_w.dumps(merged)
+        loses = raw is not None and old_text.replace("\r\n", "\n").strip() != tomli_w.dumps(existing).strip()
     except ImportError:
         return ["Das Paket tomli-w fehlt: python -m pip install tomli-w"]
     except (TypeError, ValueError):
         return ["Die Änderungen enthalten einen Wert, der sich nicht als TOML schreiben lässt. Es wurde nichts gespeichert."]
+    try:
+        readable = tomllib.loads(text) == merged
+    except (ValueError, RecursionError):
+        readable = False
+    if not readable:
+        return ["Die Einstellungen ließen sich nicht sicher als TOML schreiben (sie wären anders gelesen worden). "
+                "Es wurde nichts gespeichert."]
+    backup = path.with_name(path.name + ".bak")
+    if loses:
+        try:
+            backup.write_bytes(raw)
+        except OSError:
+            return [f"Die alte Fassung von {path.name} ließ sich nicht als {backup.name} sichern. Es wurde nichts gespeichert."]
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -372,4 +476,7 @@ def _save(changes, path: Path) -> list[str]:
         if tmp is not None:
             with contextlib.suppress(OSError):
                 tmp.unlink()
+    if loses:
+        _last_note = (f"Kommentare der Datei {path.name} wurden nicht übernommen; "
+                      f"die alte Fassung liegt in {backup.name}.")
     return []

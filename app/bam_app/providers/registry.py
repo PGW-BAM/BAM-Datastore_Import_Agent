@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from .. import profile as profiles
 from .. import settings
-from . import models
+from . import models, presets
 from .api_anthropic import DEFAULT_URL, ApiAnthropic
 from .api_openai import MISTRAL, ApiOpenAI
 from .base import Probe, Provider
@@ -117,11 +117,22 @@ def with_personal_models(provider_id: str, cfg: dict, overrides: dict | None) ->
     return merged
 
 
-def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: str | None = None) -> Provider:
-    """overrides: llm.models of the division profile; the person's own models from the settings apply where it names
-    none (see with_personal_models). base_url: the address endpoint() decided on (else the person's own or the default).
-    Only constructs: nothing is started or contacted."""
-    overrides = with_personal_models(provider_id, cfg, overrides)
+KEY_NOT_FOR_ADDRESS = ("Der Schlüsselname {key_env} gehört zu {owner} und darf nicht an {shown} gehen. "
+                       "(REQUESTY_API_KEY gehört zu Requesty, MISTRAL_API_KEY zu Mistral.) "
+                       "Tragen Sie für diese Adresse in den Einstellungen unter [api_openai] key_env einen anderen Namen ein, "
+                       "zum Beispiel BAM_APP_CUSTOM_API_KEY, oder lassen Sie key_env weg.")
+
+
+def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: str | None = None,
+         personal_models: bool = False) -> Provider:
+    """overrides: llm.models of the division profile. personal_models: the person's own models from the settings apply
+    where the profile names none (see with_personal_models); the default is False, because a binding list of the
+    division must not be undone by them, and the caller says when they may count. base_url: the address endpoint()
+    decided on (else the person's own or the default). api_openai: without a key_env in the settings the key name that
+    belongs to the address applies; a key name that belongs to a service (REQUESTY_API_KEY, MISTRAL_API_KEY) is only
+    used for that service's addresses (ValueError, German, otherwise). Only constructs: nothing is started or contacted."""
+    if personal_models:
+        overrides = with_personal_models(provider_id, cfg, overrides)
     personal = (cfg.get("personal_account", True) if isinstance(cfg, dict) else True) is not False
     # the variables the app's own API keys come from (as the settings name them) must not reach a command-line program
     drop = tuple(n for n in (_text(_section(cfg, p), "key_env") for p in ("api_anthropic", "api_openai")) if n)
@@ -129,8 +140,9 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
         return ClaudeCli(overrides=overrides, personal_account=personal, isolate=_section(cfg, "claude_cli").get("isolate") is True,
                          drop_env=drop)
     if provider_id == "vibe_cli":
-        own_key = settings.api_key(VIBE_KEY_NAME) if _section(cfg, "vibe_cli").get("own_key") is True else None
-        return VibeCli(overrides=overrides, personal_account=personal, drop_env=drop, api_key=own_key)
+        chosen = _section(cfg, "vibe_cli").get("own_key") is True
+        return VibeCli(overrides=overrides, personal_account=personal, drop_env=drop, own_key=chosen,
+                       api_key=settings.api_key(VIBE_KEY_NAME) if chosen else None)
     if provider_id == "api_anthropic":
         own = _section(cfg, "api_anthropic")
         key_env = _text(own, "key_env", "ANTHROPIC_API_KEY")
@@ -139,9 +151,12 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
         return ApiAnthropic(overrides=overrides, api_key=settings.api_key(key_env), base_url=url, key_env=key_env)
     if provider_id == "api_openai":
         own = _section(cfg, "api_openai")
-        key_env = _text(own, "key_env", "MISTRAL_API_KEY")
         url = base_url or _text(own, "base_url", MISTRAL)
         _check_address(url)
+        key_env = _text(own, "key_env") or presets.default_key_env(url)
+        owner = presets.key_owner(key_env)
+        if owner is not None and presets.for_address(url) != owner:
+            raise ValueError(KEY_NOT_FOR_ADDRESS.format(key_env=key_env, owner=presets.get(owner).label, shown=shown(url)))
         return ApiOpenAI(overrides=overrides, api_key=settings.api_key(key_env), base_url=url,
                          extra=own.get("extra") if isinstance(own.get("extra"), dict) else None, key_env=key_env)
     raise ValueError(f"Unbekannter KI-Anbieter „{provider_id}“. Möglich: {', '.join(IDS)}")
@@ -152,7 +167,7 @@ def probe_all(cfg: dict, overrides: dict | None = None) -> dict[str, Probe]:
     out = {}
     for pid in IDS:
         try:
-            out[pid] = make(pid, cfg, overrides).probe()
+            out[pid] = make(pid, cfg, overrides, personal_models=True).probe()
         except Exception as e:         # noqa: BLE001 - the class of the problem only: its text might hold a secret
             out[pid] = Probe(False, "nicht prüfbar", type(e).__name__)
     return out

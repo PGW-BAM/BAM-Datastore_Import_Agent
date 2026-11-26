@@ -121,3 +121,16 @@ def cost_bound(model: str, input_tokens: int, output_tokens: int, table: dict | 
         return 0.0
     top = {"prices": {"top": [max(p[0] for p in prices), max(p[1] for p in prices)]}}
     return cost("top", input_tokens, output_tokens, top, cache_write, cache_read)
+
+
+def cost_floor(input_tokens: int, output_tokens: int, table: dict | None = None,
+               cache_write: int = 0, cache_read: int = 0) -> float:
+    """The least a request of this size can cost at the prices of the table: the lowest input price and the lowest
+    output price found in it (0.0 when the table has no price). A figure that an endpoint reports for a model without a
+    price is never counted below this for a limit: an endpoint cannot make its requests count as free."""
+    table = load() if table is None else table
+    prices = [p for p in (table.get("prices") or {}).values() if isinstance(p, (list, tuple)) and len(p) == 2]
+    if not prices:
+        return 0.0
+    low = {"prices": {"low": [min(p[0] for p in prices), min(p[1] for p in prices)]}}
+    return cost("low", input_tokens, output_tokens, low, cache_write, cache_read)

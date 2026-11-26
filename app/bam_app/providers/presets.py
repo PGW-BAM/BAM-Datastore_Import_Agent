@@ -2,6 +2,10 @@
 
 A preset is data for the interface. Choosing one means handing changes() to settings.save(): that writes base_url and
 key_env of the section [api_openai]. The keys of the other presets stay in the key store.
+
+A key name belongs to its service: REQUESTY_API_KEY only goes to the addresses of Requesty and MISTRAL_API_KEY only to
+those of Mistral (key_owner, for_address; registry.make enforces it). Without a key name in the settings the name that
+belongs to the address applies (default_key_env).
 """
 
 from __future__ import annotations
@@ -57,23 +61,22 @@ def get(preset_id: str) -> Preset:
 
 
 def _norm(url) -> tuple | None:
-    """Scheme, host, port (default port filled in), path without a trailing slash and query; None when unreadable."""
+    """Scheme, host, port (default port filled in), path without a trailing slash and query; None when unreadable or
+    when the address has user info (such an address is never one of a preset)."""
     try:
         parts = urlsplit(str(url).strip())
         scheme = parts.scheme.casefold()
         port = parts.port or {"https": 443, "http": 80}.get(scheme)
-        if not parts.hostname:
+        if not parts.hostname or "@" in parts.netloc:
             return None
         return (scheme, parts.hostname.casefold(), port, parts.path.rstrip("/"), parts.query)
     except ValueError:
         return None
 
 
-def which(cfg: dict) -> str:
-    """The id of the preset the settings select. Without a base_url that is the adapter's default (mistral); an address
-    that no preset names is "custom"."""
-    section = cfg.get("api_openai") if isinstance(cfg, dict) else None
-    url = section.get("base_url") if isinstance(section, dict) else None
+def for_address(url) -> str:
+    """The id of the preset that names this address; "custom" for any other (also for an unreadable one or one with
+    user info). No address means the adapter's default (mistral)."""
     if not isinstance(url, str) or not url.strip():
         return DEFAULT
     wanted = _norm(url)
@@ -84,9 +87,45 @@ def which(cfg: dict) -> str:
     return "custom"
 
 
+def which(cfg: dict) -> str:
+    """The id of the preset the settings select. Without a base_url that is the adapter's default (mistral); an address
+    that no preset names is "custom"."""
+    section = cfg.get("api_openai") if isinstance(cfg, dict) else None
+    return for_address(section.get("base_url") if isinstance(section, dict) else None)
+
+
+def key_owner(key_env) -> str | None:
+    """The preset a key name belongs to (REQUESTY_API_KEY: requesty, MISTRAL_API_KEY: mistral), else None."""
+    if not isinstance(key_env, str):
+        return None
+    for preset in PRESETS:
+        if preset.addresses and key_env.upper() == preset.key_env:
+            return preset.id
+    return None
+
+
+def default_key_env(base_url) -> str:
+    """The key name that applies to an address when the settings name none: that of its preset; api.mistral.ai or no
+    address: MISTRAL_API_KEY; any other address: BAM_APP_CUSTOM_API_KEY."""
+    return get(for_address(base_url)).key_env
+
+
+def key_env_in_use(cfg: dict, url: str | None = None) -> str:
+    """The key name registry.make would use: the one in the settings, else the default for the address. url: the address
+    that is really used (from the division's rule); without it the person's own base_url, else the default."""
+    section = cfg.get("api_openai") if isinstance(cfg, dict) else None
+    section = section if isinstance(section, dict) else {}
+    named = section.get("key_env")
+    if isinstance(named, str) and named.strip():
+        return named.strip()
+    own = section.get("base_url")
+    return default_key_env(url or (own if isinstance(own, str) else None))
+
+
 def changes(preset_id: str, base_url: str | None = None) -> dict:
     """What to hand to settings.save() to select the preset. A fixed preset may be given one of its own addresses (the
-    first is used otherwise); "custom" needs an address that settings.safe_address accepts. ValueError (German) otherwise."""
+    first is used otherwise); "custom" needs an address that settings.safe_address accepts. ValueError (German) otherwise.
+    Both base_url and key_env are always written."""
     preset = get(preset_id)
     if preset.addresses:
         if base_url is None:

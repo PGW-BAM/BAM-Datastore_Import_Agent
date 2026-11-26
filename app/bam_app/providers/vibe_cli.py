@@ -58,17 +58,70 @@ def _read_report(logdir: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+NO_OWN_KEY = ("In den Einstellungen ist ein eigener Schlüssel für Vibe gewählt, aber keiner gespeichert. Speichern Sie ihn "
+              "auf der Seite „KI verbinden“ oder schalten Sie die Auswahl aus; dann gilt die Anmeldung von Vibe selbst.")
+MAX_SCRUB_BYTES = 5 * 1024 * 1024       # a file in the report folder bigger than this is removed, not cleaned
+
+
+def _scrub_folder(folder: Path, needles: list[str]) -> None:
+    """Every regular file below the folder (never through a link) with each needle replaced by ***, written back
+    atomically; a file bigger than MAX_SCRUB_BYTES is removed. A link (also a junction) is neither followed nor entered.
+    Never raises."""
+    if not needles or is_link(folder) or not folder.is_dir():
+        return
+    binary = [n.encode("utf-8") for n in needles]
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            path = Path(entry.path)
+            try:
+                if is_link(path):
+                    continue
+                mode = os.lstat(path).st_mode
+                if stat.S_ISDIR(mode):
+                    stack.append(path)
+                elif stat.S_ISREG(mode):
+                    _scrub_file(path, binary)
+            except OSError:
+                continue
+
+
+def _scrub_file(path: Path, needles: list[bytes]) -> None:
+    if os.lstat(path).st_size > MAX_SCRUB_BYTES:
+        os.unlink(path)
+        return
+    data = path.read_bytes()
+    clean = data
+    for needle in needles:
+        clean = clean.replace(needle, b"***")
+    if clean == data:
+        return
+    tmp = path.with_name(path.name + ".bam-tmp")
+    try:
+        tmp.write_bytes(clean)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 class VibeCli:
     id = "vibe_cli"
 
     def __init__(self, overrides: dict | None = None, personal_account: bool = True, command: list[str] | None = None,
-                 grace: int = 30, drop_env: tuple[str, ...] = (), api_key: str | None = None):
+                 grace: int = 30, drop_env: tuple[str, ...] = (), api_key: str | None = None, own_key: bool = False):
         self.drop_env = tuple(drop_env)     # variables the app takes its own API keys from: never handed to Vibe
         self.overrides = overrides
         self.personal_account = personal_account
         self.command = command
         self.grace = grace          # seconds on top of Vibe's own --time-limit before the app stops the process
         self._api_key = api_key or None     # the app's own key for Vibe: only in the environment of its process; never logged or shown
+        self.own_key = bool(own_key) or bool(self._api_key)    # the settings chose the app's own key (stored or not)
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__}>"
@@ -78,10 +131,22 @@ class VibeCli:
         """Whether the adapter hands Vibe a key of its own."""
         return bool(self._api_key)
 
+    def _lacks_key(self) -> bool:
+        """The settings chose the app's own key for Vibe but there is none."""
+        return self.own_key and not self._api_key
+
+    def _needles(self) -> list[str]:
+        """The key as it may appear in a text: as it is and as inside a JSON string."""
+        if not self._api_key:
+            return []
+        escaped = json.dumps(self._api_key)[1:-1]
+        return [self._api_key] + ([escaped] if escaped != self._api_key else [])
+
     def _clean(self, text):
-        """text without the adapter's own key, should the program have echoed it."""
-        if self._api_key and isinstance(text, str):
-            return text.replace(self._api_key, "***")
+        """text without the adapter's own key (also in its JSON-escaped form), should the program have echoed it."""
+        if isinstance(text, str):
+            for needle in self._needles():
+                text = text.replace(needle, "***")
         return text
 
     def _cmd(self) -> list[str] | None:
@@ -90,15 +155,19 @@ class VibeCli:
         exe = shutil.which("vibe")
         return [exe] if exe else None
 
-    def _env(self) -> dict:
+    def _env(self, with_key: bool = True) -> dict:
         env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP, self.drop_env)
         env["PYTHONIOENCODING"] = "utf-8"
-        if self._api_key:          # after scrub_env, so that neither personal_account nor drop_env removes it
+        if self._api_key and with_key:          # after scrub_env, so that neither personal_account nor drop_env removes it
             env["MISTRAL_API_KEY"] = self._api_key
         return env
 
     def probe(self) -> Probe:
-        """Asked in a new empty folder, not in the person's current one: the program may load settings from where it starts."""
+        """Asked in a new empty folder, not in the person's current one: the program may load settings from where it starts.
+        The question for the version does not get the app's key. When the settings choose an own key and none is stored,
+        the adapter is not ready (it never falls back to Vibe's own login or to a variable it inherited)."""
+        if self._lacks_key():
+            return Probe(False, "nicht angemeldet", NO_OWN_KEY)
         folder = None
         try:
             folder = Path(tempfile.mkdtemp(prefix="bam_probe_"))
@@ -114,7 +183,7 @@ class VibeCli:
         install = "Mistral Vibe installieren: uv tool install mistral-vibe"
         if cmd is None:
             return Probe(False, "nicht installiert", install)
-        out = run_cli(cmd + ["--version"], cwd=cwd, env=self._env(), timeout=PROBE_SECONDS)
+        out = run_cli(cmd + ["--version"], cwd=cwd, env=self._env(with_key=False), timeout=PROBE_SECONDS)
         if out.missing:
             return Probe(False, "nicht installiert", install)
         if out.timed_out:
@@ -129,6 +198,15 @@ class VibeCli:
         return Probe(True, "bereit", "Die Anmeldung zeigt sich erst beim ersten Lauf (vibe --setup richtet sie ein).", version)
 
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
+        if self._lacks_key():
+            return RunResult(False, ProviderError.NOT_LOGGED_IN, NO_OWN_KEY)
+        try:
+            return self._run(task)
+        finally:
+            if self._api_key:      # whatever the program left in its report folder: after the report was read
+                _scrub_folder(task.workdir / "vibe", self._needles())
+
+    def _run(self, task: Task) -> RunResult:
         cmd = self._cmd()
         if cmd is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, "Mistral Vibe ist nicht installiert.")

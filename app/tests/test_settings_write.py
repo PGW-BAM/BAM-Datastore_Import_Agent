@@ -19,8 +19,8 @@ def read(path):
 
 def test_save_creates_the_folder_and_the_file(tmp_path):
     path = tmp_path / "neu" / "unter" / "config.toml"
-    assert settings.save({"provider": "api_openai", "api_openai": {"key_env": "MEIN_KEY"}}, path) == []
-    assert read(path) == {"provider": "api_openai", "api_openai": {"key_env": "MEIN_KEY"}}
+    assert settings.save({"provider": "api_openai", "api_openai": {"key_env": "MEIN_API_KEY"}}, path) == []
+    assert read(path) == {"provider": "api_openai", "api_openai": {"key_env": "MEIN_API_KEY"}}
     assert [p.name for p in path.parent.iterdir()] == ["config.toml"]          # no temporary file is left
 
 
@@ -31,11 +31,11 @@ def test_save_defaults_to_the_settings_file_of_conftest(tmp_path):
 
 def test_save_merges_key_by_key_and_keeps_what_it_does_not_know(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('provider = "vibe_cli"\nzukunft = 3\n[api_openai]\nbase_url = "https://a.example/v1"\nkey_env = "A_KEY"\n'
+    path.write_text('provider = "vibe_cli"\nzukunft = 3\n[api_openai]\nbase_url = "https://a.example/v1"\nkey_env = "A_API_KEY"\n'
                     'unbekannt = "bleibt"\n[api_openai.models]\nleicht = "klein"\n[andere]\nx = 1\n', encoding="utf-8")
-    assert settings.save({"api_openai": {"key_env": "B_KEY", "models": {"mittel": "mittelgross"}}}, path) == []
+    assert settings.save({"api_openai": {"key_env": "B_API_KEY", "models": {"mittel": "mittelgross"}}}, path) == []
     assert read(path) == {"provider": "vibe_cli", "zukunft": 3, "andere": {"x": 1},
-                          "api_openai": {"base_url": "https://a.example/v1", "key_env": "B_KEY", "unbekannt": "bleibt",
+                          "api_openai": {"base_url": "https://a.example/v1", "key_env": "B_API_KEY", "unbekannt": "bleibt",
                                          "models": {"leicht": "klein", "mittel": "mittelgross"}}}
 
 
@@ -153,17 +153,17 @@ def test_a_bad_key_env_is_ignored_with_a_sentence(tmp_path):
 # --- the key store ----------------------------------------------------------------------------------------------------
 
 def test_a_key_goes_to_the_store_and_is_found_but_never_returned(keys):
-    assert not settings.has_key("MEIN_KEY")
-    assert settings.store_key("MEIN_KEY", f"  {SECRET}  ") == ""
-    assert keys == {"MEIN_KEY": SECRET}                       # stripped
-    assert settings.has_key("MEIN_KEY") and settings.api_key("MEIN_KEY") == SECRET
-    assert settings.forget_key("MEIN_KEY") == "" and keys == {} and not settings.has_key("MEIN_KEY")
-    assert settings.forget_key("MEIN_KEY") == ""              # nothing there: still fine
+    assert not settings.has_key("MEIN_API_KEY")
+    assert settings.store_key("MEIN_API_KEY", f"  {SECRET}  ") == ""
+    assert keys == {"MEIN_API_KEY": SECRET}                       # stripped
+    assert settings.has_key("MEIN_API_KEY") and settings.api_key("MEIN_API_KEY") == SECRET
+    assert settings.forget_key("MEIN_API_KEY") == "" and keys == {} and not settings.has_key("MEIN_API_KEY")
+    assert settings.forget_key("MEIN_API_KEY") == ""              # nothing there: still fine
 
 
 def test_has_key_sees_the_environment_too(monkeypatch):
-    monkeypatch.setenv("UMGEBUNGS_KEY", "x")
-    assert settings.has_key("UMGEBUNGS_KEY") is True
+    monkeypatch.setenv("UMGEBUNGS_API_KEY", "x")
+    assert settings.has_key("UMGEBUNGS_API_KEY") is True
 
 
 @pytest.mark.parametrize("name", ["", "1ABC", "A B", "A-B", "A=B", None, 5, "OPENBIS_TOKEN", "my_pybis_key", "KEY\n"])
@@ -173,14 +173,14 @@ def test_a_bad_name_is_refused_everywhere(keys, name):
 
 @pytest.mark.parametrize("value", ["", "   ", "a b", "a\nb", "a\tb", "a\x00b", "a\x1bb", "a b", "a​b", "x" * 4097, None, 5, b"abc"])
 def test_a_bad_value_is_refused_and_not_named(keys, value):
-    problem = settings.store_key("MEIN_KEY", value)
+    problem = settings.store_key("MEIN_API_KEY", value)
     assert problem and keys == {}
     if isinstance(value, str) and value.strip():
         assert value.strip() not in problem
 
 
 def test_the_longest_allowed_value_is_stored(keys):
-    assert settings.store_key("MEIN_KEY", "x" * 4096) == "" and len(keys["MEIN_KEY"]) == 4096
+    assert settings.store_key("MEIN_API_KEY", "x" * 4096) == "" and len(keys["MEIN_API_KEY"]) == 4096
 
 
 def test_the_store_failing_gives_a_sentence_without_the_key(keys, monkeypatch):
@@ -188,10 +188,10 @@ def test_the_store_failing_gives_a_sentence_without_the_key(keys, monkeypatch):
         raise RuntimeError(f"Backend sagt {value}")
 
     monkeypatch.setattr(settings, "_keyring_set", broken)
-    problem = settings.store_key("MEIN_KEY", SECRET)
+    problem = settings.store_key("MEIN_API_KEY", SECRET)
     assert problem and SECRET not in problem
     monkeypatch.setattr(settings, "_keyring_delete", lambda name: (_ for _ in ()).throw(RuntimeError(SECRET)))
-    assert settings.forget_key("MEIN_KEY") and SECRET not in settings.forget_key("MEIN_KEY")
+    assert settings.forget_key("MEIN_API_KEY") and SECRET not in settings.forget_key("MEIN_API_KEY")
 
 
 def test_the_real_hooks_on_a_fake_keyring_module(monkeypatch):
@@ -209,11 +209,11 @@ def test_the_real_hooks_on_a_fake_keyring_module(monkeypatch):
     fake = types.SimpleNamespace(set_password=lambda s, n, v: store.__setitem__((s, n), v), delete_password=delete, errors=errors)
     monkeypatch.setitem(sys.modules, "keyring", fake)
     monkeypatch.setitem(sys.modules, "keyring.errors", errors)
-    assert REAL_SET("MEIN_KEY", SECRET) == "" and store == {("bam_app", "MEIN_KEY"): SECRET}
-    assert REAL_DELETE("MEIN_KEY") == "" and store == {}
-    assert REAL_DELETE("MEIN_KEY") == ""                   # nothing stored: as good as deleted
+    assert REAL_SET("MEIN_API_KEY", SECRET) == "" and store == {("bam_app", "MEIN_API_KEY"): SECRET}
+    assert REAL_DELETE("MEIN_API_KEY") == "" and store == {}
+    assert REAL_DELETE("MEIN_API_KEY") == ""                   # nothing stored: as good as deleted
     fake.set_password = lambda s, n, v: (_ for _ in ()).throw(RuntimeError(v))
-    out = REAL_SET("MEIN_KEY", SECRET)
+    out = REAL_SET("MEIN_API_KEY", SECRET)
     assert out.startswith("Der Schlüsselspeicher des Betriebssystems ist nicht erreichbar") and SECRET not in out
 
 
@@ -222,8 +222,8 @@ def test_a_missing_keyring_package_is_a_sentence(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "keyring", None)
     monkeypatch.setitem(sys.modules, "keyring.errors", None)
-    assert REAL_SET("MEIN_KEY", SECRET).startswith("Der Schlüsselspeicher des Betriebssystems ist nicht erreichbar")
-    assert REAL_DELETE("MEIN_KEY").startswith("Der Schlüsselspeicher")
+    assert REAL_SET("MEIN_API_KEY", SECRET).startswith("Der Schlüsselspeicher des Betriebssystems ist nicht erreichbar")
+    assert REAL_DELETE("MEIN_API_KEY").startswith("Der Schlüsselspeicher")
 
 
 def test_no_test_reaches_the_real_store(keys):
