@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import kit
@@ -722,8 +723,13 @@ def test_a_user_and_password_reach_login_unchanged(root, monkeypatch):
 class AskedReader:
     """The server side of the preparation: answers every confirm with `ok` (by its seq), then closes the input."""
 
+    interrupt_ok = False
+
     def __init__(self, sent: list, ok: bool):
         self.sent, self.ok = sent, ok
+
+    def check(self):
+        pass
 
     def recv(self):
         last = self.sent[-1]
@@ -766,3 +772,101 @@ def test_the_consent_is_asked_once_a_refusal_ends_with_1_and_an_agreement_is_rem
 
     code, text, sent = run(True)                                       # remembered: not asked again
     assert not [m for m in sent if m["type"] == "confirm"] and any(m["type"] == "stop" for m in sent)
+
+
+# --------------------------------------------------------------------------------------------
+# a restarted run has other numbers; a cancel during the preparation never interrupts the lock
+
+
+def test_the_numbers_count_on_from_the_first_one_given():
+    seq = worker.Sequence(first=777)
+    assert [seq.next(), seq.next()] == [777, 778] and worker.Sequence().next() == 1
+
+
+def test_the_real_worker_counts_from_the_first_seq_and_refuses_nonsense(root, tmp_path):
+    kit.new_project(root)
+    replay = replay_folder(root, tmp_path)
+    base = ["-m", "bam_app.web.worker", "--workspace", str(root), "--replay", str(replay), "--offline"]
+    p = Process(base + ["--first-seq", "424242", kit.NEW], environment(tmp_path))
+    try:
+        assert p.read("fragen")["seq"] == 424242
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+    for bad in ("0", "-3", "abc", "1.5"):
+        q = Process(base + ["--first-seq", bad, kit.NEW], environment(tmp_path))
+        try:
+            assert q.proc.wait(timeout=60) == 2, bad                     # argparse: nothing was started
+        finally:
+            q.proc.stderr.close()
+            q.proc.kill()
+
+
+def waited(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_a_closed_input_during_the_preparation_only_sets_the_flag(monkeypatch):
+    import _thread
+    import io
+
+    interrupts = []
+    monkeypatch.setattr(_thread, "interrupt_main", lambda *a: interrupts.append(1))
+    monkeypatch.setattr(worker, "GRACE_SECONDS", 10**6)                  # the backstop must not fire in a test
+    reader = worker._Input(io.BytesIO(b""))
+    waited(lambda: reader.cancelled)
+    time.sleep(0.2)
+    assert interrupts == []
+    with pytest.raises(worker.Cancelled):
+        reader.check()
+
+
+def test_a_closed_input_while_the_loop_runs_interrupts_the_step(monkeypatch):
+    import _thread
+
+    interrupts = []
+    monkeypatch.setattr(_thread, "interrupt_main", lambda *a: interrupts.append(1))
+    monkeypatch.setattr(worker, "GRACE_SECONDS", 10**6)
+    read_end, write_end = os.pipe()
+    reader = worker._Input(os.fdopen(read_end, "rb"))
+    reader.interrupt_ok = True
+    os.close(write_end)
+    waited(lambda: interrupts)
+    assert reader.cancelled
+
+
+class CancelAt:
+    """The input of a preparation that closes at the n-th check."""
+    interrupt_ok = False
+
+    def __init__(self, n):
+        self.n, self.calls = n, 0
+
+    def check(self):
+        self.calls += 1
+        if self.calls >= self.n:
+            raise worker.Cancelled
+
+    def recv(self):
+        return None
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_the_preparation_leaves_with_a_cancel_at_each_of_its_points_and_lets_the_lock_go(root, tmp_path, monkeypatch, n):
+    import argparse
+
+    kit.new_project(root)
+    replay = tmp_path / "leer"
+    replay.mkdir()
+    args = argparse.Namespace(workspace=root, name=kit.NEW, provider=None, replay=replay, offline=True)
+    sent = []
+    out = worker._SayOut(sent.append)
+    out.hold()
+    reader = CancelAt(n)
+    with pytest.raises(worker.Cancelled):
+        worker._prepare_and_run(args, out, sent.append, reader, worker.Sequence())
+    assert reader.calls == n and not (root / "projects" / kit.NEW / ".lock").exists()
+    assert not any(m["type"] in ("working", "stop") for m in sent)       # the loop never started

@@ -121,10 +121,11 @@ def _only(answer: dict, *keys: str) -> None:
 
 
 class Sequence:
-    """The numbers of the messages that wait for an answer (stops and confirms), counting up from 1 within one worker."""
+    """The numbers of the messages that wait for an answer (stops and confirms), counting up from `first` (default 1) within
+    one worker. The manager gives every worker another start (--first-seq), so an old page never meets a number of a new run."""
 
-    def __init__(self):
-        self.last, self.lock = 0, threading.Lock()
+    def __init__(self, first: int = 1):
+        self.last, self.lock = first - 1, threading.Lock()
 
     def next(self) -> int:
         with self.lock:
@@ -453,7 +454,15 @@ class _Input:
 
     def __init__(self, stream):
         self.stream, self.queue, self.waiting, self.done, self.closed = stream, queue.Queue(), False, False, False
+        self.cancelled = False          # the input closed
+        self.interrupt_ok = False       # set when the loop runs: before that, a closed input only sets `cancelled`
         threading.Thread(target=self._read, daemon=True, name="worker-input").start()
+
+    def check(self) -> None:
+        """For the preparation, at its natural points: leave (through the normal way out, which lets the lock go) when the
+        input has closed. An interrupt in the middle of taking the lock would leave an empty lock file behind."""
+        if self.cancelled:
+            raise Cancelled
 
     def _read(self) -> None:
         try:
@@ -470,13 +479,14 @@ class _Input:
         except Exception:                  # noqa: BLE001 - the input is gone, whatever the reason
             pass
         busy = not self.waiting          # asked before the main thread is woken: else it is "not waiting" by then
+        self.cancelled = True
         self.queue.put(None)
         if self.done:
             return
         timer = threading.Timer(GRACE_SECONDS, os._exit, args=(130,))
         timer.daemon = True
         timer.start()
-        if busy:
+        if busy and self.interrupt_ok:
             import _thread
             _thread.interrupt_main()
 
@@ -557,7 +567,9 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input, seq: Seque
     def work() -> int:
         user, flow = getpass.getuser(), None
         try:
+            reader.check()                       # a cancel during the preparation leaves here, never in the middle of the lock
             with ws.lock(name, user):
+                reader.check()
                 if a.replay is None:
                     code = app_main._disclose(ws, name, provider, ask)
                     if code is not None:
@@ -565,6 +577,8 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input, seq: Seque
                 flow = steps.open_flow(ws, name, provider, user=user, refresh_standard=refresh)
                 out.flow = flow
                 out.release()
+                reader.interrupt_ok = True       # from here a closed input interrupts a step that works
+                reader.check()
                 code = loop(flow, reader.recv, emit, login=openbis.login, seq=seq)
                 result.append((code, ""))
                 return code
@@ -592,8 +606,11 @@ def main(argv=None) -> int:
     ap.add_argument("--provider", choices=app_main.registry.IDS)
     ap.add_argument("--replay", type=Path)
     ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--first-seq", type=int, default=1, help="the number of the first message that waits for an answer")
     ap.add_argument("name")
     a = ap.parse_args(argv)
+    if a.first_seq < 1:
+        ap.error("--first-seq: eine ganze Zahl ab 1 erwartet")
     try:
         sys.stderr.reconfigure(errors="replace")
     except (AttributeError, ValueError):
@@ -607,7 +624,7 @@ def main(argv=None) -> int:
     try:
         emit({"type": "hello", "project": a.name, "pid": os.getpid()})
         out.hold()
-        code, text = _prepare_and_run(a, out, emit, reader, Sequence())
+        code, text = _prepare_and_run(a, out, emit, reader, Sequence(a.first_seq))
     except (Cancelled, KeyboardInterrupt):
         code, text = 130, "Abgebrochen. Der Stand des Projekts ist gespeichert."
     except Exception as e:  # noqa: BLE001

@@ -328,15 +328,16 @@ def test_cancel_returns_at_once_and_the_run_ends_in_the_background(real, root):
     assert view.code == 130 and not lock_of(root).exists()
 
 
-def test_thirty_start_and_cancel_rounds_leave_no_lock(real, root):
+def test_sixty_start_and_cancel_rounds_leave_no_lock_and_never_end_with_code_3(real, root):
     kit.new_project(root)
-    for i in range(30):
+    for i in range(60):
         real.start(kit.NEW)
-        wait_for(real, kit.NEW, lambda v: v.status in ("working", "waiting", "ended"))
-        if i % 2:
-            time.sleep(0.05 * (i % 5))
+        wait_for(real, kit.NEW, lambda v: v.status in ("working", "waiting", "ended"))     # cancelled the moment it turns "working"
+        if i % 3 == 2:
+            time.sleep(0.02 * (i % 7))
         real.cancel(kit.NEW, wait=True)
-        assert real.view(kit.NEW).status == "ended" and not lock_of(root).exists(), i
+        view = real.view(kit.NEW)
+        assert view.status == "ended" and view.code != 3 and not lock_of(root).exists(), (i, view.code, view.text)
 
 
 @pytest.fixture
@@ -581,10 +582,30 @@ def test_a_lock_that_names_the_gone_worker_is_removed_and_one_of_anyone_else_sta
         assert lock.exists() is not removed and run.status == "ended", (pid, host)
         lock.unlink(missing_ok=True)
     runs._finish(run)                                                           # no lock at all: nothing happens
-    (root / "projects" / "synthese" / ".lock").write_text("kein json", encoding="utf-8")
+    lock = root / "projects" / "synthese" / ".lock"
+    for content in ("kein json", ""):                  # a start that was cut off while the file was written
+        lock.write_text(content, encoding="utf-8")
+        run.started = time.time() - 1                  # the worker started before the file was made: it can only be its file
+        runs._finish(run)
+        assert not lock.exists(), content
+        lock.write_text(content, encoding="utf-8")
+        run.started = time.time() + 60                 # the file is older than the worker: not its file
+        runs._finish(run)
+        assert lock.exists(), content
+        lock.unlink()
+
+
+def test_the_lock_and_the_job_go_before_the_status_is_ended_and_before_anyone_is_told(root, monkeypatch):
+    runs = _Runs(root)
+    run = _Run("synthese", Proc(), None)
+    runs._runs["synthese"] = run
+    q = runs.subscribe("synthese")
+    seen = []
+    monkeypatch.setattr(_Runs, "_remove_lock", lambda self, r: seen.append(("lock", r.status, q.empty())))
+    monkeypatch.setattr(_Runs, "_close_job", lambda self, r: seen.append(("job", r.status, q.empty())))
     runs._finish(run)
-    assert (root / "projects" / "synthese" / ".lock").exists()                  # an unreadable lock is nobody's to remove here
-    (root / "projects" / "synthese" / ".lock").unlink()
+    assert seen == [("lock", "starting", True), ("job", "starting", True)]       # not "ended" yet, nobody told yet
+    assert run.status == "ended" and q.get_nowait() == {"type": "changed"}
 
 
 NESTED = "import sys, time\nsys.stdout.write('{\"type\": \"hello\"}\\n')\nsys.stdout.write('[' * 100000 + '\\n')\nsys.stdout.flush()\ntime.sleep(60)\n"
@@ -721,3 +742,77 @@ def test_the_view_has_guaranteed_shapes_and_cannot_be_used_to_change_the_run(roo
     runs, run = opened(root, confirm(3, "consent"))
     assert set(runs.view("synthese").confirm) == {"type", "seq", "id", "text"}
     assert isinstance(runs.view("synthese").says, tuple) and isinstance(runs.view("synthese").events, tuple)
+
+
+# --------------------------------------------------------------------------------------------
+# a restarted run cannot be answered from an old page; a start meets a run that is being ended; the view is cheap
+
+
+def test_two_consecutive_runs_never_share_the_numbers_of_their_first_stop(real, root):
+    kit.new_project(root)
+    draws = iter([5, 5, 6, 2_000_000])                       # the random source repeats itself: the manager draws again
+    real.random_seq = lambda: next(draws)
+    real.start(kit.NEW)
+    first = wait_for(real, kit.NEW, lambda v: v.status == "waiting")
+    assert first.seq == 5 == first.stop["seq"]
+    old_answer = {"answers": {"ablauf": "Antwort einer alten Seite"}}
+    real.cancel(kit.NEW, wait=True)
+    real.start(kit.NEW)
+    second = wait_for(real, kit.NEW, lambda v: v.status == "waiting")
+    assert second.seq == 2_000_000 != first.seq
+    refusal = _Runs.answer(real, kit.NEW, old_answer, 5)                     # the page of the first run answers
+    assert refusal == "Diese Antwort gehört zu einem früheren Stand. Bitte die Seite neu laden."
+    view = real.view(kit.NEW)
+    assert view.status == "waiting" and view.seq == 2_000_000               # the second run still waits, nothing was written
+
+
+def test_the_numbers_of_consecutive_workers_of_a_project_start_far_apart(root):
+    runs = _Runs(root)
+    runs.random_seq = lambda: 77
+    first = runs._draw_first_seq("synthese")
+    runs.random_seq = iter([77, 78, 9_999 + 77, 500_000]).__next__
+    second = runs._draw_first_seq("synthese")
+    assert first == 77 and second == 500_000 and abs(second - first) >= runs_module.SEQ_GAP
+    assert 1 <= _Runs(root).random_seq() < 2**31 + 1
+
+
+def test_a_start_while_the_cancel_is_still_finishing_says_so(root, tmp_path, monkeypatch):
+    monkeypatch.setattr(runs_module, "WAIT_SECONDS", 3)
+    body = ("import sys, time\nsys.stdout.write('{\"type\": \"hello\"}\\n')\nsys.stdout.flush()\n"
+            "while True:\n    time.sleep(1)\n")                 # a worker that ignores the closed input
+    runs = Runs(root, python=launcher(tmp_path, body))
+    try:
+        runs.start("synthese")
+        wait_for(runs, "synthese", lambda v: v.status == "working")
+        runs.start("synthese")                                   # a working run: a silent no-op, as before
+        runs.cancel("synthese")                                  # returns at once
+        with pytest.raises(ValueError, match="Der vorige Lauf wird noch beendet. Bitte gleich noch einmal versuchen."):
+            runs.start("synthese")
+        wait_for(runs, "synthese", lambda v: v.status == "ended", seconds=60)
+        runs.start("synthese")                                   # now it can start again
+        wait_for(runs, "synthese", lambda v: v.status == "working")
+    finally:
+        runs.stop_all()
+
+
+def test_the_view_copies_the_stop_outside_the_managers_lock(root, monkeypatch):
+    import threading
+
+    runs, run = opened(root, {"type": "stop", "seq": 1, "kind": "fragen", "text": "?", "data": {"fragen": [{"id": "a", "frage": "?"}]}})
+    free = []
+    real_copy = runs_module.copy.deepcopy
+
+    def spying(value, *args):
+        got = []
+        t = threading.Thread(target=lambda: got.append(runs._lock.acquire(blocking=False)) or (got[0] and runs._lock.release()))
+        t.start()
+        t.join(5)
+        free.append(got[0])
+        return real_copy(value, *args)
+
+    monkeypatch.setattr(runs_module.copy, "deepcopy", spying)
+    view = runs.view("synthese")
+    monkeypatch.undo()
+    assert free and all(free)                                       # another thread could take the lock while the copy was made
+    view.stop["data"]["fragen"].append("zerstört")                  # and a copy is still a copy
+    assert len(runs.view("synthese").stop["data"]["fragen"]) == 1

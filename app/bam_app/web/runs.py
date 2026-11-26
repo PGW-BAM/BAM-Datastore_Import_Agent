@@ -23,6 +23,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -40,6 +41,8 @@ MAX_LINE = 1024 * 1024          # bytes of one line, in both directions (the wor
 SAYS, EVENTS, STDERR_LINES = 200, 50, 50
 SAY_CHARS = 2_000               # a say or event text is cut here in the view
 TEXT_CHARS = 20_000             # the text of a stop or confirm is cut here in the view
+LOCK_TIME_SLACK = 2            # seconds: the resolution of file times on some file systems
+SEQ_GAP = 10_000                # two consecutive workers of a project start their numbers at least this far apart
 WAIT_SECONDS = 8                # a worker whose input is closed gets this long to end properly (its own limit is 5)
 LIMITS = {"answer": 20_000, "text": 50_000, "note": 5_000, "link": 2_000, "secret": 4_096, "plan": 1_000, "all": 200_000}
 KINDS = ("fragen", "freigabe", "vorprojekt", "openbis", "senden", "admin", "fehler", "fertig")
@@ -121,9 +124,11 @@ class _Run:
         self.threads: list[threading.Thread] = []
         self.write_lock = threading.Lock()
 
-    def view(self) -> RunView:
-        return RunView(self.status, copy.deepcopy(self.stop), copy.deepcopy(self.confirm), tuple(self.says),
-                       tuple(self.events), self.code, self.text, self.started, self.open_seq if self.open else None)
+    def snapshot(self) -> tuple:
+        """Cheap, for use under the manager's lock: the open messages are never changed in place (they are replaced), so the
+        references stay valid and are copied by the caller outside the lock."""
+        return (self.status, self.stop, self.confirm, tuple(self.says), tuple(self.events), self.code, self.text, self.started,
+                self.open_seq if self.open else None)
 
 
 class Runs:
@@ -131,13 +136,17 @@ class Runs:
         self.workspace, self.python, self.replay, self.offline = Path(workspace), python, replay, offline
         self._lock = threading.RLock()
         self._runs: dict[str, _Run] = {}
+        self._first_seqs: dict[str, int] = {}
+        self.random_seq = lambda: secrets.randbelow(2**31) + 1       # replaced by tests
         self._subs: dict[str, list[queue.Queue]] = {}
 
     # ---------------------------------------------------------------- starting
 
     def start(self, project: str, provider: str | None = None) -> None:
         """Start the worker of a project. Nothing happens when one is alive. A project the workspace does not have, or a
-        provider that is not one of registry.IDS: ValueError with a German sentence."""
+        provider that is not one of registry.IDS: ValueError with a German sentence. So is a start while a cancel of that
+        project is still finishing ("Der vorige Lauf wird noch beendet ..."): try again in a moment. Every worker counts its
+        message numbers (seq) from another random start (--first-seq), so a page of an earlier run is never answered."""
         if provider is not None and provider not in registry.IDS:
             raise ValueError(f"Unbekannter KI-Anbieter. Möglich: {', '.join(registry.IDS)}")
         with self._lock:
@@ -145,7 +154,10 @@ class Runs:
                 raise ValueError(f"Das Projekt „{project}“ gibt es in diesem Arbeitsordner nicht.")
             run = self._runs.get(project)
             if run is not None and run.status != "ended":
+                if run.cancelled:
+                    raise ValueError("Der vorige Lauf wird noch beendet. Bitte gleich noch einmal versuchen.")
                 return
+            first_seq = self._draw_first_seq(project)
             args = [self.python, "-X", "utf8", "-m", "bam_app.web.worker", "--workspace", str(self.workspace)]
             if provider:
                 args += ["--provider", provider]
@@ -153,18 +165,33 @@ class Runs:
                 args += ["--replay", str(self.replay)]
             if self.offline:
                 args.append("--offline")
-            args += ["--", project]
+            args += ["--first-seq", str(first_seq), "--", project]
             # the server's environment without openBIS and pybis: a web sign-in is what the person typed, never a token of the server
             env = {k: v for k, v in os.environ.items() if "OPENBIS" not in k.upper() and "PYBIS" not in k.upper()}
             extra = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+            began = time.time()
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **extra)
             run = _Run(project, proc, kill_with_me(proc))      # the worker and all it starts end when the server ends
+            run.started = began                 # before the process existed: a lock file of it is never older than this
             self._runs[project] = run
             for target in (self._read_stdout, self._read_stderr):
                 t = threading.Thread(target=target, args=(run,), daemon=True, name=f"run-{project}-{target.__name__}")
                 run.threads.append(t)
                 t.start()
         self._notify(project)
+
+    def _draw_first_seq(self, project: str) -> int:
+        """The number the next worker of a project counts from: random, and never near the start of the previous worker of
+        the project, so that an old page cannot answer a message of a restarted run."""
+        previous = self._first_seqs.get(project)
+        for _ in range(100):
+            number = self.random_seq()
+            if previous is None or abs(number - previous) >= SEQ_GAP:
+                break
+        else:
+            number = (previous or 0) + SEQ_GAP
+        self._first_seqs[project] = number
+        return number
 
     # ---------------------------------------------------------------- reading
 
@@ -225,15 +252,20 @@ class Runs:
                     except Exception:  # noqa: BLE001
                         run.text = "Der Arbeitsprozess hat sich unerwartet beendet."
                     run.code = 130 if run.cancelled and not run.failure else 70
-                run.status, run.open, run.open_seq, run.confirm = "ended", False, None, None
+                run.open, run.open_seq, run.confirm = False, None, None
         except Exception:  # noqa: BLE001
             pass
         try:
-            self._remove_lock(run)
-        except Exception:  # noqa: BLE001
+            self._remove_lock(run)               # first the lock and the job, then "ended": a page that reacts to "ended"
+        except Exception:  # noqa: BLE001        # with start() never meets the lock of the dead worker
             pass
         try:
             self._close_job(run)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            with self._lock:
+                run.status = "ended"
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -246,6 +278,10 @@ class Runs:
         ws = Workspace(self.workspace)
         who = ws.locked_by(run.project)
         if isinstance(who, dict) and who.get("pid") == run.proc.pid and who.get("host") == socket.gethostname():
+            ws.clear_lock(run.project)
+            return
+        mtime = ws.unreadable_lock_mtime(run.project)       # a start cut off while the file was written: empty or unreadable
+        if mtime is not None and mtime >= run.started - LOCK_TIME_SLACK:       # not older than the worker: only it can have made it
             ws.clear_lock(run.project)
 
     def _crash_text(self, run: _Run) -> str:
@@ -294,7 +330,11 @@ class Runs:
     def view(self, project: str) -> RunView | None:
         with self._lock:
             run = self._runs.get(project)
-            return run.view() if run else None
+            snap = run.snapshot() if run else None
+        if snap is None:
+            return None
+        status, stop, confirm, says, events, code, text, started, seq = snap
+        return RunView(status, copy.deepcopy(stop), copy.deepcopy(confirm), says, events, code, text, started, seq)
 
     def active(self) -> bool:
         with self._lock:
@@ -443,6 +483,8 @@ class Runs:
         returns when it is over."""
         with self._lock:
             run = self._runs.get(project)
+            if run is not None and run.status != "ended":
+                run.cancelled = True            # at once: a start() right after this must find a run that is being ended
         if run is None:
             return
         if wait:

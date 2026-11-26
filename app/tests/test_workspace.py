@@ -122,11 +122,11 @@ def test_unreadable_lock_still_counts_as_locked(root, name):
     ws = Workspace(root)
     (ws.project_dir(name) / ".lock").write_text("", encoding="utf-8")
     who = ws.locked_by(name)
-    assert who["user"] == "?" and who["since"]
+    assert who["user"] == "unbekannt" and who["host"] == "unbekannt" and who["since"]
     with pytest.raises(Locked) as e:
         with ws.lock(name, "ben"):
             pass
-    assert e.value.args[0]["user"] == "?"
+    assert e.value.args[0]["user"] == "unbekannt"
     ws.clear_lock(name)
     assert ws.locked_by(name) is None
 
@@ -226,6 +226,80 @@ def test_a_stale_lock_is_lifted_only_when_it_is_still_the_one_that_was_offered(r
         return "ja"
 
     assert _locked(ws, name, another_stale_lock, work) == 3 and len(calls) == 1 and lock.exists()
+
+
+@pytest.mark.parametrize("content", ["", "kein json", "[1, 2]", "\x00\x00"])
+def test_an_empty_or_unreadable_lock_is_stale_only_after_thirty_seconds(root, name, monkeypatch, content):
+    import os
+    import time
+
+    from bam_app import workspace
+    from bam_app.__main__ import _locked
+
+    ws = Workspace(root)
+    lock = Path(root) / "projects" / name / ".lock"
+    lock.write_text(content, encoding="utf-8")
+    written = lock.stat().st_mtime
+    monkeypatch.setattr(workspace, "_now", lambda: written + 5)                 # someone is just writing it
+    assert not ws.lock_is_stale(name)
+    monkeypatch.setattr(workspace, "_now", lambda: written + 30)
+    assert not ws.lock_is_stale(name)
+    monkeypatch.setattr(workspace, "_now", lambda: written + 31)                # nobody writes a file for this long
+    assert ws.lock_is_stale(name)
+    who = ws.locked_by(name)
+    assert who["user"] == "unbekannt" and who["host"] == "unbekannt" and who["since"]
+    # the person is offered "Sperre aufheben" instead of being blocked for good
+    calls, asked = [], []
+
+    def work():
+        calls.append(1)
+        with ws.lock(name, "ben"):
+            return 0
+
+    assert _locked(ws, name, lambda q: asked.append(q) or "ja", work) == 0
+    assert len(calls) == 2 and "Sperre aufheben" in asked[0] and not lock.exists()
+    # a fresh one is busy: nothing is offered
+    lock.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(workspace, "_now", time.time)
+    assert _locked(ws, name, lambda q: pytest.fail(q), work) == 3 and lock.exists()
+    os.utime(lock, (written - 100, written - 100))                               # and an old one in the real clock is stale
+    assert ws.lock_is_stale(name)
+    ws.clear_lock(name)
+    assert ws.locked_by(name) is None
+
+
+def test_a_lock_that_vanished_after_the_offer_goes_on_and_another_token_is_not_the_offered_lock(root, name):
+    import json
+    import socket
+
+    from bam_app.__main__ import _locked
+    from test_cli import ended_pid
+
+    ws = Workspace(root)
+    lock = Path(root) / "projects" / name / ".lock"
+    gone = ended_pid()
+
+    def write(token):
+        lock.write_text(json.dumps({"user": "anna", "since": "2026-11-24T10:00:00", "pid": gone, "host": socket.gethostname(),
+                                    "token": token}), encoding="utf-8")
+
+    calls = []
+
+    def work():
+        calls.append(1)
+        with ws.lock(name, "ben"):
+            return 0
+
+    write("a")
+    assert _locked(ws, name, lambda q: lock.unlink() or "ja", work) == 0 and len(calls) == 2    # vanished: just go on
+    calls.clear()
+    write("a")
+
+    def other_token(q):
+        write("b")                                      # the same pid, host and since, but another lock
+        return "ja"
+
+    assert _locked(ws, name, other_token, work) == 3 and len(calls) == 1 and lock.exists()
 
 
 def test_failed_lock_write_leaves_no_lock(root, name, monkeypatch):

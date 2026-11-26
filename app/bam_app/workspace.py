@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import socket
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ from . import backend
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{1,40}")
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 STARTER_FILES = ("interview.md", "ablauf.md")   # everything else in templates/ the app writes when its step comes
+
+
+UNREADABLE_STALE_SECONDS = 30      # an empty or unreadable lock file older than this is a leftover, not a start in progress
+_now = time.time                   # replaced by tests
 
 
 class Locked(RuntimeError):
@@ -141,10 +146,31 @@ class Workspace:
             since = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
         except OSError:
             return None
-        return {"user": "?", "since": since}
+        return {"user": "unbekannt", "host": "unbekannt", "since": since}
+
+    def unreadable_lock_mtime(self, name: str) -> float | None:
+        """The modification time of a lock file that is empty or cannot be read as a lock (a start that was cut off while the
+        file was written), else None (no file, or a readable lock)."""
+        path = self.project_dir(name) / ".lock"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return None
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            pass
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
 
     def lock_is_stale(self, name: str) -> bool:
-        """True only when the lock names this machine and a process that no longer runs. Every doubt: False."""
+        """True when the lock names this machine and a process that no longer runs, or when it is an empty or unreadable file
+        older than UNREADABLE_STALE_SECONDS (nobody is writing it any more). Every other doubt: False."""
+        mtime = self.unreadable_lock_mtime(name)
+        if mtime is not None:
+            return _now() - mtime > UNREADABLE_STALE_SECONDS
         try:
             data = json.loads((self.project_dir(name) / ".lock").read_text(encoding="utf-8"))
             pid = data["pid"]
@@ -175,7 +201,7 @@ class Workspace:
             try:
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
-                raise Locked(self.locked_by(name) or {"user": "?", "since": ""}) from None
+                raise Locked(self.locked_by(name) or {"user": "unbekannt", "host": "unbekannt", "since": ""}) from None
             created = True
             try:
                 os.write(fd, body.encode("utf-8"))

@@ -177,11 +177,12 @@ def _locked(ws: Workspace, name: str, ask: Callable[[str], str], work: Callable[
             return 3
         # hours can pass in the web between the offer and the answer: only the very lock that was offered is lifted
         offered = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
-        now = ws.locked_by(name) or {}
-        if not ws.lock_is_stale(name) or any(now.get(k) != offered.get(k) for k in ("pid", "host", "since")):
-            print("Das Projekt wird inzwischen von jemand anderem bearbeitet. Bitte später erneut versuchen.")
-            return 3
-        ws.clear_lock(name)
+        now = ws.locked_by(name)
+        if now is not None:                 # gone in the meantime: nothing to lift, the work goes on
+            if not ws.lock_is_stale(name) or any(now.get(k) != offered.get(k) for k in ("pid", "host", "since", "token")):
+                print("Das Projekt wird inzwischen von jemand anderem bearbeitet. Bitte später erneut versuchen.")
+                return 3
+            ws.clear_lock(name)
     try:
         return work()
     except Locked as e:
