@@ -11,11 +11,13 @@ import asyncio
 import json
 import hmac
 import logging
+import logging.config
 import mimetypes
 import os
 import secrets
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -45,8 +47,13 @@ LOG_FILE = Path.home() / ".bam_app" / "server.log"
 LOG_BYTES = 1024 * 1024
 STATIC = Path(__file__).parent / "static"
 ROUTERS = [views_start.router, views_projekt.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
-IDLE_LIMIT = 600.0
+IDLE_LIMIT = 12 * 3600.0        # a working day: sleeping tabs (Edge, Chrome's Memory Saver) stop pulsing for hours
+CLOCK_JUMP = 60.0               # seconds more than two watcher ticks may differ before the clock is taken to have jumped
 LOG = logging.getLogger("bam_app.web")
+
+
+def _wall() -> float:
+    return time.time()
 
 
 @dataclass
@@ -61,8 +68,11 @@ class Config:
     prefix: str | None = None             # the path of the session pages; None: a new random one (/s/<token>) at each start
     replay: Path | None = None            # demonstrations and tests only (serve --replay): runs play prepared results
     offline: bool = False                 # serve --offline: runs do not fetch the standard
+    wall: Callable[[], float] = field(default=None)         # the wall clock (filled in with time.time); a jump of it is noticed
 
     def __post_init__(self):
+        if self.wall is None:
+            self.wall = _wall
         if self.clock is None:
             self.clock = time.monotonic
 
@@ -94,6 +104,7 @@ def create_app(config: Config) -> FastAPI:
     state.static = load_static()
     _setup_state(app)
     state.last_pulse = config.clock()
+    state.tick = (config.clock(), config.wall())     # the clocks at the last watcher tick (idle_check)
     state.stopping = False
     state.request_exit = lambda: None            # serve() replaces it by the call that ends uvicorn
 
@@ -111,11 +122,19 @@ def create_app(config: Config) -> FastAPI:
         state.request_exit()
 
     def idle_check() -> bool:
-        """True (and the server is told to stop) when no page has pulsed for the idle limit and no job is working."""
+        """True (and the server is told to stop) when no page has pulsed for the idle limit and no job is working.
+        Called by the watcher every few seconds. When a clock has jumped between two calls (the machine slept, the wall clock
+        was set), the idle period starts again instead: the tabs could not pulse while it slept."""
         if state.stopping:
             return True
         try:
-            if config.clock() - state.last_pulse < config.idle_limit:
+            now, wall = config.clock(), config.wall()
+            moved, wall_moved = now - state.tick[0], wall - state.tick[1]
+            state.tick = (now, wall)
+            if moved > CLOCK_JUMP or moved < 0 or wall_moved > CLOCK_JUMP or abs(wall_moved - moved) > CLOCK_JUMP:
+                state.last_pulse = now
+                return False
+            if now - state.last_pulse < config.idle_limit:
                 return False
             runs = getattr(state, "runs", None)
             if runs is not None and runs.active():
@@ -305,7 +324,7 @@ def _request_ticket(port: int, launch_key: str) -> str | None:
     Whatever else holds the port (the process of the state file died and the port was reused) gets nothing it could use,
     and nothing is opened for it. None for any failure or a wrong proof."""
     nonce = secrets.token_urlsafe(16)
-    stamp = int(time.time())
+    stamp = int(_wall())
     body = _local(f"http://127.0.0.1:{port}/launch", method="POST", timeout=5.0, headers={
         "X-Launch-Nonce": nonce, "X-Launch-Time": str(stamp),
         "X-Launch-Proof": security.launch_client_proof(launch_key, nonce, stamp)})
@@ -386,9 +405,26 @@ def log_config(path: Path) -> dict:
 def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Callable[[str], None] | None = None,
           replay: Path | None = None, offline: bool = False) -> int:
     """Start the server on 127.0.0.1 (or ask the running one for a new window) and wait until it ends.
-    replay / offline (demonstrations): every run plays the results of that folder and does not fetch the standard."""
-    import uvicorn
+    replay / offline (demonstrations): every run plays the results of that folder and does not fetch the standard.
+
+    Exit code: 0 when the server ran and ended (or a running one was asked for a new window), non-zero when it could not
+    start: the launcher reads 0 as "a server was already running"."""
     say = say or _say
+    try:                # the file log first: whatever fails below, also in settings or create_app, lands in server.log
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        logging.config.dictConfig(log_config(LOG_FILE))
+    except Exception:       # noqa: BLE001 - no log is no reason not to start
+        pass
+    try:
+        return _serve(workspace, open_browser, say, replay, offline)
+    except Exception:       # noqa: BLE001 - a sentence for the person, the traceback for the log
+        LOG.exception("Der Server konnte nicht gestartet werden")
+        say("Die App konnte nicht gestartet werden. Einzelheiten stehen in der Datei server.log im Ordner .bam_app.")
+        return 1
+
+
+def _serve(workspace, open_browser, say, replay, offline) -> int:
+    import uvicorn
     existing = running_instance()
     if existing is not None:
         _announce(f"http://127.0.0.1:{existing['port']}/enter?ticket={existing['ticket']}", open_browser, say)
@@ -398,7 +434,6 @@ def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Call
         saved = settings.load().get("workspace")
         workspace = Path(saved) if saved else None
 
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))                 # the port is ours from here on: no race for it
     sock.listen(64)
@@ -410,11 +445,28 @@ def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Call
         app, log_config=log_config(LOG_FILE), access_log=False, lifespan="on", ws="none", http="h11", loop="asyncio",
         proxy_headers=False, server_header=False, date_header=False))
     app.state.request_exit = lambda: setattr(server, "should_exit", True)
+    finished = threading.Event()
+
+    def announce_when_started():
+        """The state file and the browser only once the server really serves: a failed start must not leave a state file
+        that a second start would take for a running server, nor a browser window on a dead address."""
+        while not finished.is_set() and not getattr(server, "started", False):
+            finished.wait(0.05)
+        if getattr(server, "started", False):
+            write_state(port, config.launch_key)
+            _announce(f"http://127.0.0.1:{port}/enter?ticket={app.state.gate.new_ticket()}", open_browser, say)
+
+    announcer = threading.Thread(target=announce_when_started, daemon=True)
+    announcer.start()
     try:
-        write_state(port, config.launch_key)
-        _announce(f"http://127.0.0.1:{port}/enter?ticket={app.state.gate.new_ticket()}", open_browser, say)
         server.run(sockets=[sock])
     finally:
+        finished.set()
+        announcer.join(timeout=10)
         remove_state()
         sock.close()
+    if not getattr(server, "started", False):
+        LOG.error("Der Server (uvicorn) hat nicht gestartet; Einzelheiten stehen davor im Protokoll.")
+        say("Die App konnte nicht gestartet werden. Einzelheiten stehen in der Datei server.log im Ordner .bam_app.")
+        return 1
     return 0

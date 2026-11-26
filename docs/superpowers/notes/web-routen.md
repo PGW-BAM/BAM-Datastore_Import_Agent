@@ -43,6 +43,15 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
   `Name=Wert`, `Name: Wert`, `'name': 'Wert'`, `"name": "Wert"` und `Authorization: Bearer …`, wenn das LETZTE Wort des
   Namens ein Geheimniswort ist (key, token, password, secret, authorization …; `apiKey` und `OPENAI_API_KEY` ja,
   `KeyError`, `monkey`, `token_count` nein). Eigene Fehlerseiten sind nur über `pages.error_response` zu erzeugen.
+- **Lebenszeit:** der Server endet nach 12 Stunden ohne Lebenszeichen einer Seite (Edges schlafende Tabs und Chromes
+  Speicherspar-Modus halten die Seite stundenlang an), nie während ein Lauf oder Auftrag arbeitet. Springt die
+  Uhr zwischen zwei Prüfungen des Wächters um mehr als 60 s (Rechner im Ruhezustand, Uhr umgestellt), beginnt die Frist
+  neu. Fällt der Puls einer Seite zweimal hintereinander aus, zeigt `#app-beendet` (in `base.html`, versteckt) den Satz
+  „Die App wurde beendet …“ und `app.js` hört auf zu pulsen; ein erneut sichtbar werdender Tab versucht es noch einmal,
+  und ein gelungener Puls blendet den Hinweis wieder aus.
+- **`serve` und der Rückgabewert:** Statusdatei und Browser erst, wenn uvicorn wirklich dient (`server.started`); ein
+  gescheiterter Start entfernt die Datei, meldet sich im Protokoll und gibt 1 zurück (0 heißt für den Starter „läuft
+  schon“). Das Dateiprotokoll wird als Erstes in `serve` eingerichtet.
 - **Zweiter Start:** weist sich über Nonce, Zeit und HMAC aus (`HMAC(Schlüssel, "c"+Nonce+"|"+Zeit)`); die Zeit darf
   höchstens 60 s von der des Servers abweichen, eine Nonce gilt einmal und wird 120 s gemerkt (nach Zeit, höchstens 1000;
   ist der Speicher voll, werden Starts abgelehnt statt alte Einträge zu verdrängen). Der Startschlüssel wird nie

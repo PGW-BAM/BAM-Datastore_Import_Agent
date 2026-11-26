@@ -142,6 +142,8 @@ def test_a_walk_through_the_app_in_edge(browser, server):
 
     page.goto(server)
     assert page.get_by_role("heading", name="Ihre Projekte").is_visible()
+    page.wait_for_timeout(500)                          # the first pulse has been answered: the "app ended" banner stays hidden
+    assert page.locator("#app-beendet").count() == 1 and page.locator("#app-beendet").is_hidden()
     root = server.split("/enter")[0]
     prefix = re.match(r"(/s/[^/]+)/", page.url[len(root):]).group(1)
     project = f"{root}{prefix}/projekt/neu"

@@ -41,6 +41,8 @@ b,strong{font-weight:600}
 .navigation a[aria-current="page"]{color:var(--paper);border-bottom-color:var(--accent)}
 .kopf-linie{border-top:1px solid var(--bam-steel)}
 
+.app-beendet{position:fixed;top:0;left:0;right:0;z-index:100;padding:.9rem 1.5rem;background:var(--bam-red);color:var(--paper);font-size:1rem;text-align:center;box-shadow:var(--shadow-card)}
+.app-beendet[hidden]{display:none}
 .vorfuehrung{background:var(--cyan-tint);border-top:3px solid var(--accent);border-bottom:1px solid var(--line);color:var(--head)}
 .vorfuehrung-innen{max-width:76rem;margin:0 auto;padding:.5rem 1.5rem;font-size:.92rem}
 .band{background:var(--bam-petrol);color:var(--paper);border-top:1px solid var(--bam-steel)}

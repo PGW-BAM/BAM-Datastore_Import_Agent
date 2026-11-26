@@ -254,7 +254,8 @@ def test_a_failing_shortcut_says_why(tmp_path):
 def test_without_the_shortcut_module_there_is_no_button(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path)
     app.state.shortcut = False
-    assert "Verknüpfung" not in c.get(url(app, "/einrichtung/fertig")).text
+    html = c.get(url(app, "/einrichtung/fertig")).text
+    assert url(app, "/einrichtung/verknuepfung") not in html and "Verknüpfung anlegen" not in html    # (the word is also in the banner of an ended app)
 
 
 def test_the_set_up_needs_the_form_token(tmp_path):

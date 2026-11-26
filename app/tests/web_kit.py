@@ -6,6 +6,7 @@ import warnings
 
 PORT = 8765
 BASE = f"http://127.0.0.1:{PORT}"
+WALL = 1_700_000_000.0          # the wall clock of the gate in tests (make_app); launch proofs are stamped with it
 
 warnings.filterwarnings("ignore", message=".*httpx.*")
 
@@ -27,7 +28,9 @@ def make_app(workspace=None, clock=None, **options):
     from bam_app.web import server
     config = server.Config(port=PORT, launch_key="launch-key-for-tests", server_secret=b"secret-for-tests",
                            workspace=workspace, clock=clock or Clock(), **options)
-    return server.create_app(config)
+    app = server.create_app(config)
+    app.state.gate.wall = lambda: WALL          # no real time in the launch-proof comparison
+    return app
 
 
 def _prefixing_client_class():
@@ -54,10 +57,9 @@ def client(app, prefixed: bool = False, **kwargs):
 
 def launch_headers(nonce: str = "n" * 22, key: str = "launch-key-for-tests", stamp: int | None = None) -> dict:
     """The headers of a second start asking for a ticket: a nonce, the time and the proof of the key bound to both (the key
-    itself is never sent). stamp: seconds since 1970, default now."""
-    import time
+    itself is never sent). stamp: seconds since 1970, default the injected wall clock of make_app (WALL)."""
     from bam_app.web import security
-    stamp = int(time.time()) if stamp is None else stamp
+    stamp = int(WALL) if stamp is None else stamp
     return {"X-Launch-Nonce": nonce, "X-Launch-Time": str(stamp), "X-Launch-Proof": security.launch_client_proof(key, nonce, stamp)}
 
 

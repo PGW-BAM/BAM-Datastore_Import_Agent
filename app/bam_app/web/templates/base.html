@@ -18,6 +18,7 @@
 </head>
 <body>
 <a class="springen" href="#inhalt">{{ t("frame.skip") }}</a>
+{% if csrf %}<div id="app-beendet" class="app-beendet" role="alert" hidden>{{ t("frame.ended") }}</div>{% endif %}
 <header class="kopf">
   <div class="kopf-innen">
     <a class="kopf-name" href="{{ url('/') if csrf else '#' }}">{{ t("app.name") }}</a>

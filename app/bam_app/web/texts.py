@@ -31,7 +31,8 @@ TEXTS: dict[str, str] = {
     "error.403": "Diese Anfrage wurde nicht angenommen. Bitte laden Sie die Seite neu und versuchen Sie es noch einmal.",
     "error.404": "Diese Seite gibt es nicht.",
     "error.405": "Diese Anfrage ist hier nicht möglich.",
-    "error.408": "Die Eingabe kam nicht rechtzeitig an. Bitte versuchen Sie es noch einmal.",
+    "frame.ended": "Die App wurde beendet. Bitte starten Sie „BAM Data Store“ neu (Doppelklick auf die Verknüpfung oder start_app.bat).",
+    "error.408":"Die Eingabe kam nicht rechtzeitig an. Bitte versuchen Sie es noch einmal.",
     "error.413":"Die Eingabe ist zu groß.",
     "error.421": "Diese Adresse ist für die App nicht vorgesehen. Bitte öffnen Sie sie über die Startdatei.",
     "error.429": "Dieses Projekt ist in sehr vielen Fenstern offen. Dieses Fenster aktualisiert sich nicht von selbst; "

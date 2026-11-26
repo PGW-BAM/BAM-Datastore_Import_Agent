@@ -92,6 +92,20 @@ def test_the_layout_has_header_navigation_footer_and_the_token(tmp_path):
     assert 'class="kopf"' in html
 
 
+def test_the_page_has_a_hidden_banner_for_an_ended_app_and_its_script_handles_failed_pulses(tmp_path):
+    app, c, token = signed_in(workspace=tmp_path)
+    html = c.get("/").text
+    banner = re.search(r'<div id="app-beendet"[^>]*>([^<]*)</div>', html)
+    assert banner and " hidden" in banner.group(0) and 'role="alert"' in banner.group(0)
+    assert banner.group(1) == texts.t("frame.ended") and "neu" in banner.group(1) and "start_app.bat" in banner.group(1)
+    assert 'id="app-beendet"' not in client(app).get("/").text                 # not on the page without a session
+    js = (WEB / "static" / "app.js").read_text(encoding="utf-8")
+    assert "app-beendet" in js and "failures >= 2" in js and "r.ok" in js and "clearInterval" in js
+    assert "banner.hidden = false" in js and "banner.hidden = true" in js          # shown after two failures, hidden by a success
+    css = (WEB / "static" / "app.css").read_text(encoding="utf-8")
+    assert ".app-beendet[hidden]" in css
+
+
 @pytest.mark.parametrize("path,status", [("/gibt-es-nicht", 404)])
 def test_error_pages_use_the_layout(path, status):
     app, c, token = signed_in()
@@ -237,42 +251,108 @@ def test_the_pulse_is_recorded_with_the_clock():
     assert app.state.last_pulse == clock.now
 
 
+class Wall:
+    """The wall clock of a test: it follows the monotonic clock (advance) unless a test moves it by itself."""
+
+    def __init__(self, now: float = 1_700_000_000.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def advance(app, clock, seconds: float, wall=None, step: float = 30.0) -> bool:
+    """Let `seconds` pass in steps no longer than the watcher's jump limit, one idle check per step (the watcher does this
+    every few seconds). Returns the result of the last check; stops early once it says the server ends."""
+    left, result = seconds, False
+    while left > 0:
+        part = min(step, left)
+        clock.now += part
+        if wall is not None:
+            wall.now += part
+        result = app.state.idle_check()
+        if result:
+            return True
+        left -= part
+    return result
+
+
+def test_the_idle_limit_is_a_working_day():
+    assert server.IDLE_LIMIT == 12 * 3600 and make_app().state.config.idle_limit == 12 * 3600
+
+
 def test_the_server_stops_when_there_was_no_pulse_for_the_idle_limit():
-    clock = Clock()
-    app, c, token = signed_in(clock=clock)
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall)
     app.state.request_exit = Exit()
-    clock.now += 599
-    assert app.state.idle_check() is False and app.state.request_exit.calls == 0
-    clock.now += 2
-    assert app.state.idle_check() is True and app.state.request_exit.calls == 1
+    limit = server.IDLE_LIMIT
+    assert advance(app, clock, limit - 60, wall) is False and app.state.request_exit.calls == 0
+    assert advance(app, clock, 120, wall) is True and app.state.request_exit.calls == 1
 
 
 def test_a_pulse_postpones_the_end():
-    clock = Clock()
-    app, c, token = signed_in(clock=clock)
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall)
     app.state.request_exit = Exit()
-    clock.now += 500
+    limit = server.IDLE_LIMIT
+    advance(app, clock, limit / 2, wall)
     c.post("/puls", headers={"X-CSRF": token})
-    clock.now += 500
-    assert app.state.idle_check() is False
-    clock.now += 101
-    assert app.state.idle_check() is True
+    assert advance(app, clock, limit / 2 + 600, wall) is False                   # the period started again with the pulse
+    assert advance(app, clock, limit / 2, wall) is True
 
 
 def test_the_idle_limit_is_configurable():
-    clock = Clock()
-    app = make_app(clock=clock, idle_limit=30)
+    clock, wall = Clock(), Wall()
+    app = make_app(clock=clock, wall=wall, idle_limit=30)
     app.state.request_exit = Exit()
-    clock.now += 31
-    assert app.state.idle_check() is True
+    assert advance(app, clock, 31, wall, step=10) is True
+
+
+def test_a_jump_of_the_clock_starts_the_idle_period_again_instead_of_stopping():
+    """The machine slept: the monotonic clock jumps, and the tabs could not pulse. Before the first pulse can arrive the
+    watcher must not fire."""
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall)
+    app.state.request_exit = Exit()
+    limit = server.IDLE_LIMIT
+    advance(app, clock, 120, wall)
+    clock.now += limit * 2                                      # the machine slept for a day (wall clock follows)
+    wall.now += limit * 2
+    assert app.state.idle_check() is False and app.state.request_exit.calls == 0
+    assert app.state.last_pulse == clock.now                    # the idle period starts again
+    assert advance(app, clock, limit - 60, wall) is False
+    assert advance(app, clock, 120, wall) is True               # and it ends normally when nobody comes back
+
+
+def test_a_jump_of_the_wall_clock_alone_does_too():
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall)
+    app.state.request_exit = Exit()
+    limit = server.IDLE_LIMIT
+    advance(app, clock, limit - 100, wall)
+    wall.now += 3600                                            # set forward (or the monotonic clock stood still in sleep)
+    clock.now += 5
+    assert app.state.idle_check() is False and app.state.last_pulse == clock.now
+    wall.now -= 7200                                            # set backwards
+    clock.now += 5
+    assert app.state.idle_check() is False
+    assert advance(app, clock, 200, wall) is False              # a whole new period is running
+
+
+def test_small_steps_are_no_jump():
+    clock, wall = Clock(), Wall()
+    app = make_app(clock=clock, wall=wall, idle_limit=100)
+    app.state.request_exit = Exit()
+    assert advance(app, clock, 59, wall, step=5) is False
+    assert advance(app, clock, 60, wall, step=5) is True
 
 
 def test_no_shutdown_while_a_run_is_active():
-    clock = Clock()
-    app, c, token = signed_in(clock=clock)
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall)
     app.state.request_exit, app.state.runs = Exit(), Runs(active=True)
-    clock.now += 5000
-    assert app.state.idle_check() is False and app.state.request_exit.calls == 0 and app.state.runs.stopped == 0
+    assert advance(app, clock, server.IDLE_LIMIT + 5000, wall) is False
+    assert app.state.request_exit.calls == 0 and app.state.runs.stopped == 0
     app.state.runs._active = False
     assert app.state.idle_check() is True
     assert app.state.request_exit.calls == 1 and app.state.runs.stopped == 1
@@ -284,15 +364,14 @@ class BrokenRuns(Runs):
 
 
 def test_a_failing_idle_check_is_logged_and_does_not_stop_anything(caplog):
-    clock = Clock()
-    app, c, token = signed_in(clock=clock)
+    clock, wall = Clock(), Wall()
+    app, c, token = signed_in(clock=clock, wall=wall, idle_limit=100)
     app.state.request_exit, app.state.runs = Exit(), BrokenRuns()
-    clock.now += 5000
     with caplog.at_level(logging.ERROR, logger="bam_app.web"):
-        assert app.state.idle_check() is False
+        assert advance(app, clock, 500, wall) is False
     assert "Leerlauf" in caplog.text and app.state.request_exit.calls == 0 and not app.state.stopping
     app.state.runs = Runs()
-    assert app.state.idle_check() is True and app.state.request_exit.calls == 1       # the next check works
+    assert advance(app, clock, 30, wall) is True and app.state.request_exit.calls == 1       # the next check works
 
 
 def test_stop_survives_runs_that_fail(caplog):
@@ -309,7 +388,7 @@ def test_the_watch_task_survives_an_exception_in_a_check():
     import time
     from fastapi.testclient import TestClient
     clock = Clock()
-    app = make_app(clock=clock, check_every=0.01)
+    app = make_app(clock=clock, check_every=0.01, idle_limit=100)
     app.state.request_exit = Exit()
     real, calls = app.state.idle_check, []
 
@@ -320,10 +399,10 @@ def test_the_watch_task_survives_an_exception_in_a_check():
         return real()
     app.state.idle_check = flaky
     with TestClient(app, base_url=f"http://127.0.0.1:{PORT}"):
-        clock.now += 10_000
         for _ in range(300):
             if app.state.request_exit.calls:
                 break
+            clock.now += 20                  # steps below the jump limit: the time of a working watcher
             time.sleep(0.01)
     assert len(calls) >= 3 and app.state.request_exit.calls == 1
 
@@ -331,14 +410,14 @@ def test_the_watch_task_survives_an_exception_in_a_check():
 def test_the_idle_watch_runs_in_the_lifespan_and_ends_the_server():
     from fastapi.testclient import TestClient
     clock = Clock()
-    app = make_app(clock=clock, check_every=0.01)
+    app = make_app(clock=clock, check_every=0.01, idle_limit=100)
     app.state.request_exit = Exit()
     with TestClient(app, base_url=f"http://127.0.0.1:{PORT}"):
-        clock.now += 10_000
         for _ in range(300):
             if app.state.request_exit.calls:
                 break
             import time
+            clock.now += 20
             time.sleep(0.01)
     assert app.state.request_exit.calls == 1
 
@@ -450,10 +529,38 @@ class StandInServer:
 
     def __init__(self, config):
         self.config, self.should_exit = config, False
-        StandInServer.instances.append(self)
+        type(self).instances.append(self)
+
+    started = False
+    outcome = "serves"            # "serves": started; "fails": returns without having started; "raises": an exception
 
     def run(self, sockets=None):
+        import time
         self.sockets = sockets
+        if self.outcome == "raises":
+            raise RuntimeError("Port nicht nutzbar")
+        if self.outcome == "serves":
+            self.started = True
+            for _ in range(100):                       # the announcement thread has written the state file by now
+                if server.STATE_FILE.exists():
+                    break
+                time.sleep(0.02)
+            self.state_while_serving = server.STATE_FILE.exists()
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging():
+    """serve() configures the file log of the server (dictConfig): put the loggers back for the tests that follow."""
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access", "bam_app.web")
+    saved = {n: (list(logging.getLogger(n).handlers), logging.getLogger(n).propagate, logging.getLogger(n).level) for n in names}
+    yield
+    for n, (handlers, propagate, level) in saved.items():
+        log = logging.getLogger(n)
+        for h in list(log.handlers):
+            if h not in handlers:
+                h.close()
+        log.handlers[:] = handlers
+        log.propagate, log.level = propagate, level
 
 
 @pytest.mark.parametrize("answer", [{"ticket": "boese", "proof": "falsch"}, {"ticket": "boese"}, {"ticket": "boese", "proof": 5},
@@ -481,6 +588,64 @@ def test_what_holds_the_old_port_never_gets_the_key_and_no_browser_opens_at_it(m
         fake.close()
 
 
+def _start(monkeypatch, outcome):
+    import uvicorn
+    opened, said = [], []
+
+    class Server(StandInServer):
+        pass
+    Server.outcome = outcome
+    Server.instances = []
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(server, "_open_browser", opened.append)
+    return Server, opened, said
+
+
+def test_a_started_server_writes_the_state_file_and_opens_the_browser_and_exits_0(monkeypatch):
+    Server, opened, said = _start(monkeypatch, "serves")
+    assert server.serve(None, open_browser=True, say=said.append) == 0
+    assert Server.instances[0].state_while_serving is True               # written once it served
+    assert len(opened) == 1 and re.fullmatch(r"http://127\.0\.0\.1:\d+/enter\?ticket=\S+", opened[0])
+    assert not server.STATE_FILE.exists()                                # and removed at the end
+
+
+def test_a_server_that_did_not_start_leaves_no_state_file_opens_no_browser_and_fails(monkeypatch):
+    Server, opened, said = _start(monkeypatch, "fails")
+    assert server.serve(None, open_browser=True, say=said.append) == 1   # the launcher reads 0 as "already running"
+    assert opened == [] and not server.STATE_FILE.exists() and said
+    log = server.LOG_FILE.read_text(encoding="utf-8")
+    assert "nicht gestartet" in log
+
+
+def test_a_server_whose_run_raises_fails_with_a_logged_reason(monkeypatch):
+    Server, opened, said = _start(monkeypatch, "raises")
+    assert server.serve(None, open_browser=True, say=said.append) == 1
+    assert opened == [] and not server.STATE_FILE.exists()
+    assert "Port nicht nutzbar" in server.LOG_FILE.read_text(encoding="utf-8")
+
+
+def test_a_failure_before_uvicorn_lands_in_the_log_and_fails(monkeypatch):
+    """The file log is set up at the very top: an exception in settings or create_app is in server.log too."""
+    _start(monkeypatch, "serves")
+    monkeypatch.setattr(server, "create_app", lambda config: (_ for _ in ()).throw(RuntimeError("create_app kaputt")))
+    said = []
+    assert server.serve(None, open_browser=False, say=said.append) == 1
+    assert "create_app kaputt" in server.LOG_FILE.read_text(encoding="utf-8") and said
+
+
+def test_a_failure_in_the_settings_lands_in_the_log_too(monkeypatch):
+    _start(monkeypatch, "serves")
+    monkeypatch.setattr(server.settings, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("settings kaputt")))
+    assert server.serve(None, open_browser=False, say=lambda s: None) == 1
+    assert "settings kaputt" in server.LOG_FILE.read_text(encoding="utf-8")
+
+
+def test_the_main_program_passes_the_exit_code_on(monkeypatch):
+    from bam_app import __main__ as cli_main
+    _start(monkeypatch, "fails")
+    assert cli_main.main(["serve", "--no-browser"]) == 1
+
+
 def test_the_request_for_a_ticket_sends_a_nonce_and_a_proof_but_not_the_key():
     key = "NOCH-EIN-SCHLUESSEL-123456"
     fake = Impostor({"ticket": "t", "proof": "p"})
@@ -499,6 +664,7 @@ def test_the_proof_of_the_real_gate_is_accepted_by_the_client(monkeypatch):
     app = make_app()
     c = web_kit.client(app)
     seen = {}
+    monkeypatch.setattr(server, "_wall", lambda: web_kit.WALL)          # the client stamps with the injected clock too
 
     def fake_local(url, *, method="GET", headers=None, timeout=2.0):
         r = c.request(method, url.replace("http://127.0.0.1:%d" % PORT, ""), headers=headers)

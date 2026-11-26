@@ -352,8 +352,8 @@ def test_the_client_and_the_server_proofs_differ_in_kind():
 
 
 def _now():
-    import time
-    return int(time.time())
+    """The injected wall clock of the gate (web_kit.make_app): no real time takes part in a comparison."""
+    return int(web_kit.WALL)
 
 
 WRONG_PROOFS = {
