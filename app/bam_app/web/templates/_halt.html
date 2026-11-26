@@ -36,9 +36,20 @@
   {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
   <form class="formular antwort-formular" method="post" action="{{ action }}">
     {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
-    <div class="antwort-anzeige" id="antwort-anzeige" hidden><span class="kopierblock-titel">{{ t("projekt.your_answer") }}</span>
-      <p class="antwort-anzeige-text" id="antwort-anzeige-text" role="status" aria-live="polite">{{ t("projekt.answer_waiting") }}</p></div>
+    {#- a proposal of the review page is only shown here (pruefseite.js); it reaches the field only by the button below -#}
+    <div class="antwort-anzeige" id="antwort-anzeige" hidden>
+      <div class="kopierblock-kopf"><span class="kopierblock-titel">{{ t("projekt.proposal") }}</span>
+        <span class="hinweis" id="vorschlag-zeit" data-text="{{ t('projekt.proposal_at', time='{time}') }}"></span></div>
+      <p class="antwort-anzeige-text" id="antwort-anzeige-text" role="status" aria-live="polite">{{ t("projekt.proposal_waiting") }}</p>
+      <div class="aktionen"><button type="button" class="knopf knopf-leise knopf-klein" id="vorschlag-uebernehmen" hidden
+        data-ersetzen="{{ t('projekt.proposal_replace') }}">{{ t("projekt.proposal_take") }}</button></div>
+    </div>
     {{ ui.textfeld("text", t("projekt.answer_label"), value=values.get("text", ""), id="feld-antwort-text", hilfe=t("projekt.answer_help", gate=halt.gate), rows=5) }}
+    <div class="feld feld-haken">
+      <input type="checkbox" id="feld-freigeben" name="freigeben" value="ja" aria-describedby="feld-freigeben-hilfe">
+      <label class="feld-name" for="feld-freigeben">{{ t("projekt.approve_box", gate=halt.gate) }}</label>
+      <span class="feld-hilfe" id="feld-freigeben-hilfe">{{ t("projekt.approve_box_help", gate=halt.gate) }}</span>
+    </div>
     <div class="aktionen">{{ ui.knopf(t("projekt.send_answer"), "haupt") }}</div>
   </form>
 {% endcall %}
@@ -66,7 +77,8 @@
   {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
   {{ ui.kopieren(t("projekt.issue_text"), halt.issue, "issue-text") }}
   {{ ui.kopieren(t("projekt.mail_text"), halt.mail, "mail-text") }}
-  {% if halt.url %}<p><a class="knopf knopf-leise" href="{{ halt.url }}" target="_blank" rel="noopener noreferrer">{{ t("projekt.open_issue") }}</a></p>{% endif %}
+  {% if halt.url %}<p><a class="knopf knopf-leise" href="{{ halt.url }}" target="_blank" rel="noopener noreferrer">{{ t("projekt.open_issue") }}</a></p>
+  {% elif halt.url_refused %}{% call ui.notiz("vorsicht", t("projekt.issue_address_refused")) %}<p class="kopierblock-text">{{ halt.url_refused }}</p>{% endcall %}{% endif %}
   {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
   <form class="formular antwort-formular" method="post" action="{{ action }}">
     {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">

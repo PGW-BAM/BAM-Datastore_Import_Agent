@@ -21,7 +21,7 @@
   <div class="neues-leiste" id="neues" role="status" hidden><span>{{ t("projekt.news") }}</span>
     <button type="button" class="knopf knopf-leise knopf-klein" data-neu-laden>{{ t("projekt.reload") }}</button></div>
 </div>
-<div id="live" data-ereignisse="{{ url('/projekt/' ~ name ~ '/ereignisse') }}" data-stand="{{ stand }}" hidden></div>
+<div id="live" data-ereignisse="{{ url('/projekt/' ~ name ~ '/ereignisse') }}" data-stand="{{ stand }}" data-lauf="{{ lauf_stamp }}" hidden></div>
 {{ ui.notizen(notes) }}
 {% if state_problem %}{{ ui.notiz("fehler", t("projekt.state_unreadable"), saetze=[state_problem]) }}{% endif %}
 
@@ -60,12 +60,12 @@
     {% if ending %}
     {% elif ask_cancel %}
     <form class="aktionen" method="post" action="{{ url('/projekt/' ~ name ~ '/abbrechen') }}">
-      {{ ui.csrf_field() }}<input type="hidden" name="bestaetigt" value="ja">
+      {{ ui.csrf_field() }}<input type="hidden" name="bestaetigt" value="ja"><input type="hidden" name="lauf" value="{{ lauf_stamp }}">
       {{ ui.knopf(t("projekt.cancel_yes"), "gefahr") }}{{ ui.link_knopf(t("projekt.cancel_no"), url("/projekt/" ~ name), "link") }}
     </form>
     {% else %}
     <form class="aktionen" method="post" action="{{ url('/projekt/' ~ name ~ '/abbrechen') }}">
-      {{ ui.csrf_field() }}{{ ui.knopf(t("projekt.cancel"), "leise") }}
+      {{ ui.csrf_field() }}<input type="hidden" name="lauf" value="{{ lauf_stamp }}">{{ ui.knopf(t("projekt.cancel"), "leise") }}
     </form>
     {% endif %}
   {% endcall %}
@@ -91,7 +91,7 @@
 {% call ui.abschnitt("", t("projekt.size_more"), id="groesse", text=t("projekt.size_text")) %}
   {% call ui.mehr(t("projekt.size_more"), offen=errors.get("grund") or errors.get("richtung") or values.get("grund")) %}
   <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/groesse') }}">
-    {{ ui.csrf_field() }}
+    {{ ui.csrf_field() }}<input type="hidden" name="stand" value="{{ size_stamp }}">
     {% call ui.wahl(t("projekt.size_legend")) %}
       {{ ui.wahl_karte("richtung", "kleiner", t("projekt.size_smaller"), checked=values.get("richtung") == "kleiner", id="groesse-kleiner") }}
       {{ ui.wahl_karte("richtung", "groesser", t("projekt.size_larger"), checked=values.get("richtung") == "groesser", id="groesse-groesser") }}

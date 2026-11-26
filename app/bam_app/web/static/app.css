@@ -41,6 +41,8 @@ b,strong{font-weight:600}
 .navigation a[aria-current="page"]{color:var(--paper);border-bottom-color:var(--accent)}
 .kopf-linie{border-top:1px solid var(--bam-steel)}
 
+.vorfuehrung{background:var(--cyan-tint);border-top:3px solid var(--accent);border-bottom:1px solid var(--line);color:var(--head)}
+.vorfuehrung-innen{max-width:76rem;margin:0 auto;padding:.5rem 1.5rem;font-size:.92rem}
 .band{background:var(--bam-petrol);color:var(--paper);border-top:1px solid var(--bam-steel)}
 .band-innen{max-width:76rem;margin:0 auto;padding:2.25rem 1.5rem 2.6rem;display:flex;flex-direction:column;gap:.85rem}
 .eyebrow{font:500 .75rem var(--fh);letter-spacing:.1em;text-transform:uppercase;color:var(--accent)}
@@ -277,6 +279,10 @@ form.inline{display:inline}
 /* above the page, never in its flow: appearing must not move a button the person is about to press */
 .neues-leiste{position:fixed;z-index:5;right:1rem;bottom:1rem;max-width:calc(100% - 2rem);display:flex;align-items:center;gap:.75rem;
   padding:.5rem .5rem .5rem .9rem;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);box-shadow:var(--shadow-card)}
+.feld-haken{display:grid;grid-template-columns:1.4rem 1fr;gap:.2rem .7rem;align-items:start;padding:.85rem 1rem;
+  background:var(--paper);border:1px solid var(--line);border-left:4px solid var(--accent)}
+.feld-haken input{width:1.15rem;height:1.15rem;margin:.15rem 0 0;accent-color:var(--bam-petrol)}
+.feld-haken .feld-hilfe{grid-column:2}
 .antwort-anzeige-text.ist-angekommen{color:var(--head)}
 .antwort-anzeige-text:not(.ist-angekommen){font-family:var(--f);color:var(--muted)}
 .projekte{display:flex;flex-direction:column;gap:1.1rem}

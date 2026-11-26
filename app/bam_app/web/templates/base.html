@@ -39,6 +39,9 @@
   </div>
   {% endif %}
 </header>
+{% if demo() %}
+<div class="vorfuehrung" role="note"><div class="vorfuehrung-innen">{{ t("projekt.demo") }}{% if demo_real is defined and demo_real %} <strong>{{ t("projekt.demo_real") }}</strong>{% endif %}</div></div>
+{% endif %}
 {% if heading is defined and heading %}
 <section class="band" aria-labelledby="seitentitel">
   <div class="band-innen">

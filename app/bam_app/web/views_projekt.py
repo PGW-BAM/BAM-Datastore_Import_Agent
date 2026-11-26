@@ -342,11 +342,33 @@ def _halt(ws: Workspace, name: str, view) -> dict:
                              for i, p in _precedents(stop)]
     elif kind == "senden":
         link = _str(data.get("url")).strip()
-        out.update(issue=_str(data.get("issue")), mail=_str(data.get("mail")),
-                   url=link if link.startswith("https://") and not re.search(r"\s", link) else "")
+        safe = issue_address(link)
+        out.update(issue=_str(data.get("issue")), mail=_str(data.get("mail")), url=safe, url_refused="" if safe else link)
     elif kind == "openbis":
         out.update(instance=_str(data.get("instance")), confirm=bool(data.get("confirm")), plan=_str(data.get("plan")))
     return out
+
+
+def issue_address(link: str) -> str:
+    """The address for "Neues Issue öffnen", only when it is an issue page of bam-masterdata on github.com (the text of a
+    stop is written by a model: a look-alike address on a trusted button would be phishing). "" for anything else."""
+    import posixpath
+    from urllib.parse import unquote, urlsplit
+    from .. import steps
+    if not isinstance(link, str) or not link or re.search(r"[\s\\\x00-\x1f]", link):
+        return ""
+    try:
+        parts = urlsplit(link)
+        expected = urlsplit(steps.ISSUES)
+        if parts.scheme.lower() != "https" or parts.netloc.lower() != expected.netloc.lower():
+            return ""                                   # no user info, no other port, no other host
+        path = unquote(parts.path)
+        base = expected.path.rstrip("/")
+        if posixpath.normpath(path) != path.rstrip("/") or not (path == base or path.startswith(base + "/")):
+            return ""                                   # .. or // in the path, or another repository
+    except ValueError:
+        return ""
+    return link
 
 
 def lauf_info(ws: Workspace, name: str, started: float) -> dict:
@@ -552,7 +574,9 @@ def project_page(name: str, request: Request):
                   finished=state is not None and state.finished, providers=provider_options(),
                   says=list(view.says) if view is not None else [], files=project_files(ws, name),
                   notes=[n for n in notes if not n.target], errors=errors, values=values,
-                  ask_cancel=any(n.code == "ask_cancel" for n in notes), stand=fingerprint(view))
+                  ask_cancel=any(n.code == "ask_cancel" for n in notes), stand=fingerprint(view),
+                  lauf_stamp=run_stamp(view), size_stamp=size_stamp(state),
+                  demo_real=halt is not None and halt["kind"] == "openbis")
 
 
 # --- what the person does ---------------------------------------------------------------------------------------------
@@ -578,18 +602,33 @@ async def go_on(name: str, request: Request):
     return _back(request, name)
 
 
+def run_stamp(view) -> str:
+    """Which run a form belongs to: an old tab must not cancel the run that is working now."""
+    return f"{view.started:.6f}" if view is not None and isinstance(view.started, (int, float)) else ""
+
+
+def size_stamp(state: State | None) -> str:
+    """Which size a form was shown for: an old tab must not move the size again."""
+    size = state.data.get("size") if state is not None else None
+    return f"{_str(size.get('class'))}/{_str(size.get('measured'))}" if isinstance(size, dict) else ""
+
+
 @router.post("/projekt/{name}/abbrechen")
 async def cancel(name: str, request: Request):
     project_or_404(request, name)
     fields = await form(request)
+    view = view_of(request.app, name)
+    if view is None or view.status == "ended":
+        return _back(request, name)
+    if fields.get("lauf", "") != run_stamp(view):
+        flash.put(request, "answer_refused", "fehler", [t("projekt.stale_form")])
+        return _back(request, name)
     if fields.get("bestaetigt") != "ja":
         flash.put(request, "ask_cancel", "vorsicht")
         return _back(request, name)
-    view = view_of(request.app, name)
-    if view is not None and view.status != "ended":
-        runs_of(request.app).cancel(name)
-        _cancelling(request.app)[name] = view.started      # until this run has ended: "Der Lauf wird beendet …"
-        flash.put(request, "cancelling", "hinweis")
+    runs_of(request.app).cancel(name)
+    _cancelling(request.app)[name] = view.started          # until this run has ended: "Der Lauf wird beendet …"
+    flash.put(request, "cancelling", "hinweis")
     return _back(request, name)
 
 
@@ -624,7 +663,7 @@ def answer_payload(view, fields: dict) -> tuple[dict | None, dict]:
         keep = {f"antwort-{i}": fields.get(f"antwort-{i}", "") for i, _ in _questions(stop)}
         return {"answers": {q["id"]: keep[f"antwort-{i}"] for i, q in _questions(stop)}}, keep
     if kind == "freigabe":
-        return {"text": fields.get("text", "")}, {"text": fields.get("text", "")}
+        return approval_payload(_str(stop.get("gate")), fields)
     if kind == "vorprojekt":
         note = fields.get("notiz", "")
         offered = dict(_precedents(stop))
@@ -646,6 +685,28 @@ def answer_payload(view, fields: dict) -> tuple[dict | None, dict]:
     return None, {}
 
 
+class Refusal(dict):
+    """answer_payload's way of saying no before anything goes to the run: the sentence is in ["sentence"]."""
+
+
+def approval_payload(gate: str, fields: dict) -> tuple[dict, dict]:
+    """A checkpoint's answer. An approval needs the person's own tick on this page ("freigeben"), never only a text:
+    the text may come from the review page in the frame, which a model had a hand in. A tick with an empty text is
+    "<gate> freigegeben"; a tick with a change request, or an approval without the tick, is refused."""
+    from ..state import is_approval
+    text = fields.get("text", "")
+    ticked = fields.get("freigeben") == "ja"
+    keep = {"text": text}
+    if ticked and not text.strip():
+        text = f"{gate} freigegeben"
+    approval = is_approval(gate, text)
+    if approval and not ticked:
+        return Refusal(sentence=t("projekt.approve_needs_tick", gate=gate)), keep
+    if ticked and not approval:
+        return Refusal(sentence=t("projekt.approve_tick_with_changes", gate=gate)), keep
+    return {"text": text}, keep
+
+
 @router.post("/projekt/{name}/antwort")
 async def answer(name: str, request: Request):
     project_or_404(request, name)
@@ -655,7 +716,9 @@ async def answer(name: str, request: Request):
     view = view_of(request.app, name)
     payload, keep = answer_payload(view, fields)
     fields.clear()                                  # a token or password lives on only in the payload
-    if payload is None:
+    if isinstance(payload, Refusal):
+        sentence = payload["sentence"]
+    elif payload is None:
         sentence = t("projekt.nothing_open")
     else:
         sentence = runs_of(request.app).answer(name, payload, seq)
@@ -684,6 +747,9 @@ async def size(name: str, request: Request):
     view = view_of(request.app, name)
     if view is not None and view.status != "ended":
         return refuse(t("projekt.size_running"))
+    state, _ = load_state(ws, name)
+    if fields.get("stand", "") != size_stamp(state):
+        return refuse(t("projekt.stale_form"))
     if direction is None:
         return refuse(t("projekt.size_direction"), "richtung")
     if not reason:
@@ -781,10 +847,52 @@ async def event_stream(app, name: str, disconnected, sleep=asyncio.sleep, clock=
         runs.unsubscribe(name, q)
 
 
+MAX_STREAMS = 10            # open event streams per project; one more is refused with 429 (the oldest keep working)
+
+
+class _Slot:
+    """One of the MAX_STREAMS places of a project; given back once, when its stream ends (or is never started)."""
+
+    def __init__(self, counts: dict, lock, name: str):
+        self.counts, self.lock, self.name, self.held = counts, lock, name, True
+
+    def release(self) -> None:
+        with self.lock:
+            if self.held:
+                self.held = False
+                self.counts[self.name] = max(0, self.counts.get(self.name, 1) - 1)
+
+
+def _take_slot(app, name: str) -> _Slot | None:
+    import threading
+    state = app.state
+    if getattr(state, "stream_lock", None) is None:
+        state.stream_lock, state.stream_counts = threading.Lock(), {}
+    with state.stream_lock:
+        if state.stream_counts.get(name, 0) >= MAX_STREAMS:
+            return None
+        state.stream_counts[name] = state.stream_counts.get(name, 0) + 1
+    return _Slot(state.stream_counts, state.stream_lock, name)
+
+
+async def _held(stream, slot: _Slot):
+    try:
+        async for chunk in stream:
+            yield chunk
+    finally:
+        slot.release()
+
+
 @router.get("/projekt/{name}/ereignisse")
 def events(name: str, request: Request):
+    import weakref
+    from .pages import error_response
     project_or_404(request, name)
     if runs_of(request.app) is None:
         raise HTTPException(404)
-    return StreamingResponse(event_stream(request.app, name, request.is_disconnected), media_type="text/event-stream",
-                             headers={"x-accel-buffering": "no"})
+    slot = _take_slot(request.app, name)
+    if slot is None:                 # many tabs of one project: this one goes without live updates (its links still work)
+        return error_response(request.app, request.scope, 429)
+    body = _held(event_stream(request.app, name, request.is_disconnected), slot)
+    weakref.finalize(body, slot.release)
+    return StreamingResponse(body, media_type="text/event-stream", headers={"x-accel-buffering": "no"})

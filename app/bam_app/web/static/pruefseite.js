@@ -1,20 +1,49 @@
 // The review page in its frame (sandbox="allow-scripts", an opaque origin, served at /r/<token>).
-// It reports its height and, when the person uses its own button, the answer text, by postMessage. A message counts
+// It reports its height and, when the person uses its own button, its answer text, by postMessage. A message counts
 // only when it comes from that frame's window, with the origin "null" and data.source "bam-review"; its content is
-// data: the height is clamped, the answer is put into the field as plain text. This script never sends anything to the
-// frame and never submits the form: the person reads the answer and sends it with the button of this page.
+// data. The height is clamped. The answer text is a PROPOSAL: it is shown, as plain text, in the block "Vorschlag aus
+// der Prüfseite" and never written into the answer field by itself (the frame holds content a model had a hand in, and
+// any script there can post a message). Only the person's press of "Diesen Text übernehmen" on this page copies it;
+// when the field already holds other text, the button first asks ("Eigenen Text ersetzen?") and a second press
+// replaces it. An approval needs the tick on this page in any case (checked by the server). This script never sends
+// anything to the frame and never submits the form.
 (function () {
   "use strict";
   var frame = document.getElementById("pruefseite");
   var field = document.getElementById("feld-antwort-text");
-  var shown = document.getElementById("antwort-anzeige");
-  var shownText = document.getElementById("antwort-anzeige-text");
-  if (!frame) { return; }
+  var block = document.getElementById("antwort-anzeige");
+  var shown = document.getElementById("antwort-anzeige-text");
+  var when = document.getElementById("vorschlag-zeit");
+  var take = document.getElementById("vorschlag-uebernehmen");
+  if (!frame || !block || !shown) { return; }
   var PLACEHOLDER = "(erscheint, sobald alle Teile beantwortet sind)";
   var MAX = 50000;
-  // "Ihre Antwort" is shown from the start (with the sentence that it is still to come), so that its arrival changes a
-  // text in place and announces it (aria-live) instead of opening a block: neither the focus nor the view move.
-  if (shown) { shown.hidden = false; }
+  var proposal = "";
+  var label = take ? take.textContent : "";
+  var asking = false;
+  // the block is there from the start: an arrival changes a text in place (aria-live) and moves neither focus nor view
+  block.hidden = false;
+
+  function reset() {
+    asking = false;
+    if (take) { take.textContent = label; }
+  }
+
+  if (take && field) {
+    take.addEventListener("click", function () {
+      if (!proposal) { return; }
+      var own = field.value.trim();
+      if (own && own !== proposal && !asking) {      // the person's own text: ask once, by the button itself
+        asking = true;
+        take.textContent = take.getAttribute("data-ersetzen") || label;
+        return;
+      }
+      field.value = proposal;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      reset();
+    });
+    field.addEventListener("input", function () { if (asking) { reset(); } });
+  }
 
   window.addEventListener("message", function (event) {
     if (event.source !== frame.contentWindow || event.origin !== "null") { return; }
@@ -28,13 +57,18 @@
       if (typeof data.text !== "string" || data.text.length > MAX) { return; }
       var text = data.text.trim();
       if (!text || text === PLACEHOLDER) { return; }
-      if (field) { field.value = text; }
-      if (shownText) {
-        shownText.textContent = text;
-        shownText.classList.add("ist-angekommen");
+      proposal = text;
+      shown.textContent = text;
+      shown.classList.add("ist-angekommen");
+      if (when) {
+        var now = new Date();
+        var stamp = ("0" + now.getHours()).slice(-2) + ":" + ("0" + now.getMinutes()).slice(-2) + ":" +
+          ("0" + now.getSeconds()).slice(-2);
+        when.textContent = (when.getAttribute("data-text") || "{time}").replace("{time}", stamp);
       }
-      // counts as typed (projekt.js then does not reload the page under the person's answer); the focus stays put
-      if (field) { field.dispatchEvent(new Event("input", { bubbles: true })); }
+      if (take) { take.hidden = false; reset(); }
+      // counts as typed for projekt.js: the page is not reloaded under a proposal the person has not taken yet
+      block.dispatchEvent(new Event("change", { bubbles: true }));
     }
   });
 })();

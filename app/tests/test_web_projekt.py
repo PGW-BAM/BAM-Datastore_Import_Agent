@@ -259,11 +259,24 @@ def test_while_the_run_works_the_page_shows_task_part_tier_events_and_offers_to_
     assert "Ereignis 19" in html and "Ereignis 11" not in html                       # the latest only
     assert '<noscript><meta http-equiv="refresh" content="5"></noscript>' in html and emphasised(html) == 0
     assert 'data-seit="7' in html                                                     # 75 s and a little
-    r = post(c, app, token, "/projekt/neu/abbrechen")                                # asks once
+    stamp = hidden(html, "lauf")
+    assert stamp == f"{runs.view(kit.NEW).started:.6f}"
+    r = post(c, app, token, "/projekt/neu/abbrechen", lauf=stamp)                     # asks once
     html = c.get(r.headers["location"]).text
-    assert runs.cancelled == [] and "wirklich abbrechen" in html and "Ja, abbrechen" in html
-    post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja")
+    assert runs.cancelled == [] and "wirklich abbrechen" in html and "Ja, abbrechen" in html and hidden(html, "lauf") == stamp
+    post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja", lauf=stamp)
     assert runs.cancelled == ["neu"]
+
+
+def test_an_old_tab_cannot_cancel_the_run_that_works_now(site):
+    app, c, token, runs, root = site
+    runs.working(kit.NEW, started=1000.0)
+    old = hidden(page(c, app), "lauf")
+    runs.working(kit.NEW, started=2000.0)                                            # another run started since
+    for fields in ({"lauf": old, "bestaetigt": "ja"}, {"lauf": old}, {"bestaetigt": "ja"}, {"lauf": "", "bestaetigt": "ja"}):
+        r = post(c, app, token, "/projekt/neu/abbrechen", **fields)
+        assert "früheren Stand" in c.get(r.headers["location"]).text, fields
+    assert runs.cancelled == []
 
 
 def test_after_cancel_go_on_is_offered_only_once_the_run_has_ended(site):
@@ -271,7 +284,7 @@ def test_after_cancel_go_on_is_offered_only_once_the_run_has_ended(site):
     path = embedded(root)
     started = time.time() - 5
     runs.waiting(kit.NEW, stop("freigabe", 4, gate="A", embedded_page=str(path), data={"shown": {}}), started=started)
-    post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja")
+    post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja", lauf=f"{started:.6f}")
     runs.waiting(kit.NEW, stop("freigabe", 4, gate="A", embedded_page=str(path), data={"shown": {}}), started=started)
     html = page(c, app)                                   # still open while it ends: no answer form, no frame
     assert "Der Lauf wird beendet" in html and "Weiterarbeiten" not in html and 'id="pruefseite"' not in html
@@ -357,7 +370,7 @@ def test_a_double_submit_is_harmless(site):
     app, c, token, runs, root = site
     runs.waiting(kit.NEW, stop("freigabe", 7, gate="A", data={"shown": {}}))
     for _ in range(2):
-        r = post(c, app, token, "/projekt/neu/antwort", seq="7", text="A freigegeben")
+        r = post(c, app, token, "/projekt/neu/antwort", seq="7", text="A freigegeben", freigeben="ja")
         assert r.status_code == 303
     assert runs.answers == [("neu", {"text": "A freigegeben"}, 7)]
     assert "keine Antwort erwartet" in c.get(r.headers["location"]).text
@@ -499,8 +512,41 @@ def test_the_frame_shows_the_open_review_page_under_r_never_under_the_prefix(sit
         assert r.headers["content-security-policy"] == security.SANDBOX_CSP and r.headers["x-frame-options"] == "SAMEORIGIN"
         assert r.headers["cache-control"] == "no-store" and app.state.prefix not in r.text
     assert frame_src(page(c, app)) == src                             # the page again: the same token
-    post(c, app, token, "/projekt/neu/antwort", seq="4", text="A freigegeben")
+    post(c, app, token, "/projekt/neu/antwort", seq="4", text="A freigegeben", freigeben="ja")
     assert c.get(src).status_code == 404                              # answered: gone
+
+
+@pytest.mark.parametrize("text, ticked, sent, refusal", [
+    ("A freigegeben", "", None, "setzen Sie bitte das Häkchen „Ich gebe Prüfpunkt A frei“"),   # approval without the tick
+    ("Bitte Abschnitt 3 ändern", "ja", None, "Ihr Text enthält Änderungswünsche"),         # tick with a change request
+    ("A freigegeben", "ja", "A freigegeben", ""),                                          # approval with the tick
+    ("", "ja", "A freigegeben", ""),                                                       # tick, empty field
+    ("Bitte Abschnitt 3 ändern", "", "Bitte Abschnitt 3 ändern", ""),                      # a change request as before
+    ("  a FREIGEGEBEN. ", "", None, "Häkchen"),                                            # what the core counts as one
+    ("B freigegeben", "ja", None, "Änderungswünsche"),                                     # another checkpoint's words
+])
+def test_an_approval_needs_the_tick_of_the_page_itself(site, text, ticked, sent, refusal):
+    app, c, token, runs, root = site
+    runs.waiting(kit.NEW, stop("freigabe", 4, gate="A", data={"shown": {}}))
+    html = page(c, app)
+    box = re.search(r'<input type="checkbox" id="feld-freigeben" name="freigeben" value="ja"[^>]*>', html).group(0)
+    assert "checked" not in box and 'for="feld-freigeben">Ich gebe Prüfpunkt A frei<' in html
+    r = post(c, app, token, "/projekt/neu/antwort", seq="4", text=text, **({"freigeben": ticked} if ticked else {}))
+    html = c.get(r.headers["location"]).text
+    if sent is None:
+        assert runs.answers == [] and refusal in html
+        assert f">{text}</textarea>" in html                          # the text stays in the field
+        assert "checked" not in re.search(r'<input type="checkbox" id="feld-freigeben"[^>]*>', html).group(0)
+    else:
+        assert runs.answers == [("neu", {"text": sent}, 4)]
+
+
+def test_a_message_of_the_frame_never_writes_the_answer_field():
+    js = (Path(__file__).resolve().parents[1] / "bam_app" / "web" / "static" / "pruefseite.js").read_text(encoding="utf-8")
+    branch = js[js.index('data.type === "answer"'):]
+    assert "field.value" not in branch and ".value =" not in branch            # it only fills the proposal block
+    handler = js[js.index('take.addEventListener("click"'):js.index('window.addEventListener("message"')]
+    assert "field.value = proposal" in handler and "data-ersetzen" in handler   # the person's press, asking once first
 
 
 def test_a_token_ends_with_the_run_and_after_fifteen_minutes(site):
@@ -616,15 +662,19 @@ def test_the_size_is_shown_and_moved_by_one_class_with_a_reason(site):
     sized(root)
     html = page(c, app)
     assert "Projektgröße: mittel (gezählt: mittel)" in html and "Größe anpassen" in html
-    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="")
+    assert hidden(html, "stand") == "mittel/mittel"
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="", stand="mittel/mittel")
     html = c.get(r.headers["location"]).text
     assert "Bitte geben Sie eine Begründung an." in html and State.load(root / "projects" / kit.NEW).data["size"]["class"] == "mittel"
-    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="Viele Zwischenprodukte.")
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="Viele Zwischenprodukte.", stand="mittel/mittel")
     html = c.get(r.headers["location"]).text
     s = State.load(root / "projects" / kit.NEW)
     assert s.data["size"]["class"] == "groß" and s.data["deviations"][-1]["reason"] == "Viele Zwischenprodukte."
-    assert "Die Projektgröße ist geändert." in html and "Projektgröße: groß" in html
-    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="Noch größer.")
+    assert "Die Projektgröße ist geändert." in html and "Projektgröße: groß" in html and hidden(html, "stand") == "groß/mittel"
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="kleiner", grund="aus einem alten Fenster", stand="mittel/mittel")
+    assert "früheren Stand" in c.get(r.headers["location"]).text                  # an old tab moves nothing
+    assert State.load(root / "projects" / kit.NEW).data["size"]["class"] == "groß"
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="Noch größer.", stand="groß/mittel")
     html = c.get(r.headers["location"]).text
     assert "die größte Größe" in html and "Die Projektgröße wurde nicht geändert." in html
     assert len(State.load(root / "projects" / kit.NEW).data["deviations"]) == 1
@@ -638,7 +688,7 @@ def test_the_size_is_not_moved_while_a_run_works_or_the_project_is_locked(site):
     assert "Solange die App am Projekt arbeitet" in c.get(r.headers["location"]).text
     runs.ended(kit.NEW)
     (root / "projects" / kit.NEW / ".lock").write_text("{}", encoding="utf-8")
-    r = post(c, app, token, "/projekt/neu/groesse", richtung="kleiner", grund="x")
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="kleiner", grund="x", stand="mittel/mittel")
     assert "gerade gesperrt" in c.get(r.headers["location"]).text
     assert State.load(root / "projects" / kit.NEW).data["size"]["class"] == "mittel"
 
@@ -750,6 +800,66 @@ def test_state_changes_only_in_post(site):
     assert runs.started == runs.answers == runs.cancelled == []
 
 
+@pytest.mark.parametrize("address, accepted", [
+    ("https://github.com/BAMresearch/bam-masterdata/issues/new", True),
+    ("https://github.com/BAMresearch/bam-masterdata/issues/new?template=x.md&title=Neu", True),
+    ("https://GitHub.com/BAMresearch/bam-masterdata/issues/new", True),
+    ("https://github.com/BAMresearch/bam-masterdata/issues", True),
+    ("https://github.com.evil.example/BAMresearch/bam-masterdata/issues/new", False),
+    ("https://user@github.com/BAMresearch/bam-masterdata/issues/new", False),
+    ("https://github.com:444/BAMresearch/bam-masterdata/issues/new", False),
+    ("https://github.com/BAMresearch/bam-masterdata/issues/../../evil/repo", False),
+    ("https://github.com/BAMresearch/bam-masterdata/issues/%2e%2e/%2e%2e/evil", False),
+    ("https://github.com/BAMresearch/bam-masterdata/issuesx", False),
+    ("https://github.com/evil/bam-masterdata/issues/new", False),
+    ("http://github.com/BAMresearch/bam-masterdata/issues/new", False),
+    ("https://github.com//BAMresearch/bam-masterdata/issues/new", False),
+    ("https://github.com/BAMresearch/bam-masterdata/issues/new\\@evil.example", False),
+])
+def test_the_new_issue_link_goes_only_to_the_issues_of_bam_masterdata(site, address, accepted):
+    app, c, token, runs, root = site
+    runs.waiting(kit.NEW, stop("senden", 8, data={"issue": "i", "mail": "m", "url": address}))
+    html = page(c, app)
+    assert ("Neues Issue öffnen" in html) is accepted
+    if not accepted:
+        assert "führt nicht zu den Issues von bam-masterdata" in html and "notiz-vorsicht" in html
+        assert f'href="{address}"' not in html
+
+
+def test_at_most_ten_event_streams_per_project(site):
+    from bam_app.web import views_projekt
+    app, c, token, runs, root = site
+    runs.working(kit.NEW)
+    slots = [views_projekt._take_slot(app, kit.NEW) for _ in range(views_projekt.MAX_STREAMS)]
+    assert all(slots)
+    r = c.get(url(app, "/projekt/neu/ereignisse"))
+    assert r.status_code == 429 and "sehr vielen Fenstern" in r.text and runs.subscribed == []
+    assert views_projekt._take_slot(app, "synthese") is not None                  # per project
+    slots[0].release()
+    slots[0].release()                                                             # given back once only
+    assert app.state.stream_counts[kit.NEW] == views_projekt.MAX_STREAMS - 1
+    app.state.stopping = True                                                      # the stream ends at once
+    assert c.get(url(app, "/projekt/neu/ereignisse")).status_code == 200
+    assert app.state.stream_counts[kit.NEW] == views_projekt.MAX_STREAMS - 1       # its place was given back
+
+
+def test_the_demonstration_mode_says_so_on_every_page_and_that_openbis_is_real(root, tmp_path):
+    from web_kit import signed_in
+    kit.new_project(root)
+    app, c, token = signed_in(workspace=root, replay=tmp_path / "abspielen", offline=True)
+    runs = FakeRuns(root)
+    app.state.runs = runs
+    for path in ("/", "/ki", "/muster", "/neues-projekt", "/projekt/neu", "/gibt-es-nicht"):
+        assert "Vorführmodus: Die Ergebnisse sind vorbereitet, es arbeitet kein KI-Anbieter." in c.get(url(app, path)).text, path
+    assert "Die Anmeldung und das Anlegen sind echt." not in c.get(url(app, "/projekt/neu")).text
+    runs.waiting(kit.NEW, stop("openbis", 3, data={"instance": "https://x"}))
+    assert "Die Anmeldung und das Anlegen sind echt." in c.get(url(app, "/projekt/neu")).text
+    runs.waiting(kit.NEW, stop("openbis", 4, data={"instance": "https://x", "confirm": True, "plan": "p"}))
+    assert "Die Anmeldung und das Anlegen sind echt." in c.get(url(app, "/projekt/neu")).text
+    plain, c2, _ = signed_in(workspace=root)
+    assert "Vorführmodus" not in c2.get(url(plain, "/")).text
+
+
 # --- one walk with a real worker -----------------------------------------------------------------------------------------
 
 def test_a_real_run_goes_from_go_on_through_the_first_questions_to_the_next_stop(root, tmp_path, monkeypatch):
@@ -781,7 +891,8 @@ def test_a_real_run_goes_from_go_on_through_the_first_questions_to_the_next_stop
         frame = c.get(frame_src(html))
         assert frame.status_code == 200 and frame.headers["content-security-policy"] == security.SANDBOX_CSP
         assert "bam-review" in frame.text
-        post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja")
+        stamp = re.search(r'data-lauf="([^"]*)"', html).group(1)
+        post(c, app, token, "/projekt/neu/abbrechen", bestaetigt="ja", lauf=stamp)
         html = until(lambda h: "Abgebrochen" in h)
         assert c.get(frame_src(html) or "/r/" + "x" * 30).status_code == 404
         assert not (root / "projects" / kit.NEW / ".lock").exists()

@@ -121,7 +121,7 @@ class Watch:
 
 
 def no_horizontal_scroll(page) -> bool:
-    return page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    return page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
 
 
 def human_click(locator, page) -> None:
@@ -156,18 +156,41 @@ def test_a_walk_through_the_app_in_edge(browser, server):
     # the checkpoint: the review page in its frame under /r/, it reports its height and hands over the answer
     frame_element = page.wait_for_selector("iframe#pruefseite", timeout=90_000)
     assert frame_element.get_attribute("src").startswith("/r/") and prefix not in frame_element.get_attribute("src")
-    page.wait_for_function(f"document.getElementById('pruefseite').getBoundingClientRect().height > {FRAME_START + 50}",
-                           timeout=30_000)
+    # predicates are functions, never strings: a string is evaluated with eval, which the app's CSP forbids
+    page.wait_for_function("(least) => document.getElementById('pruefseite').getBoundingClientRect().height > least",
+                           arg=FRAME_START + 50, timeout=30_000)
+    proposal = page.locator("#antwort-anzeige-text")
+    field = page.locator("#feld-antwort-text")
+
+    # a message from inside the frame (a model wrote that page) never writes the answer field
+    own = "Bitte Abschnitt 3 ändern"
+    field.fill(own)
+    inner = next(f for f in page.frames if "/r/" in f.url)
+    inner.evaluate("() => parent.postMessage({source: 'bam-review', type: 'answer', text: 'Gefälscht: A freigegeben'}, '*')")
+    page.wait_for_function("() => document.getElementById('antwort-anzeige-text').textContent.includes('Gefälscht')",
+                           timeout=10_000)
+    assert field.input_value() == own and "Gefälscht: A freigegeben" in proposal.inner_text()
+
+    # the frame's real button: a proposal; the page's own button takes it over (asking once, the field has own text)
     frame = page.frame_locator("iframe#pruefseite")
     oks = frame.locator("button.ok")
     assert oks.count() > 0
     for i in range(oks.count()):
         oks.nth(i).click()
     frame.locator("button[data-copy]").click()
-    page.wait_for_function("document.getElementById('feld-antwort-text').value.trim().length > 0", timeout=10_000)
-    assert "A freigegeben" in page.locator("#feld-antwort-text").input_value()
-    assert "A freigegeben" in page.locator("#antwort-anzeige-text").inner_text()
-    assert page.evaluate("document.activeElement.id") != "feld-antwort-text"        # the arrival moves no focus
+    page.wait_for_function("() => /^A freigegeben/.test(document.getElementById('antwort-anzeige-text').textContent.trim())",
+                           timeout=10_000)
+    assert field.input_value() == own
+    assert page.evaluate("() => document.activeElement.id") != "feld-antwort-text"   # the arrival moves no focus
+    take = page.locator("#vorschlag-uebernehmen")
+    human_click(take, page)
+    assert take.inner_text() == "Eigenen Text ersetzen?" and field.input_value() == own
+    take.click()
+    assert field.input_value().startswith("A freigegeben")
+    tick = page.locator("#feld-freigeben")
+    tick.scroll_into_view_if_needed()
+    page.wait_for_timeout(300)
+    tick.check()                                                                     # the approval is the person's tick
     before = len(posts)
     human_click(page.get_by_role("button", name="Antwort senden"), page)          # ONE click sends it
     page.wait_for_selector("text=Bei openBIS anmelden", timeout=90_000)

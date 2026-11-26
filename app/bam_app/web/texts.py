@@ -34,6 +34,8 @@ TEXTS: dict[str, str] = {
     "error.408": "Die Eingabe kam nicht rechtzeitig an. Bitte versuchen Sie es noch einmal.",
     "error.413":"Die Eingabe ist zu groß.",
     "error.421": "Diese Adresse ist für die App nicht vorgesehen. Bitte öffnen Sie sie über die Startdatei.",
+    "error.429": "Dieses Projekt ist in sehr vielen Fenstern offen. Dieses Fenster aktualisiert sich nicht von selbst; "
+                 "bitte schließen Sie Fenster, die Sie nicht brauchen.",
     "error.500": "Es ist ein unerwarteter Fehler aufgetreten. Die Einzelheiten stehen in der Protokolldatei der App.",
     "error.other": "Die Anfrage war nicht erfolgreich.",
     "error.id": "Fehler {id}",
@@ -437,6 +439,20 @@ TEXTS: dict[str, str] = {
     "projekt.answer_label": "Ihre Antwort (Sie können sie ändern)",
     "projekt.answer_help": "Zum Beispiel „{gate} freigegeben“ oder Ihre Änderungswünsche in eigenen Worten.",
     "projekt.send_answer": "Antwort senden",
+    "projekt.approve_box": "Ich gebe Prüfpunkt {gate} frei",
+    "projekt.approve_box_help": "Nur mit diesem Häkchen gilt Ihre Antwort als Freigabe. Ohne Häkchen gehen Ihre "
+                                "Änderungswünsche an die App. Häkchen und leeres Feld: „{gate} freigegeben“.",
+    "projekt.approve_needs_tick": "Zum Freigeben setzen Sie bitte das Häkchen „Ich gebe Prüfpunkt {gate} frei“.",
+    "projekt.approve_tick_with_changes": "Das Häkchen zur Freigabe ist gesetzt, aber Ihr Text enthält Änderungswünsche. "
+                                         "Bitte entfernen Sie das Häkchen oder schreiben Sie „{gate} freigegeben“.",
+    "projekt.proposal": "Vorschlag aus der Prüfseite",
+    "projekt.proposal_waiting": "Noch keiner. Er erscheint hier, sobald Sie den Knopf am Ende der Prüfseite verwenden.",
+    "projekt.proposal_take": "Diesen Text übernehmen",
+    "projekt.proposal_replace": "Eigenen Text ersetzen?",
+    "projekt.proposal_at": "angekommen um {time}",
+    "projekt.stale_form": "Diese Seite zeigt einen früheren Stand. Bitte laden Sie sie neu und versuchen Sie es noch einmal.",
+    "projekt.demo": "Vorführmodus: Die Ergebnisse sind vorbereitet, es arbeitet kein KI-Anbieter.",
+    "projekt.demo_real": "Die Anmeldung und das Anlegen sind echt.",
     "projekt.vor_title": "Gibt es ein Vorbild?",
     "projekt.vor_text": "Diese früheren Projekte Ihres Fachbereichs haben eine freigegebene Struktur. Sie können eine davon "
                         "übernehmen oder neu entwerfen lassen.",
@@ -454,6 +470,9 @@ TEXTS: dict[str, str] = {
     "projekt.copy": "Kopieren",
     "projekt.copied": "Kopiert",
     "projekt.open_issue": "Neues Issue öffnen",
+    "projekt.issue_address_refused": "Diese Adresse führt nicht zu den Issues von bam-masterdata auf github.com. Die App "
+                                     "öffnet sie deshalb nicht. Legen Sie das Issue bitte selbst unter "
+                                     "github.com/BAMresearch/bam-masterdata/issues an.",
     "projekt.link_label": "Link des Issues",
     "projekt.link_help": "Er beginnt mit https://github.com/BAMresearch/bam-masterdata/issues/ und endet mit der Nummer.",
     "projekt.link_save": "Link speichern",

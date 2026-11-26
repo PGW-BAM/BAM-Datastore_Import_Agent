@@ -14,7 +14,7 @@ from .texts import t
 
 TEMPLATES = Path(__file__).parent / "templates"
 LOG = logging.getLogger("bam_app.web")
-KNOWN_ERRORS = (400, 401, 403, 404, 405, 408, 413, 421, 500)
+KNOWN_ERRORS = (400, 401, 403, 404, 405, 408, 413, 421, 429, 500)
 
 
 def url(app_or_request, path: str) -> str:
@@ -39,6 +39,8 @@ def make_environment(app=None) -> jinja2.Environment:
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATES), autoescape=True, undefined=jinja2.StrictUndefined)
     env.globals["t"] = t
     env.globals["url"] = (lambda path: url(app, path)) if app is not None else (lambda path: str(path))
+    # demonstration mode (serve --replay): every page says so (base.html)
+    env.globals["demo"] = (lambda: getattr(app.state.config, "replay", None) is not None) if app is not None else (lambda: False)
     return env
 
 
