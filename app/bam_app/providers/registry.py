@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from .. import profile as profiles
 from .. import settings
+from . import models
 from .api_anthropic import DEFAULT_URL, ApiAnthropic
 from .api_openai import MISTRAL, ApiOpenAI
 from .base import Probe, Provider
@@ -94,9 +95,33 @@ def _check_address(url: str | None) -> None:
         raise ValueError(UNSAFE.format(shown=shown(url)))
 
 
+VIBE_KEY_NAME = "VIBE_MISTRAL_API_KEY"     # where the key for Vibe is kept (key store or environment), see make()
+
+
+def with_personal_models(provider_id: str, cfg: dict, overrides: dict | None) -> dict | None:
+    """overrides (llm.models of the division profile) with the person's own models ([<provider>.models] of the settings)
+    underneath: tier by tier the profile wins, the personal model applies where the profile names none. Only the API
+    providers have personal models. The dictionary that was handed in is not changed. Entries that are not a tier with a
+    valid model name are left out (the settings reader does that already; a dictionary built by hand may not)."""
+    if provider_id not in settings.MODEL_SECTIONS:
+        return overrides
+    own = _section(cfg, provider_id).get("models")
+    personal = {t: v.strip() for t, v in own.items() if t in models.TIERS and isinstance(v, str)
+                and models.MODEL_NAME.fullmatch(v.strip())} if isinstance(own, dict) else {}
+    if not personal:
+        return overrides
+    merged = dict(overrides) if isinstance(overrides, dict) else {}
+    profile = merged.get(provider_id)
+    profile = profile if isinstance(profile, dict) else {}
+    merged[provider_id] = {**personal, **{t: v for t, v in profile.items() if v is not None}}
+    return merged
+
+
 def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: str | None = None) -> Provider:
-    """overrides: llm.models of the division profile. base_url: the address endpoint() decided on (else the person's
-    own or the default). Only constructs: nothing is started or contacted."""
+    """overrides: llm.models of the division profile; the person's own models from the settings apply where it names
+    none (see with_personal_models). base_url: the address endpoint() decided on (else the person's own or the default).
+    Only constructs: nothing is started or contacted."""
+    overrides = with_personal_models(provider_id, cfg, overrides)
     personal = (cfg.get("personal_account", True) if isinstance(cfg, dict) else True) is not False
     # the variables the app's own API keys come from (as the settings name them) must not reach a command-line program
     drop = tuple(n for n in (_text(_section(cfg, p), "key_env") for p in ("api_anthropic", "api_openai")) if n)
@@ -104,7 +129,8 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
         return ClaudeCli(overrides=overrides, personal_account=personal, isolate=_section(cfg, "claude_cli").get("isolate") is True,
                          drop_env=drop)
     if provider_id == "vibe_cli":
-        return VibeCli(overrides=overrides, personal_account=personal, drop_env=drop)
+        own_key = settings.api_key(VIBE_KEY_NAME) if _section(cfg, "vibe_cli").get("own_key") is True else None
+        return VibeCli(overrides=overrides, personal_account=personal, drop_env=drop, api_key=own_key)
     if provider_id == "api_anthropic":
         own = _section(cfg, "api_anthropic")
         key_env = _text(own, "key_env", "ANTHROPIC_API_KEY")

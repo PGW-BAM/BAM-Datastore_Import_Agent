@@ -23,13 +23,34 @@ def no_real_standard_clone(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "STANDARD_CLONE", tmp_path / "kein-standard")
 
 
+@pytest.fixture
+def keys(monkeypatch) -> dict:
+    """The key store of a test: one dict in memory behind all three hooks (read, write, delete), empty at the start.
+    A test puts a key in with keys[name] = value (or settings.store_key) and reads what was stored from the dict."""
+    from bam_app import settings
+    store: dict = {}
+
+    def delete(name):
+        store.pop(name, None)
+        return ""
+
+    def put(name, value):
+        store[name] = value
+        return ""
+
+    monkeypatch.setattr(settings, "_keyring", lambda name: store.get(name))
+    monkeypatch.setattr(settings, "_keyring_set", put)
+    monkeypatch.setattr(settings, "_keyring_delete", delete)
+    return store
+
+
 @pytest.fixture(autouse=True)
-def no_real_settings_or_keys(tmp_path, monkeypatch):
+def no_real_settings_or_keys(tmp_path, monkeypatch, keys):
     """The person's own settings file and key store must never change what a test sees. A test that needs a settings
-    file writes it to the path below; a test that needs a key replaces settings._keyring or sets an environment variable."""
+    file writes it to the path below; a test that needs a key uses the keys fixture (or replaces settings._keyring itself,
+    or sets an environment variable). Nothing a test does reaches the real key store: all three hooks are in memory."""
     from bam_app import settings
     monkeypatch.setattr(settings, "FILE", tmp_path / "kein-bam_app" / "config.toml")
-    monkeypatch.setattr(settings, "_keyring", lambda name: None)
 
 
 @pytest.fixture

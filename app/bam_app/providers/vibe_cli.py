@@ -62,12 +62,27 @@ class VibeCli:
     id = "vibe_cli"
 
     def __init__(self, overrides: dict | None = None, personal_account: bool = True, command: list[str] | None = None,
-                 grace: int = 30, drop_env: tuple[str, ...] = ()):
+                 grace: int = 30, drop_env: tuple[str, ...] = (), api_key: str | None = None):
         self.drop_env = tuple(drop_env)     # variables the app takes its own API keys from: never handed to Vibe
         self.overrides = overrides
         self.personal_account = personal_account
         self.command = command
         self.grace = grace          # seconds on top of Vibe's own --time-limit before the app stops the process
+        self._api_key = api_key or None     # the app's own key for Vibe: only in the environment of its process; never logged or shown
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__}>"
+
+    @property
+    def has_key(self) -> bool:
+        """Whether the adapter hands Vibe a key of its own."""
+        return bool(self._api_key)
+
+    def _clean(self, text):
+        """text without the adapter's own key, should the program have echoed it."""
+        if self._api_key and isinstance(text, str):
+            return text.replace(self._api_key, "***")
+        return text
 
     def _cmd(self) -> list[str] | None:
         if self.command is not None:
@@ -78,6 +93,8 @@ class VibeCli:
     def _env(self) -> dict:
         env = scrub_env(dict(os.environ), self.personal_account, KEY_VARS, KEEP, self.drop_env)
         env["PYTHONIOENCODING"] = "utf-8"
+        if self._api_key:          # after scrub_env, so that neither personal_account nor drop_env removes it
+            env["MISTRAL_API_KEY"] = self._api_key
         return env
 
     def probe(self) -> Probe:
@@ -87,7 +104,7 @@ class VibeCli:
             folder = Path(tempfile.mkdtemp(prefix="bam_probe_"))
             return self._probe(folder)
         except Exception as e:      # noqa: BLE001 - a probe never raises
-            return Probe(False, "nicht prüfbar", f"Vibe ließ sich nicht prüfen: {e}")
+            return Probe(False, "nicht prüfbar", f"Vibe ließ sich nicht prüfen: {self._clean(str(e))}")
         finally:
             if folder is not None:
                 remove_tree(folder)
@@ -140,14 +157,14 @@ class VibeCli:
         if proc.too_much:
             return RunResult(False, ProviderError.OTHER, "Das Programm hat zu viel ausgegeben und wurde beendet.")
         if proc.code is None:
-            return RunResult(False, ProviderError.OTHER, f"Vibe ließ sich nicht starten: {proc.stderr.strip()[:400]}")
+            return RunResult(False, ProviderError.OTHER, f"Vibe ließ sich nicht starten: {self._clean(proc.stderr).strip()[:400]}")
         try:
-            log = write_log(task, proc.stdout)
+            log = write_log(task, self._clean(proc.stdout))
         except OSError:
             log = None
         export = _read_report(logdir)
         if export is None:
-            head = (proc.stderr or proc.stdout).strip()[:400]
+            head = self._clean(proc.stderr or proc.stdout).strip()[:400]
             return RunResult(False, ProviderError.OTHER, f"Vibe hat ohne Bericht aufgehört (Exit-Code {proc.code}): {head}")
         cost = as_cost(export.get("cost_usd"))
         if proc.code == 0 and export.get("outcome") == "finished":
@@ -156,7 +173,7 @@ class VibeCli:
         error = export.get("error")
         text = error.get("message") if isinstance(error, dict) else None
         message = (text if isinstance(text, str) else "") or proc.stderr.strip()
-        message = message[:400]
+        message = self._clean(message)[:400]
         if proc.code == 3:
             kind = ProviderError.TIMEOUT if "time" in reason else ProviderError.LIMIT
             return RunResult(False, kind, f"Vibe hat eine Grenze erreicht ({reason or 'ohne Angabe'}).", cost, log)

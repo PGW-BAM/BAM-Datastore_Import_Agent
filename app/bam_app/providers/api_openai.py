@@ -13,6 +13,7 @@ environment and send a person's OpenAI key to Mistral or an internal host.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -21,7 +22,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from . import file_tools, models
-from .base import Probe, ProviderError, RunResult, Task, hidden_env, write_log
+from .base import Probe, ProviderError, RunResult, Task, as_cost, hidden_env, write_log
 
 try:
     import openai
@@ -30,6 +31,8 @@ except ImportError:  # the package is only needed when this provider is used
 
 MISTRAL = "https://api.mistral.ai/v1"
 ENV_NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID")   # never taken from the environment
+MAX_MODELS = 2000           # ids of the model list that list_models() returns
+MAX_LISTED = 100_000        # entries of the list that are looked at
 PROBE_TIMEOUT = 20          # seconds; the SDK's own default would wait for minutes (and retry)
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
@@ -187,6 +190,25 @@ class ApiOpenAI:
                                                     "Im Fachbereichsprofil unter llm.models eintragen.")
         return Probe(True, "bereit", where)
 
+    def list_models(self) -> tuple[list[str], str]:
+        """(the ids the endpoint's model list names, ""), or ([], a German sentence) when it cannot be asked or names none.
+        Sorted, at most MAX_MODELS, only ids that are valid model names. Asked as the probe asks (same client, 20 seconds,
+        no retries); the text of an exception is never passed on, only its class."""
+        if openai is None:
+            return [], INSTALL
+        if self._missing_key():
+            return [], self._key_text()
+        where = _origin(self.base_url)
+        try:
+            listing = self._options(timeout=PROBE_TIMEOUT, max_retries=0).models.list()
+            found = {i for i in (getattr(m, "id", None) for m in itertools.islice(getattr(listing, "data", None) or [], MAX_LISTED))
+                     if isinstance(i, str) and models.MODEL_NAME.fullmatch(i)}
+        except Exception as e:      # noqa: BLE001 - the text of an SDK exception may hold the key
+            return [], f"Die Modellliste von {where} ließ sich nicht abfragen ({type(e).__name__})."
+        if not found:
+            return [], f"{where} nennt keine verwendbaren Modelle."
+        return sorted(found)[:MAX_MODELS], ""
+
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
         if openai is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, INSTALL)
@@ -200,18 +222,25 @@ class ApiOpenAI:
             return RunResult(False, ProviderError.OTHER, f"Die Modelltabelle ließ sich nicht verwenden ({type(e).__name__}).")
         if model is None:
             return RunResult(False, ProviderError.OTHER, "Für diese Stufe ist kein Modell festgelegt.")
-        state = {"in": 0, "out": 0, "last_in": 0, "calls": [], "ignored": []}
+        # reported: the sum of the costs the endpoint named (only for a model without a price, see _reported_cost);
+        # rin/rout: the tokens of those turns; plain: the turns that were billed without a figure of the endpoint
+        state = {"in": 0, "out": 0, "last_in": 0, "calls": [], "ignored": [], "reported": 0.0, "rin": 0, "rout": 0, "plain": 0,
+                 "turns": 0}
         log = task.workdir / "anbieter.json"
 
         def bound() -> float:
-            """The cost for the limit: without a price of the model, the highest price of the table."""
-            return models.cost_bound(model, state["in"], state["out"], self.table)
+            """The cost for the limit: the figures of the endpoint where it named them (model without a price), and for
+            the rest the price of the model or, without one, the highest price of the table."""
+            return state["reported"] + models.cost_bound(model, state["in"] - state["rin"], state["out"] - state["rout"], self.table)
 
         def done(ok: bool, error: ProviderError | None = None, message: str = "") -> RunResult:
-            cost = models.cost(model, state["in"], state["out"], self.table)
+            by_provider = state["turns"] > 0 and state["plain"] == 0
+            cost = round(state["reported"], 6) if by_provider else models.cost(model, state["in"], state["out"], self.table)
             entry = {"model": model, "base_url": _origin(self.base_url), "input_tokens": state["in"],
                      "output_tokens": state["out"], "cost_usd": cost, "calls": state["calls"], "message": message}
-            if cost is None:
+            if by_provider:
+                entry["kosten"] = "laut Anbieter"
+            elif cost is None:
                 entry["hinweis"] = (f"Kein Preis für {model}. Für die Kostengrenze gilt der höchste Preis der Tabelle; "
                                     "die Kosten selbst sind unbekannt.")
             if state["ignored"]:
@@ -220,13 +249,20 @@ class ApiOpenAI:
                 path = write_log(task, json.dumps(entry, ensure_ascii=False, indent=1))
             except Exception:       # noqa: BLE001 - the log is a convenience; its failure must not hide the result
                 path = None
-            return RunResult(ok, error, message, cost, path or (log if log.is_file() else None))
+            return RunResult(ok, error, message, cost, path or (log if log.is_file() else None), cost_by_provider=by_provider)
 
         try:
             return self._loop(task, model, state, bound, done)
         except Exception as e:      # noqa: BLE001 - nothing escapes run(); the text of an exception is not passed on
             kind, text = self._classify(e)
             return done(False, kind, text)
+
+    def _reported_cost(self, model: str, usage) -> float | None:
+        """The cost (USD) the endpoint names in usage.cost, only for a model that has no price in the table: a number that
+        is not negative, finite and at most as_cost's bound. Anything else is None, and the turn is counted as before."""
+        if usage is None or models.cost(model, 0, 0, self.table) is not None:
+            return None
+        return as_cost(_field(usage, "cost"))
 
     def _tier_extra(self, tier: str, state: dict) -> dict:
         """The additional request fields the settings name for this tier: only ALLOWED_EXTRA, the rest is named in the log."""
@@ -267,12 +303,21 @@ class ApiOpenAI:
                     body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
                     state["in"] += state["last_in"]
                     state["out"] += _count(extra.get("max_tokens", body.get("max_tokens")))
+                    state["plain"] += 1
                 kind, text = self._classify(e)
                 return done(False, kind, text)
             usage = getattr(resp, "usage", None)
             state["last_in"] = _count(getattr(usage, "prompt_tokens", None))
             state["in"] += state["last_in"]
             state["out"] += _count(getattr(usage, "completion_tokens", None))
+            reported = self._reported_cost(model, usage)
+            if reported is None:
+                state["plain"] += 1
+            else:
+                state["reported"] += reported
+                state["rin"] += state["last_in"]
+                state["rout"] += _count(getattr(usage, "completion_tokens", None))
+                state["turns"] += 1
             choices = getattr(resp, "choices", None)
             if not isinstance(choices, (list, tuple)) or not choices:
                 return done(False, ProviderError.OTHER, "Die Antwort der API enthielt keine Auswahl.")

@@ -89,7 +89,7 @@ def _try(try_id: str, cfg: dict) -> int:
     if not wrote:
         print(f"{try_id}: der Lauf endete ohne Fehler, aber out/wort.txt wurde nicht geschrieben.")
         return 1
-    cost = "Kosten unbekannt" if r.cost is None else f"Kosten etwa {r.cost:.2f} USD"
+    cost = "Kosten unbekannt" if r.cost is None else f"Kosten etwa {r.cost:.2f} USD" + (" laut Anbieter" if r.cost_by_provider else "")
     print(f"{try_id}: besteht den Probelauf ({cost})")
     return 0
 

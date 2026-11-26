@@ -60,6 +60,7 @@ class RunResult:
     message: str = ""
     cost: float | None = None  # USD; None = unknown (e.g. a subscription login)
     log: Path | None = None
+    cost_by_provider: bool = False  # `cost` is the figure the endpoint itself reported ("laut Anbieter"), not an estimate
 
 
 @dataclass

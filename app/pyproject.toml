@@ -3,7 +3,7 @@ name = "bam-app"
 version = "0.1.0"
 description = "Local app that guides a lab workflow into an openBIS structure in the BAM Data Store"
 requires-python = ">=3.11"
-dependencies = ["pyyaml>=6", "jsonschema>=4.20"]
+dependencies = ["pyyaml>=6", "jsonschema>=4.20", "tomli-w>=1.0"]
 
 [project.optional-dependencies]
 openbis = ["pybis==1.37.4"]

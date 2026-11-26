@@ -89,6 +89,7 @@ class TaskResult:
     runs: int = 0
     cost: float = 0.0
     cost_unknown: bool = False      # a run reported no cost: `cost` is only the known part
+    cost_by_provider: bool = False  # `cost` holds figures the endpoint itself named ("laut Anbieter"), not only estimates
     workdirs: list[Path] = field(default_factory=list)
 
 
@@ -362,6 +363,7 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
     res.workdirs.append(work)
     res.cost += r.cost or 0.0
     res.cost_unknown = res.cost_unknown or r.cost is None
+    res.cost_by_provider = res.cost_by_provider or (r.cost is not None and r.cost_by_provider)
     if _is_link(work) or not work.is_dir():      # the work folder itself was replaced or removed: nothing in it counts
         if _is_link(work):
             _remove_link(work)
