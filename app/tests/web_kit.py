@@ -40,7 +40,7 @@ def _prefixing_client_class():
 
         def request(self, method, url, *args, **kwargs):
             prefix = self.app.state.prefix
-            if isinstance(url, str) and url.startswith("/") and not url.startswith(("/enter", "/launch", "/static/", prefix + "/")):
+            if isinstance(url, str) and url.startswith("/") and not url.startswith(("/enter", "/launch", "/static/", "/r/", prefix + "/")):
                 url = prefix + url
             return super().request(method, url, *args, **kwargs)
 

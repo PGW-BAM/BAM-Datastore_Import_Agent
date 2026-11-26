@@ -5,9 +5,26 @@
 {% set heading = t("start.heading") %}
 {% block title %}{{ t("start.title") }} - {{ t("app.name") }}{% endblock %}
 {% block band %}
-  {% if workspace %}<p class="meta">{{ t("start.workspace", path=workspace) }}</p>
-  {% else %}<p class="lead">{{ t("start.no_workspace") }}</p>{% endif %}
+  <p class="lead">{{ t("start.lead") }}</p>
+  <p class="meta">{{ t("start.workspace", path=workspace) }}</p>
 {% endblock %}
 {% block main %}
-{% call ui.leer(t("start.empty_title"), t("start.placeholder")) %}{{ ui.link_knopf(t("start.to_ai"), url("/ki"), "haupt") }}{% endcall %}
+{{ ui.notizen(notes) }}
+{% if latest %}
+  {% call ui.naechster(t("start.next_title", title=latest.title), t("start.next_text", where=latest.where)) %}{{ ui.link_knopf(t("start.open"), url("/projekt/" ~ latest.name), "haupt") }}{% endcall %}
+  <section class="projekte" aria-labelledby="alle-projekte">
+    <div class="projekte-kopf">{{ ui.gruppe(t("start.group"), id="alle-projekte") }}{{ ui.link_knopf(t("start.new"), url("/neues-projekt"), "leise", klein=True) }}</div>
+    <div class="karten">
+    {% for p in projects %}
+      {% call ui.karte(p.title, id="projekt-" ~ p.name, untertitel=t("start.card_sub", name=p.name, division=p.division), marken=p.pills) %}
+      <div class="karte-text"><p>{{ p.where }}</p></div>
+      <div class="karte-aktionen">{{ ui.link_knopf(t("start.open"), url("/projekt/" ~ p.name), "leise") }}</div>
+      {% endcall %}
+    {% endfor %}
+    </div>
+  </section>
+{% else %}
+  {% call ui.leer(t("start.empty_title"), t("start.empty_text")) %}{{ ui.link_knopf(t("start.new"), url("/neues-projekt"), "haupt") }}{% endcall %}
+{% endif %}
+{% if problems %}{{ ui.notiz("hinweis", t("start.problems"), saetze=problems) }}{% endif %}
 {% endblock %}

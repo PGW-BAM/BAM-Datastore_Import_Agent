@@ -287,6 +287,9 @@ def main(argv=None, ask=input) -> int:
     v.add_argument("--workspace", dest="serve_workspace", type=Path, default=None,
                    help="Arbeitsordner (sonst der gespeicherte aus den Einstellungen)")
     v.add_argument("--no-browser", action="store_true", help="keinen Browser öffnen, die Adresse ausgeben")
+    # for demonstrations and tests only, not shown in the help: every run plays these results instead of asking an AI
+    v.add_argument("--replay", dest="serve_replay", type=Path, default=None, help=argparse.SUPPRESS)
+    v.add_argument("--offline", dest="serve_offline", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         return _doctor(a.try_id)
@@ -297,7 +300,8 @@ def main(argv=None, ask=input) -> int:
             print("Für die Oberfläche fehlen Pakete. Bitte installieren: pip install \"bam-app[web]\"")
             return 2
         try:
-            return server.serve(a.serve_workspace, open_browser=not a.no_browser)
+            return server.serve(a.serve_workspace, open_browser=not a.no_browser, replay=a.serve_replay,
+                                offline=a.serve_offline)
         except KeyboardInterrupt:
             return 130
     ws = Workspace(a.workspace)

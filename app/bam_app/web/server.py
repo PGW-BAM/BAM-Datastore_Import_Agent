@@ -33,8 +33,9 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from .. import backend, settings
 from .. import workspace as workspace_module
-from . import flash, jobs, pages, views_ki, views_muster, views_setup, views_start
+from . import flash, jobs, pages, review_docs, views_ki, views_muster, views_projekt, views_setup, views_start
 from . import security
+from .runs import Runs
 from .security import SESSION_COOKIE, Gate, SecurityMiddleware
 from .pages import error_response, make_environment, render
 
@@ -42,7 +43,7 @@ STATE_FILE = Path.home() / ".bam_app" / "server.json"
 LOG_FILE = Path.home() / ".bam_app" / "server.log"
 LOG_BYTES = 1024 * 1024
 STATIC = Path(__file__).parent / "static"
-ROUTERS = [views_start.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
+ROUTERS = [views_start.router, views_projekt.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
 IDLE_LIMIT = 600.0
 LOG = logging.getLogger("bam_app.web")
 
@@ -57,6 +58,8 @@ class Config:
     idle_limit: float = IDLE_LIMIT
     check_every: float = 5.0
     prefix: str | None = None             # the path of the session pages; None: a new random one (/s/<token>) at each start
+    replay: Path | None = None            # demonstrations and tests only (serve --replay): runs play prepared results
+    offline: bool = False                 # serve --offline: runs do not fetch the standard
 
     def __post_init__(self):
         if self.clock is None:
@@ -148,13 +151,18 @@ def _setup_state(app: FastAPI) -> None:
     state = app.state
     state.model_lists = {}
     state.flash = flash.Store()
+    state.review_docs = review_docs.Store(state.config.clock)
     state.jobs = jobs.Jobs(on_done=views_ki.remember_models(app))
     state.open_console = views_ki.open_console
     state.probe_stale = False
+    cfg = state.config
+    # the worker management of the current work folder; replay and offline come only from the command line (serve)
+    state.make_runs = lambda folder: Runs(Path(folder), replay=cfg.replay, offline=cfg.offline)
+    state.runs = state.make_runs(cfg.workspace) if cfg.workspace is not None else None
 
     def set_workspace(path) -> str:
         """Make a work folder effective at once. "" or a German sentence (refused while a run is active). A worker
-        management bound to the old folder is dropped."""
+        management bound to the old folder is replaced by one for the new folder."""
         runs = getattr(state, "runs", None)
         if runs is not None:
             try:
@@ -165,8 +173,8 @@ def _setup_state(app: FastAPI) -> None:
                 return RUNS_ACTIVE
         new = Path(path)
         state.config.workspace = new
-        if runs is not None and Path(getattr(runs, "workspace", new)) != new:
-            state.runs = None
+        if runs is None or Path(getattr(runs, "workspace", new)) != new:
+            state.runs = state.make_runs(new)
         return ""
 
     state.set_workspace = set_workspace
@@ -216,6 +224,11 @@ def _open_routes(app: FastAPI) -> None:
         response = pages.redirect(request, "/")
         response.set_cookie(SESSION_COOKIE, session, httponly=True, samesite="strict", path=pages.url(request, "/"))
         return response
+
+    @app.api_route("/r/{token}", methods=["GET", "HEAD"])
+    def review_document(token: str, request: Request):
+        """A review page for the frame of a project page (review_docs.py). Unknown, expired or no longer open: a bare 404."""
+        return views_projekt.review_document(request.app, token)
 
     @app.api_route("/static/{name:path}", methods=["GET", "HEAD"])
     def static(name: str, request: Request):
@@ -368,8 +381,10 @@ def log_config(path: Path) -> dict:
     }
 
 
-def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Callable[[str], None] | None = None) -> int:
-    """Start the server on 127.0.0.1 (or ask the running one for a new window) and wait until it ends."""
+def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Callable[[str], None] | None = None,
+          replay: Path | None = None, offline: bool = False) -> int:
+    """Start the server on 127.0.0.1 (or ask the running one for a new window) and wait until it ends.
+    replay / offline (demonstrations): every run plays the results of that folder and does not fetch the standard."""
     import uvicorn
     say = say or _say
     existing = running_instance()
@@ -386,7 +401,8 @@ def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Call
     sock.bind(("127.0.0.1", 0))                 # the port is ours from here on: no race for it
     sock.listen(64)
     port = sock.getsockname()[1]
-    config = Config(port=port, launch_key=secrets.token_urlsafe(32), server_secret=secrets.token_bytes(32), workspace=workspace)
+    config = Config(port=port, launch_key=secrets.token_urlsafe(32), server_secret=secrets.token_bytes(32), workspace=workspace,
+                    replay=Path(replay) if replay is not None else None, offline=bool(offline))
     app = create_app(config)
     server = uvicorn.Server(uvicorn.Config(
         app, log_config=log_config(LOG_FILE), access_log=False, lifespan="on", ws="none", http="h11", loop="asyncio",

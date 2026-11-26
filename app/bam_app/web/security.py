@@ -33,6 +33,9 @@ MAX_SESSIONS = 20
 OPEN_PATHS = frozenset({"/enter", "/launch"})       # everything else is a session page, below the server's random prefix
 MAX_NONCES = 200
 OPEN_PREFIXES = ("/static/",)
+# model-influenced review pages (review_docs.py): open, GET/HEAD only, and every answer there in the sandbox policy
+REVIEW_PREFIX = "/r/"
+REVIEW_PATH = re.compile(r"/r/[A-Za-z0-9_-]{20,100}")
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 SANDBOX_MARK = "x-bam-sandboxed"      # set by sandboxed_document, removed by the middleware before the answer leaves
 
@@ -310,8 +313,10 @@ class SecurityMiddleware:
     @staticmethod
     def finish_headers(message: dict, path: str) -> None:
         headers = MutableHeaders(raw=message["headers"])
-        if SANDBOX_MARK in headers:         # whatever the route set: the marker means the strict sandbox policy, nothing else
-            del headers[SANDBOX_MARK]
+        if SANDBOX_MARK in headers or path.startswith(REVIEW_PREFIX):
+            # whatever the route set: the marker, and every answer under /r/, means the strict sandbox policy, nothing else
+            if SANDBOX_MARK in headers:
+                del headers[SANDBOX_MARK]
             headers["content-security-policy"] = SANDBOX_CSP
             headers["x-frame-options"] = "SAMEORIGIN"
             headers["cache-control"] = "no-store"
@@ -342,6 +347,17 @@ class SecurityMiddleware:
                 return await self.refuse(scope, receive, send, 403)
             if site is not None and site not in ("same-origin", "none"):
                 return await self.refuse(scope, receive, send, 403)
+
+        if path.startswith(REVIEW_PREFIX):
+            # a review page: no session, no body, never the page frame of the app (it could name the prefix)
+            if method not in ("GET",):          # HEAD arrives here as GET
+                await Response("", status_code=405, headers={"allow": "GET, HEAD"})(scope, receive, send)
+                return
+            if not REVIEW_PATH.fullmatch(path):
+                await Response("", status_code=404)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
 
         is_open = path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)
         session = None

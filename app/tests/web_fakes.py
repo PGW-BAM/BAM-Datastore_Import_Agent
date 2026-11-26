@@ -4,6 +4,8 @@ starter, a desktop shortcut, and a client that remembers every response (to look
 from __future__ import annotations
 
 import json
+import queue
+import time
 
 import pytest
 
@@ -87,6 +89,101 @@ class Recorder:
             parts.append(json.dumps(list(r.headers.items())))
             parts.append(str(r.url))
         return "\n".join(parts)
+
+
+STALE = "Diese Antwort gehört zu einem früheren Stand. Bitte die Seite neu laden."
+
+
+def stop(kind: str, seq: int = 1, **fields) -> dict:
+    """A stop message in the shape of runs.RunView.stop."""
+    return {"type": "stop", "seq": seq, "kind": kind, "text": "", "gate": None, "page": None, "embedded_page": None,
+            "data": {}, "error": None, **fields}
+
+
+class FakeRuns:
+    """The methods of runs.Runs, without any process: a test sets the view of a project (waiting(), working(), ended())
+    and reads what the pages did (started, answers, cancelled). answer() checks the seq like the real one and returns
+    `refusal` when set."""
+
+    def __init__(self, workspace=None):
+        self.workspace = workspace
+        self.views: dict = {}
+        self.started: list = []
+        self.answers: list = []
+        self.cancelled: list = []
+        self.subscribed: list = []
+        self.unsubscribed: list = []
+        self.refusal = ""
+        self.start_error = None
+        self.stopped = 0
+
+    # the state a test puts in
+    def _view(self, project, **kw):
+        from bam_app.web.runs import RunView
+        base = dict(status="working", stop=None, confirm=None, says=(), events=(), code=None, text="",
+                    started=time.time(), seq=None)
+        base.update(kw)
+        self.views[project] = RunView(**base)
+        return self.views[project]
+
+    def waiting(self, project, stop_message=None, confirm=None, **kw):
+        if confirm is not None:
+            confirm = {"type": "confirm", "seq": kw.get("seq", 1), **confirm}
+            return self._view(project, status="waiting", confirm=confirm, seq=confirm["seq"], **{k: v for k, v in kw.items() if k != "seq"})
+        return self._view(project, status="waiting", stop=stop_message, seq=stop_message["seq"], **kw)
+
+    def working(self, project, **kw):
+        return self._view(project, status="working", **kw)
+
+    def ended(self, project, code=0, text="Fertig.", **kw):
+        return self._view(project, status="ended", code=code, text=text, **kw)
+
+    # the interface of runs.Runs
+    def start(self, project, provider=None):
+        if self.start_error:
+            raise ValueError(self.start_error)
+        self.started.append((project, provider))
+
+    def view(self, project):
+        return self.views.get(project)
+
+    def answer(self, project, payload, seq=None):
+        view = self.views.get(project)
+        if view is None or view.seq is None:
+            return "Im Moment wird keine Antwort erwartet."
+        if type(seq) is not int or seq != view.seq:
+            return STALE
+        if self.refusal:
+            return self.refusal
+        self.answers.append((project, dict(payload), seq))
+        self._view(project, status="working")
+        return ""
+
+    def cancel(self, project, wait=False):
+        self.cancelled.append(project)
+
+    def stop_all(self):
+        self.stopped += 1
+
+    def active(self):
+        return any(v.status != "ended" for v in self.views.values())
+
+    def subscribe(self, project):
+        q = queue.Queue()
+        self.subscribed.append((project, q))
+        return q
+
+    def unsubscribe(self, project, q):
+        self.unsubscribed.append((project, q))
+
+
+def app_with_runs(workspace, clock=None):
+    """A signed-in app on a work folder whose worker management is a FakeRuns (also after set_workspace)."""
+    app, c, token = signed_in(workspace=workspace, clock=clock or Clock())
+    runs = FakeRuns(workspace)
+    app.state.runs = runs
+    app.state.make_runs = lambda folder: runs
+    return app, c, token, runs
 
 
 def app_with_fakes(workspace=None, answers=None, clock=None):

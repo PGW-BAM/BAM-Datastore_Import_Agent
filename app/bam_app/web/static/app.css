@@ -264,6 +264,51 @@ form.inline{display:inline}
 .tabelle td{font-variant-numeric:tabular-nums}
 .tabelle tr:last-child td{border-bottom:0}
 
+/* --- the project pages ------------------------------------------------------------------------------------------- */
+.knopf-achtung{background:var(--bam-red);border-color:var(--bam-red);color:var(--paper);font-size:1.02rem;padding:.95rem 1.9rem}
+.knopf-achtung:hover{background:var(--paper);color:var(--bam-red)}
+.naechster-breit{flex-direction:column;align-items:stretch}
+.naechster-breit .naechster-text{flex:none}
+.naechster-inhalt{display:flex;flex-direction:column;gap:1.25rem;min-width:0}
+.naechster-inhalt .formular{max-width:none}
+.halt-text{display:flex;flex-direction:column;gap:.5rem;border-left:3px solid var(--gray-3);padding:.1rem 0 .1rem .9rem}
+.ende{display:flex;flex-direction:column;gap:.75rem}
+.projekt-oben{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem;margin-bottom:-1.75rem}
+.neues-leiste{display:flex;align-items:center;gap:.75rem;padding:.4rem .5rem .4rem .9rem;background:var(--cyan-tint);border-left:3px solid var(--accent)}
+.projekte{display:flex;flex-direction:column;gap:1.1rem}
+.projekte-kopf{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem 1rem}
+.projekte-kopf .gruppe-titel{flex:1 1 16rem}
+.textfeld{min-height:5.5rem;resize:vertical;line-height:1.5;max-width:none}
+.frage{display:flex;flex-direction:column;gap:.5rem;padding-bottom:1.25rem;border-bottom:1px solid var(--gray-2)}
+.frage:last-of-type{border-bottom:0}
+.vorschlag{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .6rem;font-size:.92rem;color:var(--muted)}
+.vorschlag-titel{font:500 .75rem var(--fh);letter-spacing:.08em;text-transform:uppercase;color:var(--bam-steel)}
+.vorschlag-text{color:var(--fg)}
+.kopierblock{display:flex;flex-direction:column;gap:.4rem;min-width:0}
+.kopierblock-kopf{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
+.kopierblock-titel{font:500 .8rem var(--fh);letter-spacing:.08em;text-transform:uppercase;color:var(--bam-steel)}
+.kopierblock-text{margin:0;padding:.9rem 1rem;background:var(--gray-1);border:1px solid var(--line);border-left:3px solid var(--bam-steel);
+  white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto;font-size:.85rem;line-height:1.5;user-select:text}
+.pruefrahmen{border:1px solid var(--line);background:var(--paper)}
+.pruefseite{display:block;width:100%;height:42rem;border:0}
+.antwort-anzeige{display:flex;flex-direction:column;gap:.35rem;padding:.8rem 1rem;background:var(--petrol-tint);border-left:3px solid var(--accent)}
+.antwort-anzeige-text{white-space:pre-wrap;font-family:var(--fh);color:var(--head)}
+.protokoll{margin:0;padding-left:1.4rem;display:flex;flex-direction:column;gap:.3rem;font-family:var(--m);font-size:.8rem;color:var(--fg)}
+.ereignisse{display:flex;flex-direction:column;gap:.4rem}
+.verlauf-stufe{font-size:.85rem;color:var(--muted)}
+.projekt-unten{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:2rem;align-items:start}
+.unten-block{display:flex;flex-direction:column;gap:.75rem;min-width:0}
+.formular-breit{display:flex;flex-direction:column;gap:2.75rem}
+.feld-regel{display:none;font-size:.88rem;color:var(--warning)}
+.hat-regel .eingabe:not(:placeholder-shown):invalid{border-color:var(--warning)}
+.hat-regel .eingabe:not(:placeholder-shown):invalid~.feld-regel{display:block}
+/* openBIS sign-in: the fields of the way chosen. Where :has is unknown, both stay visible. */
+.nur-token,.nur-passwort{display:flex;flex-direction:column;gap:.9rem}
+@supports selector(:has(*)){
+  .anmelde-wahl:not(:has(input[value="passwort"]:checked)) .nur-passwort{display:none}
+  .anmelde-wahl:has(input[value="passwort"]:checked) .nur-token{display:none}
+}
+
 /* the pattern page */
 .muster-liste{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr));gap:1.25rem}
 .muster-name{font-family:var(--m);font-size:.8rem;color:var(--muted)}

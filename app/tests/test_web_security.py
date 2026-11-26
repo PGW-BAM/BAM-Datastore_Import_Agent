@@ -20,7 +20,7 @@ import web_kit                                   # noqa: E402
 from web_kit import BASE, PORT, Clock, launch_headers, make_app, sign_in, url   # noqa: E402
 
 LAUNCH_KEY = "launch-key-for-tests"
-OPEN_ROUTES = {"/enter", "/launch", "/static/{name:path}"}
+OPEN_ROUTES = {"/enter", "/launch", "/static/{name:path}", "/r/{token}"}       # /r/: review pages, sandboxed (see below)
 FORM = {"content-type": "application/x-www-form-urlencoded"}
 
 
@@ -209,6 +209,54 @@ def test_open_paths_never_show_the_prefix(ctx):
     assert seen[4].status_code == 401 and seen[6].status_code == 401           # /ping is gone
     # the page under the prefix is of course allowed to know it, and it is the only place besides /enter's redirect
     assert token_part in c.get("/").text
+
+
+# --- /r/<token>: the review pages, outside the prefix and always sandboxed ---------------------------------------------
+
+def _with_cookie(c) -> dict:
+    """The session cookie sent by hand (the browser would not send it to /r/: it is scoped to the prefix)."""
+    return {"Cookie": f"{security.SESSION_COOKIE}={c.cookies.get(security.SESSION_COOKIE)}"}
+
+
+def _assert_sandboxed(r):
+    assert r.headers["content-security-policy"] == security.SANDBOX_CSP, r.request.url
+    assert r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["cache-control"] == "no-store"
+    for name, value in security.COMMON_HEADERS.items():
+        assert r.headers[name] == value
+
+
+@pytest.mark.parametrize("path", ["/r/" + "x" * 43, "/r/kurz", "/r/", "/r/a/b", "/r/" + "x" * 200, "/r/%2e%2e"])
+def test_an_unknown_review_token_is_a_bare_404_in_the_sandbox_policy(ctx, path):
+    app, c, token = ctx
+    r = web_kit.client(app).get(path)
+    assert r.status_code == 404 and 'class="kopf"' not in r.text and r.text == ""
+    _assert_sandboxed(r)
+
+
+def test_no_answer_under_r_names_the_prefix_and_a_session_cookie_changes_nothing(ctx, monkeypatch):
+    from bam_app.web import views_projekt
+    app, c, token = ctx
+    stored = app.state.review_docs.put("neu", 1, "<p>Prüfseite</p>")
+    monkeypatch.setattr(views_projekt, "_open_freigabe", lambda view: {"seq": 1})
+    part = app.state.prefix.split("/")[2]
+    plain = web_kit.client(app)
+    answers = [plain.get(f"/r/{stored}"), plain.get(f"/r/{stored}", headers=_with_cookie(c)), plain.get("/r/" + "y" * 43),
+               plain.get("/r/" + "y" * 43, headers=_with_cookie(c)), plain.head(f"/r/{stored}")]
+    assert answers[0].status_code == answers[1].status_code == 200 and answers[0].text == answers[1].text
+    assert "Prüfseite" in answers[0].text and answers[4].status_code == 200 and answers[4].text == ""
+    for r in answers:
+        _assert_sandboxed(r)
+        assert part not in r.text + "".join(f"{k}: {v}" for k, v in r.headers.items())
+        assert "set-cookie" not in r.headers
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
+def test_only_get_and_head_reach_a_review_page(ctx, method):
+    app, c, token = ctx
+    stored = app.state.review_docs.put("neu", 1, "<p>x</p>")
+    r = web_kit.client(app).request(method, f"/r/{stored}", headers={"X-CSRF": token, **_with_cookie(c)}, content=b"a=1")
+    assert r.status_code in (403, 405) and "Prüfseite" not in r.text and 'class="kopf"' not in r.text
+    _assert_sandboxed(r)
 
 
 def test_the_pages_of_the_app_and_its_links_live_below_the_prefix(ctx):

@@ -20,7 +20,7 @@ WEB = Path(__file__).resolve().parents[1] / "bam_app" / "web"
 TEMPLATES = sorted((WEB / "templates").rglob("*.html"))
 STATIC = sorted(p for p in (WEB / "static").rglob("*") if p.is_file())
 VIEWS = sorted(WEB.glob("views_*.py"))
-PARTIALS = {"_ui.html", "_ki_karten.html"}          # macros and included parts: they do not extend the base
+PARTIALS = {"_ui.html", "_ki_karten.html", "_halt.html"}         # macros and included parts: they do not extend the base
 
 
 @pytest.fixture(autouse=True)
@@ -200,13 +200,16 @@ def test_the_session_prefix_reaches_links_forms_and_redirects(tmp_path):
     assert html == '<a href="/s/abc/ki">'
 
 
+MISSING_TEXT = re.compile(r"\[(?:app|nav|ki|setup|flash|pill|muster|steps|done|start|error|frame|next|progress|projekt|neues|task)"
+                          r"\.[a-z0-9_.\-/]+\]")
+
+
 @pytest.mark.parametrize("path", ["/einrichtung/ordner", "/einrichtung/ki", "/einrichtung/fertig", "/ki", "/muster"])
 def test_every_page_has_one_emphasised_action_tokens_and_labels(tmp_path, path):
     app, c, token, runner = app_with_fakes(tmp_path)
     r = c.get(url(app, path))
     assert r.status_code == 200, r.text
-    assert not re.search(r"\[(?:app|nav|ki|setup|flash|pill|muster|steps|done|start|error|frame|next|progress)\.[a-z0-9_.]+\]",
-                         r.text), "a missing text"
+    assert not MISSING_TEXT.search(r.text), "a missing text"
     check_page(r.text)
     if path != "/muster":
         assert r.text.count("knopf-haupt") == 1, path

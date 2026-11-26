@@ -131,13 +131,27 @@ def test_set_workspace_is_refused_while_a_run_is_active(tmp_path):
     assert app.state.config.workspace == tmp_path / "alt" and not (tmp_path / "neu").exists()
 
 
-def test_set_workspace_drops_runs_of_the_old_folder(tmp_path):
+def test_set_workspace_replaces_the_runs_of_the_old_folder(tmp_path):
+    from bam_app.web.runs import Runs as RealRuns
     app, c, token, runner = app_with_fakes(tmp_path / "alt")
-    app.state.runs = Runs(tmp_path / "alt", active=False)
+    assert isinstance(app.state.runs, RealRuns) and app.state.runs.workspace == tmp_path / "alt"   # made with the folder
+    old = app.state.runs = Runs(tmp_path / "alt", active=False)
     assert app.state.set_workspace(tmp_path / "neu") == ""
-    assert app.state.runs is None and app.state.config.workspace == tmp_path / "neu"
-    app.state.runs = Runs(tmp_path / "neu", active=False)
-    assert app.state.set_workspace(tmp_path / "neu") == "" and app.state.runs is not None
+    assert app.state.runs is not old and isinstance(app.state.runs, RealRuns)
+    assert app.state.runs.workspace == tmp_path / "neu" and app.state.config.workspace == tmp_path / "neu"
+    same = app.state.runs = Runs(tmp_path / "neu", active=False)
+    assert app.state.set_workspace(tmp_path / "neu") == "" and app.state.runs is same      # the same folder: kept
+
+
+def test_replay_and_offline_come_only_from_the_configuration(tmp_path):
+    from web_kit import make_app
+    app = make_app(tmp_path, replay=tmp_path / "abspielen", offline=True)
+    assert app.state.runs.replay == tmp_path / "abspielen" and app.state.runs.offline is True
+    assert app.state.set_workspace(tmp_path / "anders") == ""
+    assert app.state.runs.replay == tmp_path / "abspielen" and app.state.runs.offline is True
+    plain = make_app(tmp_path)
+    assert plain.state.runs.replay is None and plain.state.runs.offline is False
+    assert make_app(None).state.runs is None
 
 
 def test_the_folder_dialog_is_a_job_and_its_result_fills_the_field(tmp_path):
@@ -174,6 +188,8 @@ def test_the_ki_step_is_the_ki_page_in_the_set_up_frame(tmp_path):
 def test_weiter_is_enabled_when_the_chosen_provider_is_ready(tmp_path):
     settings.save({"provider": "vibe_cli"})
     app, c, token, runner = app_with_fakes(tmp_path, {"probe_all": probe(vibe_cli=("bereit", True))})
+    assert f'href="{url(app, "/einrichtung/fertig")}">Weiter' not in c.get(url(app, "/einrichtung/ki")).text   # not checked yet
+    c.post(url(app, "/ki/pruefen") + "?zurueck=einrichtung", data={"_csrf": token}, follow_redirects=False)  # what ki.js does
     html = c.get(url(app, "/einrichtung/ki")).text
     assert f'href="{url(app, "/einrichtung/fertig")}">Weiter' in html
 

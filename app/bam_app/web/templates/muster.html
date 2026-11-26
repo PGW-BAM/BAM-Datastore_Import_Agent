@@ -31,6 +31,7 @@
   {{ ui.knopf(t("muster.btn_secondary"), "leise", type="button") }}
   {{ ui.knopf(t("muster.btn_tertiary"), "link", type="button") }}
   {{ ui.knopf(t("muster.btn_danger"), "gefahr", type="button") }}
+  {{ ui.knopf(t("projekt.create_yes"), "achtung", type="button") }}
   {{ ui.knopf(t("muster.btn_small"), "leise", type="button", klein=True) }}
   {{ ui.knopf(t("muster.btn_disabled"), "leise", type="button", disabled=True) }}
 </div>
@@ -93,8 +94,13 @@
     {{ ui.wahl_karte("modus", "vibe", t("ki.vibe_mode_vibe"), t("ki.vibe_mode_vibe_text"), checked=True, id="m-modus-vibe") }}
     {% call ui.wahl_karte("modus", "eigen", t("ki.vibe_mode_own"), t("ki.vibe_mode_own_text"), id="m-modus-eigen") %}{% endcall %}
   {% endcall %}
+  <p class="muster-name">ui.feld(…, pattern, live) · ui.textfeld(name, label, value, hilfe, placeholder)</p>
+  {{ ui.feld("kurz", t("neues.name"), value="Silber-Nano", hilfe=t("neues.name_help"), pattern="[a-z][a-z0-9_]{1,40}", live=t("neues.name_live"), id="m-kurz") }}
+  {{ ui.textfeld("antwort", t("muster.sample_question"), placeholder=t("muster.sample_suggestion"), id="m-antwort", rows=3) }}
   <div class="aktionen">{{ ui.knopf(t("muster.btn_secondary"), "leise", type="button") }}</div>
 </form>
+<p class="muster-name">ui.kopieren(titel, text, id)</p>
+{{ ui.kopieren(t("projekt.mail_text"), t("muster.sample_mail"), "m-kopieren") }}
 {% endcall %}
 
 {% call ui.abschnitt("6", t("muster.s.notices"), id="m-notizen") %}

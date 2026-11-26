@@ -57,11 +57,12 @@
 {%- endmacro %}
 
 {#- "Ihr nächster Schritt": the box around the one emphasised action. The caller gives the button (or form). -#}
-{% macro naechster(titel, text="") %}
-<section class="naechster" aria-labelledby="naechster-titel">
+{#- breit: the caller gives a whole form (questions, an answer), stacked under the title instead of beside it -#}
+{% macro naechster(titel, text="", breit=False) %}
+<section class="naechster{% if breit %} naechster-breit{% endif %}" id="naechster" aria-labelledby="naechster-titel">
   <div class="naechster-text"><span class="eyebrow">{{ t("next.label") }}</span>
     <h2 id="naechster-titel">{{ titel }}</h2>{% if text %}<p>{{ text }}</p>{% endif %}</div>
-  <div class="aktionen">{% if caller is defined %}{{ caller() }}{% endif %}</div>
+  <div class="{{ 'naechster-inhalt' if breit else 'aktionen' }}">{% if caller is defined %}{{ caller() }}{% endif %}</div>
 </section>
 {% endmacro %}
 
@@ -83,12 +84,34 @@
   {% if fehler %}<span class="feld-fehler" id="{{ id }}-fehler" role="alert">{% for s in (fehler if fehler is not string else [fehler]) %}<span>{{ s }}</span>{% endfor %}</span>{% endif %}
 {% endmacro %}
 
-{% macro feld(name, label, value="", id="", hilfe="", fehler="", type="text", autocomplete="", liste="", required=False, klasse="", inputmode="") %}
+{#- pattern + live: a rule the browser checks while the person types; live is shown (by CSS, no script) as long as the
+    field does not match it -#}
+{% macro feld(name, label, value="", id="", hilfe="", fehler="", type="text", autocomplete="", liste="", required=False, klasse="", inputmode="", pattern="", live="", placeholder="") %}
+{% set fid = id or "feld-" ~ name %}
+<div class="feld{% if fehler %} hat-fehler{% endif %}{% if live %} hat-regel{% endif %}">
+  <label class="feld-name" for="{{ fid }}">{{ label }}</label>
+  <input class="eingabe{% if klasse %} {{ klasse }}{% endif %}" type="{{ type }}" id="{{ fid }}" name="{{ name }}" value="{{ value }}"{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if liste %} list="{{ liste }}"{% endif %}{% if required %} required{% endif %}{% if inputmode %} inputmode="{{ inputmode }}"{% endif %}{% if pattern %} pattern="{{ pattern }}"{% endif %}{% if placeholder or live %} placeholder="{{ placeholder or ' ' }}"{% endif %}{{ _described(fid, hilfe, fehler) }}>
+  {% if live %}<span class="feld-regel" aria-live="polite">{{ live }}</span>{% endif %}
+  {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- a text of several lines; placeholder: a suggestion shown while the field is empty -#}
+{% macro textfeld(name, label, value="", id="", hilfe="", fehler="", placeholder="", rows=4, klasse="") %}
 {% set fid = id or "feld-" ~ name %}
 <div class="feld{% if fehler %} hat-fehler{% endif %}">
   <label class="feld-name" for="{{ fid }}">{{ label }}</label>
-  <input class="eingabe{% if klasse %} {{ klasse }}{% endif %}" type="{{ type }}" id="{{ fid }}" name="{{ name }}" value="{{ value }}"{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if liste %} list="{{ liste }}"{% endif %}{% if required %} required{% endif %}{% if inputmode %} inputmode="{{ inputmode }}"{% endif %}{{ _described(fid, hilfe, fehler) }}>
+  <textarea class="eingabe textfeld{% if klasse %} {{ klasse }}{% endif %}" id="{{ fid }}" name="{{ name }}" rows="{{ rows }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{{ _described(fid, hilfe, fehler) }}>{{ value }}</textarea>
   {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- a text to copy: selectable as it is; the button (shown by projekt.js) copies it -#}
+{% macro kopieren(titel, text, id) %}
+<div class="kopierblock">
+  <div class="kopierblock-kopf"><span class="kopierblock-titel" id="{{ id }}-titel">{{ titel }}</span>
+    <button type="button" class="knopf knopf-leise knopf-klein" data-kopieren="{{ id }}" data-kopiert="{{ t('projekt.copied') }}" hidden>{{ t("projekt.copy") }}</button></div>
+  <pre class="kopierblock-text" id="{{ id }}" tabindex="0" aria-labelledby="{{ id }}-titel">{{ text }}</pre>
 </div>
 {% endmacro %}
 
