@@ -137,7 +137,7 @@ def _make_recorder(monkeypatch, ready=True, pid="api_openai"):
         def probe(self):
             return Probe(ready, "bereit")
 
-    def make(p, cfg, overrides=None, base_url=None):
+    def make(p, cfg, overrides=None, base_url=None, **kw):
         made.append((p, base_url))
         provider = Ready()
         provider.id, provider.base_url = p, base_url

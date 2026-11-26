@@ -327,7 +327,7 @@ def test_doctor_try_without_a_temporary_folder_says_so(monkeypatch, capsys):
         def run(self, task, on_event=None):
             raise AssertionError("must not run")
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, base_url=None: Writes())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, base_url=None, **kw: Writes())
 
     def no_space(*a, **k):
         raise OSError("kein Platz")

@@ -52,7 +52,7 @@ def _doctor(try_id: str | None) -> int:
 
 def _try(try_id: str, cfg: dict) -> int:
     try:
-        provider = registry.make(try_id, cfg)
+        provider = registry.make(try_id, cfg, personal_models=True)      # no project, so no division rule: the person's own models
         state = provider.probe()
     except Exception as e:             # noqa: BLE001 - only the class: its text might name a secret
         print(f"{try_id}: konnte nicht gestartet werden ({type(e).__name__}).")
@@ -117,8 +117,17 @@ def _provider(ws: Workspace, a, division: str, prof) -> tuple[object | None, int
     if problem:
         print(problem)
         return None, 2
+    try:       # the person's own models per tier only where the division's list is not binding: the model decides where data goes
+        provider = registry.make(provider_id, cfg, profiles.model_overrides(prof), personal_models=rule.allowed is None,
+                                 **({"base_url": url} if url else {}))
+    except ValueError as e:            # the registry's own refusals are German sentences without a secret
+        print(str(e))
+        return None, 2
+    except Exception as e:             # noqa: BLE001 - only the class: its text might name a secret
+        print(f"Der KI-Anbieter {provider_id} ließ sich nicht starten ({type(e).__name__}).\n"
+              "Alle Anbieter prüfen: python -m bam_app doctor")
+        return None, 2
     try:
-        provider = registry.make(provider_id, cfg, profiles.model_overrides(prof), **({"base_url": url} if url else {}))
         state = provider.probe()
     except Exception as e:             # noqa: BLE001 - only the class: its text might name a secret
         print(f"Der KI-Anbieter {provider_id} ließ sich nicht starten ({type(e).__name__}).\n"

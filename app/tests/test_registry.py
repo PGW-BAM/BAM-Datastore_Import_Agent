@@ -203,7 +203,7 @@ class Writes:
 
 
 def test_doctor_try_runs_a_tiny_task(monkeypatch, capsys):
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Writes())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Writes())
     assert main(["doctor", "--try", "vibe_cli"]) == 0
     out = capsys.readouterr().out
     assert "besteht" in out and "0.05" in out
@@ -215,7 +215,7 @@ def test_doctor_try_runs_a_tiny_task(monkeypatch, capsys):
             Writes.seen = task.workdir
             return RunResult(ok=True)
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Lazy())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Lazy())
     assert main(["doctor", "--try", "vibe_cli"]) == 1
     assert "nicht geschrieben" in capsys.readouterr().out and not Writes.seen.exists()
 
@@ -228,7 +228,7 @@ def test_doctor_try_says_unknown_cost_and_gives_no_notice_to_an_api_provider(mon
             super().run(task)
             return RunResult(ok=True, cost=None)
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Api())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Api())
     assert main(["doctor", "--try", "api_openai"]) == 0
     out = capsys.readouterr().out
     assert "Kosten unbekannt" in out and "0.00" not in out and "vertrauliche" not in out
@@ -240,7 +240,7 @@ def test_doctor_try_reports_a_failed_run_and_a_provider_that_is_not_ready(monkey
             Writes.seen = task.workdir
             return RunResult(ok=False, error=ProviderError.LIMIT, message="Das Limit ist erreicht.")
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Fails())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Fails())
     assert main(["doctor", "--try", "vibe_cli"]) == 1
     out = capsys.readouterr().out
     assert "gescheitert" in out and "Das Limit ist erreicht." in out and not Writes.seen.exists()
@@ -249,7 +249,7 @@ def test_doctor_try_reports_a_failed_run_and_a_provider_that_is_not_ready(monkey
         def probe(self):
             return Probe(False, "nicht angemeldet", "Im Terminal anmelden")
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: NotReady())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: NotReady())
     assert main(["doctor", "--try", "vibe_cli"]) == 1
     assert "nicht angemeldet" in capsys.readouterr().out
 
@@ -260,7 +260,7 @@ def test_doctor_try_removes_its_folder_on_ctrl_c(monkeypatch, capsys):
             Writes.seen = task.workdir
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: Interrupted())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: Interrupted())
     assert main(["doctor", "--try", "vibe_cli"]) == 130
     assert "Abgebrochen." in capsys.readouterr().out and not Writes.seen.exists()
 
@@ -272,7 +272,7 @@ def test_run_refuses_a_provider_that_is_not_ready(root, monkeypatch, capsys):
         def probe(self):
             return Probe(False, "nicht angemeldet", "Im Terminal anmelden: claude auth login")
 
-    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None: NotReady())
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: NotReady())
     assert main(["--workspace", str(root), "run", "synthese", "--provider", "claude_cli", "--offline"]) == 2
     assert "claude auth login" in capsys.readouterr().out
 
@@ -291,7 +291,7 @@ def _built(monkeypatch, ready=True, pid="api_openai"):
         def probe(self):
             return Probe(ready, "bereit")
 
-    monkeypatch.setattr(registry, "make", lambda p, cfg, overrides=None, base_url=None: built.append((p, overrides)) or Ready())
+    monkeypatch.setattr(registry, "make", lambda p, cfg, overrides=None, base_url=None, **kw: built.append((p, overrides, kw)) or Ready())
     monkeypatch.setattr(entry, "_run", lambda ws, a, refresh, ask, provider: 0)
     return built
 
@@ -304,6 +304,42 @@ def test_run_refuses_a_provider_the_division_does_not_allow_before_anything_is_b
     assert "lässt den KI-Anbieter „claude_cli“ nicht zu" in out and "Erlaubt: vibe_cli, api_openai" in out and built == []
     assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 0
     assert built[0][0] == "api_openai"
+
+
+def test_personal_models_apply_only_where_the_division_list_is_not_binding(root, monkeypatch, capsys):
+    """A person's own models per tier must not go around a binding division list (the model decides where data goes)."""
+    built = _built(monkeypatch)
+    assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 0
+    assert built[-1][2].get("personal_models") is True            # no profile: the person decides
+    _profile(root, allowed=["api_openai"], binding=False)
+    assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 0
+    assert built[-1][2].get("personal_models") is True            # a recommendation only
+    _profile(root, allowed=["api_openai"], binding=True)
+    assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 0
+    assert built[-1][2].get("personal_models") is False           # binding: only the profile's models or the table
+
+
+def test_run_shows_the_sentence_when_the_settings_do_not_fit(root, monkeypatch, capsys):
+    def make(p, cfg, overrides=None, base_url=None, **kw):
+        raise ValueError("Der Schlüsselname REQUESTY_API_KEY gehört zu Requesty.")
+
+    monkeypatch.setattr(registry, "make", make)
+    assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 2
+    assert "gehört zu Requesty" in capsys.readouterr().out
+
+
+def test_doctor_try_uses_the_persons_models(monkeypatch, capsys):
+    seen = {}
+
+    class NotReady:
+        id = "api_openai"
+
+        def probe(self):
+            return Probe(False, "nicht angemeldet", "")
+
+    monkeypatch.setattr(registry, "make", lambda pid, cfg, overrides=None, **kw: seen.update(kw) or NotReady())
+    assert main(["doctor", "--try", "api_openai"]) == 1
+    assert seen.get("personal_models") is True
 
 
 def test_run_refuses_when_the_rule_cannot_be_determined(root, monkeypatch, capsys):
@@ -333,7 +369,7 @@ def test_the_profile_default_and_models_are_used_when_allowed(root, monkeypatch,
     _profile(root, default="vibe_cli", models={"vibe_cli": {"schwer": "x"}})
     built = _built(monkeypatch, pid="vibe_cli")
     assert main(["--workspace", str(root), "run", "synthese", "--offline"]) == 0
-    assert built == [("vibe_cli", {"vibe_cli": {"schwer": "x"}})]
+    assert [b[:2] for b in built] == [("vibe_cli", {"vibe_cli": {"schwer": "x"}})]
     assert "nicht für vertrauliche Inhalte" in capsys.readouterr().out
 
 
@@ -349,7 +385,7 @@ def test_run_says_why_a_provider_is_not_ready_and_never_raises(root, monkeypatch
     assert main(["--workspace", str(root), "run", "synthese", "--provider", "api_openai", "--offline"]) == 2
     assert "nicht bereit" in capsys.readouterr().out
 
-    def boom(pid, cfg, overrides=None, base_url=None):
+    def boom(pid, cfg, overrides=None, base_url=None, **kw):
         raise RuntimeError("sk-geheim")
 
     monkeypatch.setattr(registry, "make", boom)
