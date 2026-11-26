@@ -53,6 +53,17 @@ def test_opening_the_page_starts_nothing_and_asks_its_script_for_a_check(tmp_pat
     assert runner.actions() == [] and "/static/ki.js" in c.get(url(app, "/einrichtung/ki")).text
 
 
+def test_the_forms_work_as_a_real_browser_sends_them(tmp_path, keys):
+    """Chromium: Origin "null" (no-referrer), Sec-Fetch-Site same-origin, mode navigate; the script's fetch() sends its own origin."""
+    import web_kit
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    r = c.post(url(app, "/ki/schluessel/mistral"), data={"_csrf": token, "api_key": "sk-browser-0123456789"},
+               headers=web_kit.browser_form_headers(app), follow_redirects=False)
+    assert r.status_code == 303 and keys == {"MISTRAL_API_KEY": "sk-browser-0123456789"}
+    r = c.post(url(app, "/ki/pruefen"), headers={**web_kit.browser_script_headers(app), "X-CSRF": token}, follow_redirects=False)
+    assert r.status_code == 303
+
+
 def test_a_check_by_post_shows_all_six_choices_in_two_groups_and_stays_fresh(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers())
     html = checked(c, app, token)

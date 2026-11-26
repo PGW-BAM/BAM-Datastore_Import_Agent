@@ -21,9 +21,17 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
   Eine neue Route ist ohne weiteres Zutun geschützt, wenn sie über `server.ROUTERS` eingebunden wird (der Router
   bekommt den Pfad vorangestellt). Die Liste der offenen Pfade steht in `security.OPEN_PATHS` und nirgends sonst.
 - **Jede Anfrage:** `Host` muss genau `127.0.0.1:<Port>` sein (421), sonst nichts anderes (auch nicht `localhost`).
-- **Jede ändernde Anfrage** (alles außer GET, HEAD, OPTIONS): `Origin` (falls vorhanden) gleich
-  `http://127.0.0.1:<Port>`, `Sec-Fetch-Site` (falls vorhanden) `same-origin` oder `none`, sonst 403; dazu das
-  Formular-Token (`_csrf` oder Kopf `X-CSRF`).
+- **Jede ändernde Anfrage** (alles außer GET, HEAD, OPTIONS), sonst 403 (`security.origin_allowed`): entweder `Origin`
+  gleich `http://127.0.0.1:<Port>` (und `Sec-Fetch-Site`, falls vorhanden, `same-origin` oder `none`), oder `Origin`
+  genau `null` **und** `Sec-Fetch-Site` genau `same-origin`; ganz ohne `Origin` nur, wenn `Sec-Fetch-Site` fehlt oder
+  `same-origin`/`none` ist. Dazu das Formular-Token (`_csrf` oder Kopf `X-CSRF`).
+  Gemessen mit Chromium (die Antworten tragen `Referrer-Policy: no-referrer`, dann ist der Origin einer Formular-
+  Navigation der Text `null`; der Testclient schickt nichts davon, `web_kit.browser_form_headers` und
+  `browser_script_headers` tun es):
+  Formular-POST: `Origin: null`, `Sec-Fetch-Site: same-origin`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`,
+  `Sec-Fetch-User: ?1`. `fetch()` eines Skripts der App: `Origin: http://127.0.0.1:<Port>`, `Sec-Fetch-Site:
+  same-origin`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Dest: empty`. `null` mit `cross-site` (abgeschotteter Rahmen,
+  `file:`-Seite), `same-site` (anderer lokaler Port) oder ohne `Sec-Fetch-Site` wird abgelehnt.
 - **Die Sitzung wird vor dem Körper geprüft**; der Körper ist auf 256 KiB begrenzt (413), jedes Warten auf Daten auf
   10 Sekunden (408). Es gibt keine Uploads.
 - **Antwortköpfe** (Content-Security-Policy, nosniff, no-referrer, X-Frame-Options, COOP/CORP, `no-store` außer unter

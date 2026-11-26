@@ -58,6 +58,19 @@ def launch_headers(nonce: str = "n" * 22, key: str = "launch-key-for-tests") -> 
     return {"X-Launch-Nonce": nonce, "X-Launch-Proof": security.launch_client_proof(key, nonce)}
 
 
+def browser_form_headers(app) -> dict:
+    """What a real Chromium sends with a form POST that navigates, measured against an echo server. The app answers every
+    page with Referrer-Policy: no-referrer, and then the Origin of a non-GET navigation is serialised as the string "null";
+    Sec-Fetch-Site says where the request really comes from."""
+    return {"Origin": "null", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-User": "?1", "Content-Type": "application/x-www-form-urlencoded"}
+
+
+def browser_script_headers(app) -> dict:
+    """What fetch() from a script of the app sends (the pulse): the own Origin and Sec-Fetch-Site: same-origin."""
+    return {"Origin": BASE, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
+
+
 def sign_in(app, c) -> str:
     """Enter with a fresh ticket (the cookie then belongs to the app's prefix); returns the form token of the new session."""
     r = c.get(f"/enter?ticket={app.state.gate.new_ticket()}", follow_redirects=False)

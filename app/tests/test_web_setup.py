@@ -62,6 +62,15 @@ def test_the_folder_page_shows_the_saved_folder(tmp_path):
     assert str(tmp_path / "Gespeichert") in c.get(url(app, "/einrichtung/ordner")).text
 
 
+def test_the_folder_form_works_as_a_real_browser_sends_it(tmp_path):
+    """Chromium: Origin "null" (no-referrer), Sec-Fetch-Site same-origin, mode navigate. The test client sends none of it."""
+    import web_kit
+    app, c, token, runner = app_with_fakes(None)
+    r = c.post(url(app, "/einrichtung/ordner"), data={"_csrf": token, "ordner": str(tmp_path / "Browser")},
+               headers=web_kit.browser_form_headers(app), follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == url(app, "/einrichtung/ki")
+
+
 def test_a_folder_is_created_saved_and_effective_at_once(tmp_path):
     app, c, token, runner = app_with_fakes(None)
     target = tmp_path / "Neu" / "Arbeitsordner"

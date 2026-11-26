@@ -850,3 +850,46 @@ def test_the_log_mask_never_breaks_logging(monkeypatch):
     monkeypatch.setattr(settings, "load", lambda *a, **k: 1 / 0)
     rec = record("Fehler %s", "etwas")
     assert security.SecretMask().filter(rec) and rec.getMessage() == "Fehler etwas"
+
+
+# --- what a real browser sends (measured with Chromium; the test client sends none of it by itself) -------------------
+
+def test_a_form_post_as_a_browser_navigates_is_accepted(ctx):
+    """Under Referrer-Policy: no-referrer the Origin of a form POST is the string "null"; Sec-Fetch-Site says same-origin."""
+    app, c, token = ctx
+    headers = web_kit.browser_form_headers(app)
+    r = c.post("/t/form", content=f"_csrf={token}&a=1".encode(), headers=headers)
+    assert r.status_code == 200 and r.text == "[('a', '1')]"
+    assert c.post("/t/form", content=b"a=1", headers=headers).status_code == 403                     # no token
+    assert client(app).post("/t/form", content=f"_csrf={token}&a=1".encode(), headers=headers).status_code == 401   # no cookie
+
+
+def test_a_script_request_as_a_browser_sends_it_is_accepted(ctx):
+    app, c, token = ctx
+    assert c.post("/puls", headers={**web_kit.browser_script_headers(app), "X-CSRF": token}).status_code == 204
+    assert c.post("/puls", headers=web_kit.browser_script_headers(app)).status_code == 403            # no token
+
+
+@pytest.mark.parametrize("name,extra", [
+    ("sandboxed frame or file: page", {"Origin": "null", "Sec-Fetch-Site": "cross-site"}),
+    ("another local port", {"Origin": "null", "Sec-Fetch-Site": "same-site"}),
+    ("null without Sec-Fetch-Site", {"Origin": "null", "Sec-Fetch-Site": None}),
+    ("null from a typed address", {"Origin": "null", "Sec-Fetch-Site": "none"}),
+    ("foreign origin, cross-site", {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}),
+    ("foreign origin claiming same-origin", {"Origin": "https://evil.example", "Sec-Fetch-Site": "same-origin"}),
+    ("own origin but cross-site", {"Origin": BASE, "Sec-Fetch-Site": "cross-site"}),
+    ("not exactly null", {"Origin": "Null", "Sec-Fetch-Site": "same-origin"}),
+])
+def test_what_other_origins_send_is_still_refused(ctx, name, extra):
+    app, c, token = ctx
+    headers = {**web_kit.browser_form_headers(app), **extra}
+    headers = {k: v for k, v in headers.items() if v is not None}
+    r = c.post("/t/form", content=f"_csrf={token}&a=1".encode(), headers=headers)
+    assert r.status_code == 403, name
+
+
+def test_no_origin_at_all_is_decided_by_cookie_and_token(ctx):
+    app, c, token = ctx
+    assert c.post("/puls", headers={"X-CSRF": token}).status_code == 204
+    assert c.post("/puls", headers={"X-CSRF": token, "Sec-Fetch-Site": "none"}).status_code == 204
+    assert c.post("/puls", headers={"X-CSRF": token, "Sec-Fetch-Site": "cross-site"}).status_code == 403

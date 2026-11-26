@@ -128,6 +128,18 @@ NEW = {"kurzname": "silber_nano", "titel": "Silber-Nanopartikel", "titel_en": "S
        "inventar": "/BAM_EQUIPMENT/TEST_EQUIPMENT_OPEN\n\n /X/Y \n"}
 
 
+def test_the_new_project_form_works_as_a_real_browser_sends_it(site):
+    """Chromium: Origin "null" (no-referrer), Sec-Fetch-Site same-origin, mode navigate. The test client sends none of it."""
+    import web_kit
+    app, c, token, runs, root = site
+    r = c.post(url(app, "/neues-projekt"), data={"_csrf": token, **NEW}, headers=web_kit.browser_form_headers(app),
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == url(app, "/projekt/silber_nano")
+    r = c.post(url(app, "/neues-projekt"), data={"_csrf": token, **NEW}, follow_redirects=False,
+               headers={**web_kit.browser_form_headers(app), "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
 def test_a_new_project_is_created_and_the_project_page_follows(site):
     app, c, token, runs, root = site
     html = c.get(url(app, "/neues-projekt")).text

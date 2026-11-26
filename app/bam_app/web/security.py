@@ -209,6 +209,20 @@ def sandboxed_document(html: str) -> Response:
     return response
 
 
+def origin_allowed(origin: str | None, site: str | None, own_origin: str) -> bool:
+    """May a request that changes something come from here? What a real browser sends (measured with Chromium):
+      form POST that navigates (the app answers with no-referrer): Origin "null", Sec-Fetch-Site same-origin
+      fetch() of a script of the app:                              Origin = own origin, Sec-Fetch-Site same-origin
+    "null" is accepted only together with Sec-Fetch-Site: same-origin, which a page cannot forge: a sandboxed frame, a file:
+    page or a data: URL send "null" with cross-site, another local port sends it with same-site. No Origin at all
+    (a program, not a browser): allowed unless Sec-Fetch-Site says otherwise; then session cookie and form token decide."""
+    if origin == "null":
+        return site == "same-origin"
+    if origin is not None and origin != own_origin:
+        return False
+    return site is None or site in ("same-origin", "none")
+
+
 def own_host(port: int) -> str:
     """The only host name of the app. localhost is not accepted: a browser may resolve it to [::1], where another process
     can hold the same port."""
@@ -342,10 +356,7 @@ class SecurityMiddleware:
 
         safe = method in SAFE_METHODS
         if not safe:
-            origin, site = headers.get("origin"), headers.get("sec-fetch-site")
-            if origin is not None and origin != f"http://{own_host(port)}":
-                return await self.refuse(scope, receive, send, 403)
-            if site is not None and site not in ("same-origin", "none"):
+            if not origin_allowed(headers.get("origin"), headers.get("sec-fetch-site"), f"http://{own_host(port)}"):
                 return await self.refuse(scope, receive, send, 403)
 
         if path.startswith(REVIEW_PREFIX):
