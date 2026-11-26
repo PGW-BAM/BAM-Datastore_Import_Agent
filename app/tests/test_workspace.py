@@ -152,6 +152,82 @@ def test_lock_names_host_and_process_and_needs_the_project(root, name):
             pass
 
 
+def test_an_interrupt_between_creating_the_lock_and_the_yield_leaves_no_lock(root, name, monkeypatch):
+    import os
+
+    ws = Workspace(root)
+    real_close = os.close
+
+    def interrupted(fd):
+        real_close(fd)
+        raise KeyboardInterrupt                      # what the worker's cancel (interrupt_main) or Ctrl+C does
+
+    monkeypatch.setattr("bam_app.workspace.os.close", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with ws.lock(name, "anna"):
+            pytest.fail("the lock must not be given")
+    monkeypatch.undo()
+    assert ws.locked_by(name) is None
+
+
+def test_a_lock_that_this_call_did_not_create_is_never_removed(root, name):
+    ws = Workspace(root)
+    with ws.lock(name, "anna"):
+        for _ in range(3):
+            with pytest.raises(Locked):
+                with ws.lock(name, "ben"):
+                    pass
+        assert ws.locked_by(name)["user"] == "anna"
+
+
+def test_a_stale_lock_is_lifted_only_when_it_is_still_the_one_that_was_offered(root, name, tmp_path):
+    import json
+    import socket
+
+    from bam_app.__main__ import _locked
+
+    ws = Workspace(root)
+    lock = Path(root) / "projects" / name / ".lock"
+
+    def write(pid, since):
+        lock.write_text(json.dumps({"user": "anna", "since": since, "pid": pid, "host": socket.gethostname(), "token": "t"}),
+                        encoding="utf-8")
+
+    from test_cli import ended_pid
+
+    gone = ended_pid()
+    write(gone, "2026-11-24T10:00:00")
+    calls = []
+
+    def work():
+        calls.append(1)
+        with ws.lock(name, "ben"):
+            return 0
+
+    # nothing changed between the offer and the answer: lifted, the work goes on
+    assert _locked(ws, name, lambda q: "ja", work) == 0 and len(calls) == 2
+
+    # another run took the lock in between (a live process): never lifted
+    write(gone, "2026-11-24T10:00:00")
+    calls.clear()
+
+    def another_run_takes_it(question):
+        write(__import__("os").getpid(), "2026-11-26T09:00:00")
+        return "ja"
+
+    assert _locked(ws, name, another_run_takes_it, work) == 3 and len(calls) == 1 and lock.exists()
+
+    # a different stale lock (same machine, another ended process): also not the one that was offered
+    write(gone, "2026-11-24T10:00:00")
+    calls.clear()
+
+    def another_stale_lock(question):
+        write(ended_pid(), "2026-11-25T09:00:00")
+        return "ja"
+
+    assert _locked(ws, name, another_stale_lock, work) == 3 and len(calls) == 1 and lock.exists()
+
+
 def test_failed_lock_write_leaves_no_lock(root, name, monkeypatch):
     ws = Workspace(root)
     monkeypatch.setattr("bam_app.workspace.os.fsync", lambda fd: (_ for _ in ()).throw(OSError("Laufwerk weg")))

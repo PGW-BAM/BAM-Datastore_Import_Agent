@@ -6,11 +6,14 @@ and talks to the server in JSON lines (UTF-8, one object per line) over its real
 Worker -> server (every text of it passes through openbis.clean once a session exists):
     {"type": "hello", "project", "pid"}
     {"type": "say", "text"}                                  what the core prints, and the notes of the flow
-    {"type": "confirm", "id", "text"}                        a yes/no question; id "consent" or "unlock"; the answer is
-                                                             {"type": "confirm", "id", "ok": true|false}
+    {"type": "confirm", "seq", "id", "text"}                 a yes/no question; id "consent" or "unlock"; the answer is
+                                                             {"type": "confirm", "seq", "id", "ok": true|false}
+    Every stop and every confirm carries "seq": 1, 2, 3 ... within this worker. An answer counts only with the seq of the
+    message the worker waits on; any other answer (an old tab, a double click) is ignored without a word.
+    The confirmation of an openBIS plan is answered {"confirm": true, "plan": stop.data["plan"]} or {"confirm": false}.
     {"type": "working"}                                      a pass of steps.advance starts
     {"type": "event", "text"}                                an event of the AI provider (at most 300 characters)
-    {"type": "stop", "kind", "text", "gate", "page", "embedded_page", "data", "error"}
+    {"type": "stop", "seq", "kind", "text", "gate", "page", "embedded_page", "data", "error"}
                                                              the answer is {"type": "answer", ...} (see ANSWERS)
     {"type": "end", "code", "text"}                          always the last message
 Server -> worker: {"type": "answer", ...} and {"type": "confirm", "id", "ok"}; closing stdin cancels (code 130).
@@ -19,6 +22,12 @@ Codes: 0 done, 1 error or refused, 2 waiting for the Data Store team or not poss
 """
 
 from __future__ import annotations
+
+import os
+
+if __name__ == "__main__":     # before anything of the app is imported: no variable of openBIS or pybis stays
+    for _key in [k for k in os.environ if "OPENBIS" in k.upper() or "PYBIS" in k.upper()]:
+        os.environ.pop(_key, None)
 
 import argparse
 import getpass
@@ -35,13 +44,15 @@ from typing import Callable
 from .. import __main__ as app_main
 from .. import backend, cli, openbis, standard, steps
 from .. import profile as profiles
+from ..providers.base import is_link
 from ..providers.fake import FakeProvider, replay
 from ..workspace import Workspace
 
 TRIES = cli.TRIES            # how often a refused answer to the same stop is asked for again
 EVENT_LIMIT = 300            # characters of a provider event
 MAX_LINE = 1024 * 1024       # bytes of a line from the server
-GRACE_SECONDS = 10           # after the input closed: the time to end properly before the process ends itself
+GRACE_SECONDS = 5            # after the input closed: the time to end properly before the process ends itself
+SAY_LIMIT = 5_000            # characters of one say text
 MODES = ("adopt", "adapt", "new")
 
 # the shape of an answer, by kind of stop (the server checks the same before it writes; see runs.Runs.answer)
@@ -50,7 +61,8 @@ ANSWERS = {
     "freigabe": '{"text": approval sentence or change request}',
     "vorprojekt": '{"pick": project name or null, "mode": "adopt"|"adapt"|"new", "note": text}',
     "senden": '{"link": link of the issue}',
-    "openbis": '{"token": ...} or {"user": ..., "password": ...} to sign in; {"confirm": true|false} to confirm',
+    "openbis": '{"token": ...} or {"user": ..., "password": ...} to sign in; {"confirm": true, "plan": ...} or '
+               '{"confirm": false} to confirm',
 }
 
 
@@ -77,12 +89,17 @@ def _jsonable(value):
     return str(value)
 
 
+def _utf8(text: str) -> str:
+    """A text that can be written as UTF-8: a lone surrogate (an NTFS file name may hold one) becomes "?"."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _cleaned(value, session):
-    """Every string of a message without the token of the session."""
+    """Every string of a message without the token of the session, and writable as UTF-8."""
     if isinstance(value, str):
-        return openbis.clean(value, session)
+        return _utf8(openbis.clean(value, session))
     if isinstance(value, dict):
-        return {k: _cleaned(v, session) for k, v in value.items()}
+        return {_utf8(k) if isinstance(k, str) else k: _cleaned(v, session) for k, v in value.items()}
     if isinstance(value, list):
         return [_cleaned(v, session) for v in value]
     return value
@@ -103,36 +120,60 @@ def _only(answer: dict, *keys: str) -> None:
         raise Refused("Die Antwort hat nicht die erwartete Form.")
 
 
+class Sequence:
+    """The numbers of the messages that wait for an answer (stops and confirms), counting up from 1 within one worker."""
+
+    def __init__(self):
+        self.last, self.lock = 0, threading.Lock()
+
+    def next(self) -> int:
+        with self.lock:
+            self.last += 1
+            return self.last
+
+
 def loop(f: steps.Flow, recv: Callable[[], dict | None], send: Callable[[dict], None],
-         login: Callable[..., openbis.Session] = openbis.login) -> int:
+         login: Callable[..., openbis.Session] = openbis.login, seq: Sequence | None = None) -> int:
     """Drive the flow like cli.loop does, over messages. recv() returns the next message of the server, None when the input
     closed; send(message) gives one to the server. login(instance, token=…) or login(instance, user=…, password=…).
-    Sends "end" last and returns its code."""
+    seq numbers the stops (shared with the confirms of the preparation). An answer counts only with the "seq" of the stop
+    the loop waits on; any other answer is ignored. Sends "end" last and returns its code."""
+    seq = seq or Sequence()
 
     def put(message: dict) -> None:
         send(_cleaned(message, f.session))
 
     def say(text: str) -> None:
-        put({"type": "say", "text": text})
+        put({"type": "say", "text": text[:SAY_LIMIT]})
 
     def event(text) -> None:
         put({"type": "event", "text": str(text)[:EVENT_LIMIT]})
 
-    def get() -> dict:
+    def put_stop(stop: steps.Stop, embedded: str | None = None, error: str | None = None) -> int:
+        number = seq.next()
+        message = _cleaned(_stop_message(stop, embedded, error, number), f.session)
+        if len(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace")) + 1 > MAX_LINE:
+            raise _GiveUp(f"Die Aufgabe hat mehr Text geliefert, als die App zeigen kann (Halt „{stop.kind}“). "
+                          "Bitte die Aufgabe noch einmal versuchen oder das Data-Store-Team fragen.")
+        send(message)
+        return number
+
+    def get(number: int) -> dict:
         while True:
             message = recv()
             if message is None:
                 raise Cancelled
-            if isinstance(message, dict) and message.get("type") == "answer":
-                return {k: v for k, v in message.items() if k != "type"}
+            if (isinstance(message, dict) and message.get("type") == "answer" and type(message.get("seq")) is int
+                    and message["seq"] == number):
+                return {k: v for k, v in message.items() if k not in ("type", "seq")}
 
     def ask(stop: steps.Stop, handle: Callable[[dict], object], embedded: str | None = None):
         """Send the stop and wait for the answer; a refused answer is told and asked for again, at most TRIES times."""
         error = None
         for _ in range(TRIES):
-            put(_stop_message(stop, embedded, error))
+            number = put_stop(stop, embedded, error)
             try:
-                return handle(get())
+                return handle(get(number))
             except Refused as e:
                 error = str(e)
         raise _GiveUp(error or "Die Antwort wurde nicht angenommen.")
@@ -146,7 +187,7 @@ def loop(f: steps.Flow, recv: Callable[[], dict | None], send: Callable[[dict], 
 
     f.ctx.on_event = event
     try:
-        return end(*_drive(f, put, say, ask, login))
+        return end(*_drive(f, put, put_stop, say, ask, login))
     except _GiveUp as e:
         return end(1, str(e))
     except (Cancelled, KeyboardInterrupt):
@@ -161,7 +202,7 @@ class _GiveUp(Exception):
     """TRIES refused answers in a row: the run ends with 1."""
 
 
-def _drive(f, put, say, ask, login) -> tuple[int, str]:
+def _drive(f, put, put_stop, say, ask, login) -> tuple[int, str]:
     while True:
         put({"type": "working"})
         stop = steps.advance(f)
@@ -170,17 +211,17 @@ def _drive(f, put, say, ask, login) -> tuple[int, str]:
         f.notes.clear()
         kind = stop.kind
         if kind == "fertig":
-            put(_stop_message(stop))
+            put_stop(stop)
             return 0, stop.text
         if kind == "fehler":
-            put(_stop_message(stop))
+            put_stop(stop)
             if stop.data.get("unexpected"):
                 say("Das ist ein Fehler der App, nicht Ihrer Eingaben. Bitte melden Sie ihn mit dieser Meldung; "
                     "der Stand des Projekts ist gespeichert.")
             return 1, stop.text
         if kind == "admin":
-            put(_stop_message(stop))
-            return 2, f"{stop.text}\nNachfrage zum Kopieren ins Issue: {stop.data.get('followup', '')}".strip()
+            put_stop(stop)
+            return 2,f"{stop.text}\nNachfrage zum Kopieren ins Issue: {stop.data.get('followup', '')}".strip()
         if kind == "fragen":
             ids = [q["id"] for q in stop.data["fragen"]]
 
@@ -197,7 +238,7 @@ def _drive(f, put, say, ask, login) -> tuple[int, str]:
             except steps.NotReady as e:
                 return 1, str(e)
         elif kind == "freigabe":
-            embedded = _embedded_page(f, stop)
+            embedded = _embedded_page(f, stop, say)
 
             def handle(answer):
                 _only(answer, "text")
@@ -257,9 +298,12 @@ def _drive(f, put, say, ask, login) -> tuple[int, str]:
                 f.session = ask(stop, handle)
             elif stop.data.get("confirm"):
                 def handle(answer):
-                    _only(answer, "confirm")
+                    _only(answer, "confirm", "plan")
                     if not isinstance(answer.get("confirm"), bool):
                         raise Refused("Bitte mit Ja oder Nein antworten.")
+                    if answer["confirm"] and answer.get("plan") != stop.data.get("plan"):
+                        raise Refused("Diese Bestätigung gehört zu einem anderen Plan. Bitte die Seite neu laden und den "
+                                      "Plan noch einmal prüfen.")
                     return answer["confirm"]
 
                 if not ask(stop, handle):
@@ -267,22 +311,28 @@ def _drive(f, put, say, ask, login) -> tuple[int, str]:
                     return 1, "Abgebrochen, nichts angelegt."
                 f.confirm_apply = stop.data["plan"]      # the confirmation is for exactly this plan
             else:                              # nothing to answer and nothing to change: never go round again
-                put(_stop_message(stop))
+                put_stop(stop)
                 return 1, stop.text
         else:                                  # a kind this loop does not know: never go round without asking
             return 1, f"Unbekannter Halt „{kind}“."
 
 
-def _stop_message(stop: steps.Stop, embedded: str | None = None, error: str | None = None) -> dict:
-    return {"type": "stop", "kind": stop.kind, "text": stop.text, "gate": stop.gate,
+def _stop_message(stop: steps.Stop, embedded: str | None = None, error: str | None = None, seq: int = 0) -> dict:
+    return {"type": "stop", "seq": seq, "kind": stop.kind, "text": stop.text, "gate": stop.gate,
             "page": str(stop.page) if stop.page else None, "embedded_page": embedded,
             "data": _jsonable(stop.data), "error": error}
 
 
-def _embedded_page(f: steps.Flow, stop: steps.Stop) -> str | None:
-    """The review page for the embedding page (iframe), next to the plain one. Without it the plain page still counts."""
+def _embedded_page(f: steps.Flow, stop: steps.Stop, say=lambda text: None) -> str | None:
+    """The review page for the embedding page (iframe), next to the plain one. Without it the plain page still counts.
+    Not written when review/, review/embedded/ or the file is a link: the project folder is a shared place."""
     view = steps.VIEW[stop.gate]
-    out = f.ctx.pdir / "review" / "embedded" / f"{view}.html"
+    review = f.ctx.pdir / "review"
+    out = review / "embedded" / f"{view}.html"
+    if any(is_link(p) for p in (review, review / "embedded", out)):
+        say("Die Prüfseite für die Anzeige im Fenster wurde nicht angelegt: Ein Ordner oder eine Datei dafür im Projekt "
+            "ist eine Verknüpfung. Die normale Prüfseite gilt weiterhin.")
+        return None
     try:
         return str(backend.render_review(f.ctx.ws.root, f.ctx.name, view, embedded=True, out=out))
     except (backend.ToolError, OSError):
@@ -366,7 +416,7 @@ class _SayOut(io.TextIOBase):
 
     def _say(self, line: str) -> None:
         session = getattr(self.flow, "session", None)
-        self.emit({"type": "say", "text": openbis.clean(line, session)})
+        self.emit({"type": "say", "text": _utf8(openbis.clean(line, session))[:SAY_LIMIT]})
 
     def hold(self) -> None:
         self.held = []
@@ -413,11 +463,11 @@ class _Input:
                     break
                 try:
                     message = json.loads(line.decode("utf-8"))
-                except ValueError:
+                except Exception:          # noqa: BLE001 - not JSON, or nested too deep: the line is ignored
                     continue
                 if isinstance(message, dict):
                     self.queue.put(message)
-        except (OSError, ValueError):
+        except Exception:                  # noqa: BLE001 - the input is gone, whatever the reason
             pass
         busy = not self.waiting          # asked before the main thread is woken: else it is "not waiting" by then
         self.queue.put(None)
@@ -448,7 +498,11 @@ class _Emitter:
         self.stream, self.lock, self.ended, self.reader = stream, threading.Lock(), False, None
 
     def __call__(self, message: dict) -> None:
-        data = json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
+        data = json.dumps(message, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+        if len(data) > MAX_LINE and isinstance(message.get("text"), str):      # a say, event or confirm that is too long
+            data = json.dumps({**message, "text": message["text"][:SAY_LIMIT]}, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+        if message.get("type") == "end" and self.reader is not None:
+            self.reader.done = True        # the server may close the input now: that is no cancellation any more
         with self.lock:
             try:
                 self.stream.write(data)
@@ -459,7 +513,8 @@ class _Emitter:
                 self.ended = True
 
 
-def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input) -> tuple[int, str]:
+def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input, seq: Sequence | None = None) -> tuple[int, str]:
+    seq = seq or Sequence()
     ws = Workspace(a.workspace)
     name = a.name
     if name not in ws.project_names():
@@ -471,12 +526,14 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input) -> tuple[i
         key = "unlock" if "Sperre aufheben" in prompt else "consent" if "Einverstanden" in prompt else "question"
         question = prompt.rstrip().removesuffix(">").rstrip()
         text = "\n".join(out.take() + [question])
-        emit({"type": "confirm", "id": key, "text": openbis.clean(text, None)})
+        number = seq.next()
+        emit({"type": "confirm", "seq": number, "id": key, "text": _utf8(openbis.clean(text, None))[:SAY_LIMIT]})
         while True:
             message = reader.recv()
             if message is None:
                 raise Cancelled
-            if message.get("type") == "confirm" and message.get("id") == key and isinstance(message.get("ok"), bool):
+            if (message.get("type") == "confirm" and message.get("id") == key and type(message.get("seq")) is int
+                    and message["seq"] == number and isinstance(message.get("ok"), bool)):
                 return "ja" if message["ok"] else "nein"
 
     division = ws.load(name)["cfg"].get("division", "")
@@ -508,7 +565,7 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input) -> tuple[i
                 flow = steps.open_flow(ws, name, provider, user=user, refresh_standard=refresh)
                 out.flow = flow
                 out.release()
-                code = loop(flow, reader.recv, emit, login=openbis.login)
+                code = loop(flow, reader.recv, emit, login=openbis.login, seq=seq)
                 result.append((code, ""))
                 return code
         finally:
@@ -521,7 +578,15 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input) -> tuple[i
     return code, "\n".join(out.take())
 
 
+def scrub_environment() -> None:
+    """No variable of openBIS or pybis (any case) stays in this process: openbis.login falls back on them, and a web
+    sign-in with a user and password must never become the sign-in of whoever owns a token in the server's environment."""
+    for key in [k for k in os.environ if "OPENBIS" in k.upper() or "PYBIS" in k.upper()]:
+        os.environ.pop(key, None)
+
+
 def main(argv=None) -> int:
+    scrub_environment()
     ap = argparse.ArgumentParser(prog="bam_app.web.worker", description="Arbeitsprozess der Weboberfläche (nicht von Hand starten)")
     ap.add_argument("--workspace", type=Path, required=True)
     ap.add_argument("--provider", choices=app_main.registry.IDS)
@@ -542,7 +607,7 @@ def main(argv=None) -> int:
     try:
         emit({"type": "hello", "project": a.name, "pid": os.getpid()})
         out.hold()
-        code, text = _prepare_and_run(a, out, emit, reader)
+        code, text = _prepare_and_run(a, out, emit, reader, Sequence())
     except (Cancelled, KeyboardInterrupt):
         code, text = 130, "Abgebrochen. Der Stand des Projekts ist gespeichert."
     except Exception as e:  # noqa: BLE001

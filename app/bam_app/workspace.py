@@ -170,20 +170,21 @@ class Workspace:
         path, token = pdir / ".lock", uuid.uuid4().hex
         body = json.dumps({"user": user, "since": datetime.now().isoformat(timespec="seconds"),
                            "host": socket.gethostname(), "pid": os.getpid(), "token": token})
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            raise Locked(self.locked_by(name) or {"user": "?", "since": ""}) from None
-        try:
-            os.write(fd, body.encode("utf-8"))
-            os.fsync(fd)
-        except BaseException:
-            os.close(fd)
-            path.unlink(missing_ok=True)     # do not leave an empty lock behind
-            raise
-        os.close(fd)
-        try:
+        created = written = False
+        try:        # from the creation of the file to the yield: an interrupt anywhere removes the file this call made
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                raise Locked(self.locked_by(name) or {"user": "?", "since": ""}) from None
+            created = True
+            try:
+                os.write(fd, body.encode("utf-8"))
+                os.fsync(fd)
+                written = True
+            finally:
+                os.close(fd)
             yield
         finally:
-            if (self.locked_by(name) or {}).get("token") == token:
+            # only a file this call created: an empty one (never written) or one that still carries our token
+            if created and (not written or (self.locked_by(name) or {}).get("token") == token):
                 path.unlink(missing_ok=True)

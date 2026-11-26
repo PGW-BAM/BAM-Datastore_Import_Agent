@@ -43,7 +43,7 @@ class Person:
         key = stop["kind"] + ("/confirm" if stop["data"].get("confirm") else "")
         self.asked[key] = self.asked.get(key, 0) + 1
         make = self.answers.get(key) or DEFAULT[key]
-        return {"type": "answer", **make(stop, self.asked[key])}
+        return {"type": "answer", "seq": stop["seq"], **make(stop, self.asked[key])}
 
     @property
     def end(self) -> dict:
@@ -57,7 +57,7 @@ DEFAULT = {
     "vorprojekt": lambda stop, n: {"pick": None, "mode": "new", "note": "anderer Ablauf"},
     "senden": lambda stop, n: {"link": steps.ISSUES + "42"},
     "openbis": lambda stop, n: {"token": TOKEN},
-    "openbis/confirm": lambda stop, n: {"confirm": True},
+    "openbis/confirm": lambda stop, n: {"confirm": True, "plan": stop["data"]["plan"]},
 }
 
 
@@ -133,7 +133,7 @@ def test_a_stop_message_has_the_agreed_shape_and_json_safe_data(root, monkeypatc
     monkeypatch.setattr(steps, "sent", lambda f, link: None)
     assert run_loop(flow, person) == 0
     stop = person.stops("senden")[0]
-    assert set(stop) == {"type", "kind", "text", "gate", "page", "embedded_page", "data", "error"}
+    assert set(stop) == {"type", "seq", "kind", "text", "gate", "page", "embedded_page", "data", "error"} and stop["seq"] == 1
     assert stop["page"] == str(Path("a") / "b.html") and stop["data"]["issue"] == "x" and stop["data"]["n"] == [1, 2]
     assert stop["error"] is None and stop["gate"] is None and stop["embedded_page"] is None
 
@@ -271,7 +271,7 @@ def test_malformed_answers_are_refused_with_an_error_and_end_after_three(root, m
     for bad in MALFORMED[kind]:
         person = Person({kind: lambda s, n, bad=bad: bad})
         advancing(monkeypatch, stop)
-        monkeypatch.setattr(worker, "_embedded_page", lambda f, s: None)
+        monkeypatch.setattr(worker, "_embedded_page", lambda f, s, say=None: None)
         assert run_loop(flow, person, login=lambda instance, **cred: pytest.fail("signed in with a malformed answer")) == 1, bad
         stops = person.stops(kind)
         assert len(stops) == 3 and stops[0]["error"] is None and all(s["error"] for s in stops[1:]), bad
@@ -502,10 +502,10 @@ def test_the_real_worker_goes_on_after_an_answer_and_offers_the_review_page(root
                 environment(tmp_path))
     try:
         p.read("fragen")
-        p.write({"type": "answer", "answers": {"ablauf": "Wir wiegen und rühren."}})
+        p.write({"type": "answer", "seq": 1, "answers": {"ablauf": "Wir wiegen und rühren."}})
         stop = p.read("freigabe")
         assert stop["gate"] == "A" and Path(stop["embedded_page"]).is_file() and Path(stop["page"]).is_file()
-        p.write({"type": "answer", "text": 5})                                # refused: the same stop again, with an error
+        p.write({"type": "answer", "seq": stop["seq"], "text": 5})                             # refused: the same stop again, with an error
         again = p.read("freigabe")
         assert again["error"] and again["gate"] == "A"
         p.proc.stdin.close()
@@ -538,9 +538,231 @@ def test_the_real_worker_asks_before_it_lifts_a_stale_lock(root, tmp_path):
     try:
         ask = p.read("confirm")
         assert ask["id"] == "unlock" and "nicht mehr aktiv" in ask["text"] and ask["text"].rstrip().endswith("(ja/nein)")
-        p.write({"type": "confirm", "id": "unlock", "ok": False})
+        p.write({"type": "confirm", "seq": ask["seq"], "id": "unlock", "ok": False})
         end = p.read("end")
         assert end["code"] == 3 and lock.exists() and p.proc.wait(timeout=30) == 3
     finally:
         p.proc.kill()
         p.proc.stderr.close()
+
+
+# --------------------------------------------------------------------------------------------
+# an answer belongs to the stop it was given for
+
+
+def senden_stop():
+    return steps.Stop("senden", "Senden.", data={"issue": "i", "mail": "m", "url": "u"})
+
+
+def test_every_stop_and_confirm_has_a_number_counting_up_from_one(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person({"senden": lambda stop, n: {"link": "kein link"} if n < 2 else {"link": steps.ISSUES + "7"}})
+    advancing(monkeypatch, senden_stop(), steps.Stop("fertig", "Fertig."))
+    real = steps.sent
+    monkeypatch.setattr(steps, "sent", lambda f, link: real(f, link) if "7" not in link else None)
+    assert run_loop(flow, person) == 0
+    assert [m["seq"] for m in person.sent if m["type"] == "stop"] == [1, 2, 3]       # a re-sent stop is a new message
+
+
+def test_an_answer_with_another_seq_is_ignored_and_the_worker_keeps_waiting(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+    advancing(monkeypatch, senden_stop(), steps.Stop("fertig", "Fertig."))
+    sent = []
+    monkeypatch.setattr(steps, "sent", lambda f, link: sent.append(link))
+    queued = [{"type": "answer", "seq": 99, "link": steps.ISSUES + "1"}, {"type": "answer", "link": steps.ISSUES + "2"},
+              {"type": "answer", "seq": "1", "link": steps.ISSUES + "3"}, {"type": "answer", "seq": True, "link": steps.ISSUES + "4"},
+              {"type": "answer", "seq": 0, "link": steps.ISSUES + "5"}, {"type": "answer", "seq": 1, "link": steps.ISSUES + "7"}]
+    assert worker.loop(flow, lambda: queued.pop(0) if queued else None, person.send) == 0
+    assert sent == [steps.ISSUES + "7"]                       # only the one with the right seq counts
+    assert len(person.stops("senden")) == 1 and person.stops("senden")[0]["error"] is None     # no refused try, no error
+
+
+def test_a_confirmation_for_another_plan_is_refused_and_a_refusal_needs_no_plan(root, monkeypatch):
+    flow = kit.make_flow(root)
+    flow.session = openbis.Session(instance="https://x", call=lambda *a: {})
+    stop = steps.Stop("openbis", "Anlegen?", data={"action": "anlegen", "instance": "https://x", "confirm": True, "plan": "plan-A"})
+    answers = iter([{"confirm": True, "plan": "plan-B"}, {"confirm": True}, {"confirm": True, "plan": "plan-A"}])
+    person = Person({"openbis/confirm": lambda s, n: next(answers)})
+    advancing(monkeypatch, stop, steps.Stop("fertig", "Fertig."))
+    assert run_loop(flow, person) == 0 and flow.confirm_apply == "plan-A"
+    errors = [s["error"] for s in person.stops("openbis")]
+    assert errors[0] is None and "anderen Plan" in errors[1] and "anderen Plan" in errors[2] and len(errors) == 3
+
+    flow = kit.make_flow(root)
+    flow.session = openbis.Session(instance="https://x", call=lambda *a: {})
+    person = Person({"openbis/confirm": lambda s, n: {"confirm": False}})
+    advancing(monkeypatch, stop)
+    assert run_loop(flow, person) == 1 and flow.confirm_apply is False and len(person.stops("openbis")) == 1
+
+
+def test_a_stop_that_is_too_big_to_send_ends_the_run_with_a_sentence_naming_the_kind(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+    advancing(monkeypatch, steps.Stop("fragen", "?", data={"fragen": [{"id": "a", "frage": "x" * (worker.MAX_LINE + 10)}]}))
+    assert run_loop(flow, person) == 1
+    assert "fragen" in person.end["text"] and "mehr Text geliefert" in person.end["text"] and not person.stops()
+
+
+def test_a_lone_surrogate_in_a_text_does_not_end_the_run(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person()
+    bad = "Datei \udcff.txt"
+
+    def advance(f):
+        f.notes.append(bad)
+        f.ctx.on_event(bad)
+        return steps.Stop("fertig", bad, data={bad: [bad]}, page=Path(bad))
+
+    monkeypatch.setattr(steps, "advance", advance)
+    assert run_loop(flow, person) == 0
+    for message in person.sent:
+        json.dumps(message, ensure_ascii=False).encode("utf-8")           # every message can be written as UTF-8
+    assert any("Datei ?.txt" in json.dumps(m, ensure_ascii=False) for m in person.sent)
+
+
+def test_the_emitter_writes_a_surrogate_and_cuts_a_text_that_is_too_long():
+    import io
+
+    stream = io.BytesIO()
+    emit = worker._Emitter(stream)
+    emit({"type": "say", "text": "a \udcff b"})
+    emit({"type": "say", "text": "x" * (worker.MAX_LINE * 2)})
+    first, second = [json.loads(x) for x in stream.getvalue().decode("utf-8").splitlines()]
+    assert first["text"] == "a ? b" and len(second["text"]) == worker.SAY_LIMIT
+
+
+def link(path: Path, target: Path) -> None:
+    """A junction (Windows, needs no privilege) or a symbolic link."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+    else:
+        os.symlink(target, path, target_is_directory=True)
+
+
+@pytest.mark.parametrize("planted", ["review", "embedded"])
+def test_no_embedded_page_is_written_through_a_link(root, tmp_path, planted):
+    flow = kit.make_flow(root)
+    outside = tmp_path / "draussen"
+    outside.mkdir()
+    review = flow.ctx.pdir / "review"
+    if planted == "review":
+        link(review, outside)
+    else:
+        review.mkdir()
+        link(review / "embedded", outside)
+    person = Person()
+    original = person.recv
+
+    def recv():
+        return None if person.stops()[-1]["kind"] == "freigabe" else original()
+
+    worker.loop(flow, recv, person.send)
+    stop = person.stops("freigabe")[0]
+    assert stop["embedded_page"] is None and stop["page"]
+    assert not [p for p in outside.rglob("*") if p.is_file() and "embedded" in p.name or
+                (p.is_file() and p.suffix == ".html" and "bam-review" in p.read_text(encoding="utf-8"))]
+    assert any(m["type"] == "say" and "Verknüpfung" in m["text"] for m in person.sent)
+
+
+# --------------------------------------------------------------------------------------------
+# no variable of openBIS or pybis
+
+
+def test_scrub_environment_removes_every_openbis_and_pybis_variable(monkeypatch):
+    for key in ("OPENBIS_TOKEN", "openbis_url", "My_Pybis_Thing", "PYBIS_HOME"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.setenv("BAM_ANDERES", "bleibt")
+    worker.scrub_environment()
+    assert not [k for k in os.environ if "OPENBIS" in k.upper() or "PYBIS" in k.upper()]
+    assert os.environ["BAM_ANDERES"] == "bleibt"
+
+
+def test_the_real_worker_starts_without_the_openbis_variables(root, tmp_path):
+    kit.new_project(root)
+    wrapper = tmp_path / "env_wrapper.py"
+    wrapper.write_text(
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(APP)!r})\n"
+        "from bam_app.web import worker\n"
+        "def fake(a, out, emit, reader, seq=None):\n"
+        "    return 0, ','.join(sorted(k for k in os.environ if 'OPENBIS' in k.upper() or 'PYBIS' in k.upper())) or 'keine'\n"
+        "worker._prepare_and_run = fake\n"
+        "sys.exit(worker.main(sys.argv[1:]))\n", encoding="utf-8")
+    env = environment(tmp_path)
+    env.update(OPENBIS_TOKEN="geheim-token", openbis_extra="x", PYBIS_X="y")
+    p = Process([str(wrapper), "--workspace", str(root), "--offline", kit.NEW], env)
+    try:
+        p.read("hello")
+        assert p.read("end")["text"] == "keine"
+    finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+
+
+def test_a_user_and_password_reach_login_unchanged(root, monkeypatch):
+    flow = kit.make_flow(root)
+    person = Person({"openbis": lambda stop, n: {"user": USER, "password": PASSWORD}})
+    advancing(monkeypatch, steps.Stop("openbis", "Bitte anmelden.", data={"action": "lesen", "instance": "https://x"}),
+              steps.Stop("fertig", "Fertig."))
+    got = []
+
+    def login(instance, **cred):
+        got.append((instance, cred))
+        return kit.session(root, lambda *a: {})
+
+    assert run_loop(flow, person, login=login) == 0
+    assert got == [("https://x", {"user": USER, "password": PASSWORD})]
+
+
+# --------------------------------------------------------------------------------------------
+# the consent through the real preparation code (no --replay)
+
+
+class AskedReader:
+    """The server side of the preparation: answers every confirm with `ok` (by its seq), then closes the input."""
+
+    def __init__(self, sent: list, ok: bool):
+        self.sent, self.ok = sent, ok
+
+    def recv(self):
+        last = self.sent[-1]
+        if last["type"] == "confirm":
+            return {"type": "confirm", "id": last["id"], "seq": last["seq"], "ok": self.ok}
+        return None
+
+
+def test_the_consent_is_asked_once_a_refusal_ends_with_1_and_an_agreement_is_remembered(root, monkeypatch):
+    import argparse
+
+    from bam_app import __main__ as app_main
+    from bam_app.providers.fake import FakeProvider
+
+    kit.new_project(root)
+    pdir = root / "projects" / kit.NEW
+    provider = FakeProvider(lambda task: None)
+    monkeypatch.setattr(app_main, "_provider", lambda ws, a, division, prof: (provider, 0))
+    args = argparse.Namespace(workspace=root, name=kit.NEW, provider=None, replay=None, offline=True)
+
+    def run(ok):
+        sent = []
+        out = worker._SayOut(sent.append)
+        out.hold()
+        monkeypatch.setattr(sys, "stdout", out)                       # as in the worker: what the core prints goes to the out object
+        code, text = worker._prepare_and_run(args, out, sent.append, AskedReader(sent, ok), worker.Sequence())
+        return code, text, sent
+
+    code, text, sent = run(False)                                      # the person says no
+    asked = [m for m in sent if m["type"] == "confirm"]
+    assert code == 1 and len(asked) == 1 and asked[0]["id"] == "consent" and asked[0]["seq"] == 1
+    assert "Einverstanden?" in asked[0]["text"] and "gehen bei der Arbeit an den KI-Anbieter" in asked[0]["text"]
+    assert provider.calls == [] and not any(m["type"] in ("working", "stop") for m in sent)
+    assert not (State.load(pdir) or State.new(pdir)).data.get("disclosed")
+    assert not (pdir / ".lock").exists()
+
+    code, text, sent = run(True)                                       # agreed: asked once, the run starts (then the input ends)
+    assert [m["id"] for m in sent if m["type"] == "confirm"] == ["consent"] and any(m["type"] == "stop" for m in sent)
+    assert code == 130 and State.load(pdir).data["disclosed"]
+
+    code, text, sent = run(True)                                       # remembered: not asked again
+    assert not [m for m in sent if m["type"] == "confirm"] and any(m["type"] == "stop" for m in sent)

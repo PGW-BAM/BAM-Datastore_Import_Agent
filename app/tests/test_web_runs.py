@@ -17,9 +17,22 @@ from test_cli import write_lock
 from test_web_worker import APP, TOKEN, environment, replay_folder
 
 from bam_app.web import runs as runs_module
-from bam_app.web.runs import RunView, Runs, _Run
+from bam_app.web.runs import RunView, _Run
+from bam_app.web.runs import Runs as _Runs
 
 SECONDS = 90
+
+
+class Runs(_Runs):
+    """answer() with seq 1 unless one is given: the fake runs of these tests open their messages with seq 1."""
+
+    def answer(self, project, payload, seq=1):
+        return super().answer(project, payload, seq)
+
+
+def reply(runs, project, payload) -> str:
+    """An answer to whatever is open now, with the seq the view shows (what a page does)."""
+    return _Runs.answer(runs, project, payload, runs.view(project).seq)
 
 
 # --------------------------------------------------------------------------------------------
@@ -64,11 +77,11 @@ def waiting(root, stop: dict | None = None, confirm: dict | None = None, project
     runs = Runs(root)
     run = _Run(project, Proc(), None)
     runs._runs[project] = run
-    run.status, run.open = "waiting", True
+    run.status, run.open, run.open_seq = "waiting", True, 1
     if confirm is not None:
-        run.confirm = confirm
+        run.confirm = {"type": "confirm", "seq": 1, **confirm}
     else:
-        run.stop = {"type": "stop", "error": None, "gate": None, "page": None, "embedded_page": None, "text": "", **stop}
+        run.stop = {"type": "stop", "seq": 1, "error": None, "gate": None, "page": None, "embedded_page": None, "text": "", **stop}
     return runs, run
 
 
@@ -88,7 +101,7 @@ GOOD = {
                    {"pick": "synthese", "mode": "adapt", "note": "anders"}],
     "senden": [{"link": "https://github.com/BAMresearch/bam-masterdata/issues/42"}],
     "openbis": [{"token": "t" * 4_096}, {"user": "anna", "password": "geheim"}],
-    "bestaetigen": [{"confirm": True}, {"confirm": False}],
+    "bestaetigen": [{"confirm": True, "plan": "p"}, {"confirm": False}, {"confirm": False, "plan": "p"}],
 }
 
 BAD = {
@@ -103,7 +116,8 @@ BAD = {
     "openbis": [{"token": 5}, {"token": ""}, {"token": "t" * 4_097}, {"user": "a"}, {"password": "a"}, {"user": "a", "password": ""},
                 {"user": "a", "password": "p" * 4_097}, {"token": "t", "user": "a"}, {"token": "t", "password": "p"}, {},
                 {"confirm": True}, {"user": 1, "password": 2}],
-    "bestaetigen": [{"confirm": "ja"}, {"confirm": 1}, {}, {"confirm": True, "x": 1}, {"token": "t"}],
+    "bestaetigen": [{"confirm": "ja"}, {"confirm": 1}, {}, {"confirm": True, "x": 1}, {"token": "t"}, {"confirm": True},
+                    {"confirm": True, "plan": 5}, {"confirm": True, "plan": ""}, {"confirm": True, "plan": "p" * 1_001}],
 }
 
 
@@ -113,7 +127,7 @@ def test_a_good_answer_is_written_as_one_line_and_the_stop_is_closed(root, kind)
         runs, run = waiting(root, STOPS[kind])
         assert runs.answer("synthese", dict(payload)) == ""
         (line,) = run.proc.stdin.lines()
-        assert line == {"type": "answer", **payload} or (kind == "vorprojekt" and line["mode"] == payload["mode"])
+        assert line == {"type": "answer", "seq": 1, **payload} or (kind == "vorprojekt" and line["mode"] == payload["mode"])
         assert run.open is False and run.stop is None and run.status == "working"
         assert runs.answer("synthese", dict(payload)) != ""             # the same stop is not answered twice
         assert len(run.proc.stdin.lines()) == 1
@@ -144,10 +158,10 @@ def test_an_answer_needs_an_open_stop_of_a_project_of_the_workspace(root):
 
 def test_a_confirm_is_answered_with_ok_and_the_id_of_the_open_question(root):
     runs, run = waiting(root, confirm={"id": "consent", "text": "Einverstanden?"})
-    for bad in ({"ok": "ja"}, {}, {"ok": True, "id": "unlock"}, {"ok": True, "x": 1}, {"confirm": True}):
+    for bad in ({"ok": "ja"}, {}, {"ok": True}, {"ok": True, "id": "unlock"}, {"ok": True, "x": 1}, {"confirm": True}):
         assert runs.answer("synthese", bad) and run.proc.stdin.lines() == []
     assert runs.answer("synthese", {"ok": True, "id": "consent"}) == ""
-    assert run.proc.stdin.lines() == [{"type": "confirm", "id": "consent", "ok": True}]
+    assert run.proc.stdin.lines() == [{"type": "confirm", "id": "consent", "ok": True, "seq": 1}]
     assert run.confirm is None and run.status == "working"
 
 
@@ -189,18 +203,19 @@ def test_messages_of_the_worker_are_collected_in_a_frozen_view(root):
     for i in range(80):
         handle(run, {"type": "event", "text": f"Ereignis {i}"})
     handle(run, {"type": "say", "text": "x" * 5_000})
-    handle(run, {"type": "stop", "kind": "fragen", "text": "?", "data": {"fragen": []}})
+    handle(run, {"type": "stop", "seq": 1, "kind": "fragen", "text": "?", "data": {"fragen": []}})
     view = runs.view("synthese")
-    assert isinstance(view, RunView) and view.status == "waiting" and view.stop["kind"] == "fragen"
+    assert isinstance(view, RunView) and view.status == "waiting" and view.stop["kind"] == "fragen" and view.seq == 1
     assert len(view.says) == 200 and view.says[-1] == "x" * runs_module.SAY_CHARS and len(view.events) == 50
     assert view.events[-1] == "Ereignis 79" and view.code is None
     with pytest.raises(Exception):
         view.status = "ended"                                          # frozen
     handle(run, {"type": "working"})
     assert runs.view("synthese").status == "working" and runs.view("synthese").stop is None
-    handle(run, {"type": "confirm", "id": "consent", "text": "Einverstanden?"})
-    assert runs.view("synthese").confirm == {"id": "consent", "text": "Einverstanden?"} and runs.view("synthese").status == "waiting"
-    handle(run, {"type": "stop", "kind": "fertig", "text": "Fertig."})
+    handle(run, {"type": "confirm", "seq": 2, "id": "consent", "text": "Einverstanden?"})
+    assert runs.view("synthese").confirm == {"type": "confirm", "seq": 2, "id": "consent", "text": "Einverstanden?"}
+    assert runs.view("synthese").status == "waiting" and runs.view("synthese").seq == 2
+    handle(run, {"type": "stop", "seq": 3, "kind": "fertig", "text": "Fertig."})
     handle(run, {"type": "end", "code": 0, "text": "Fertig."})
     view = runs.view("synthese")
     assert view.code == 0 and view.text == "Fertig." and view.stop["kind"] == "fertig" and view.status != "ended"   # until it is gone
@@ -270,14 +285,14 @@ def test_a_worker_is_started_answered_and_goes_on(real, root):
     pid = real._runs[kit.NEW].proc.pid
     real.start(kit.NEW)                                                            # nothing happens: it is alive
     assert real._runs[kit.NEW].proc.pid == pid
-    assert real.answer(kit.NEW, {"answers": {"ablauf": 7}}) and real.view(kit.NEW).status == "waiting"     # refused, still open
-    assert real.answer(kit.NEW, {"answers": {"ablauf": "Wir wiegen."}}) == ""
+    assert reply(real, kit.NEW, {"answers": {"ablauf": 7}}) and real.view(kit.NEW).status == "waiting"     # refused, still open
+    assert reply(real, kit.NEW, {"answers": {"ablauf": "Wir wiegen."}}) == ""
     view = wait_for(real, kit.NEW, lambda v: v.status == "waiting")
     assert view.stop["kind"] == "freigabe" and view.stop["gate"] == "A" and Path(view.stop["embedded_page"]).is_file()
-    assert real.answer(kit.NEW, {"text": 5}) and real.answer(kit.NEW, {"text": "Bitte ändern: mehr Genauigkeit."}) == ""
+    assert reply(real, kit.NEW, {"text": 5}) and reply(real, kit.NEW, {"text": "Bitte ändern: mehr Genauigkeit."}) == ""
     view = wait_for(real, kit.NEW, lambda v: v.status == "waiting")
     assert view.stop["kind"] == "freigabe" and view.stop["error"] is None            # the revised page is shown again
-    real.cancel(kit.NEW)
+    real.cancel(kit.NEW, wait=True)
     view = real.view(kit.NEW)
     assert view.status == "ended" and view.code == 130 and not lock_of(root).exists() and not alive(real, kit.NEW)
     assert not real.active()
@@ -293,13 +308,35 @@ def test_cancel_while_the_worker_waits_lets_the_lock_go_and_leaves_no_process(re
     assert lock_of(root).is_file()
     proc = real._runs[kit.NEW].proc
     started = time.monotonic()
-    real.cancel(kit.NEW)
+    real.cancel(kit.NEW, wait=True)
     assert time.monotonic() - started < 4          # the worker ended by itself, it was not waited for in vain
     view = real.view(kit.NEW)
     assert view.status == "ended" and view.code == 130 and "Abgebrochen" in view.text
     assert proc.poll() is not None and not lock_of(root).exists()
-    real.cancel(kit.NEW)                           # again: nothing happens
+    real.cancel(kit.NEW, wait=True)                # again: nothing happens
     real.cancel("gibt_es_nicht")
+
+
+def test_cancel_returns_at_once_and_the_run_ends_in_the_background(real, root):
+    kit.new_project(root)
+    real.start(kit.NEW)
+    wait_for(real, kit.NEW, lambda v: v.status == "waiting")
+    started = time.monotonic()
+    real.cancel(kit.NEW)
+    assert time.monotonic() - started < 0.5
+    view = wait_for(real, kit.NEW, lambda v: v.status == "ended")
+    assert view.code == 130 and not lock_of(root).exists()
+
+
+def test_thirty_start_and_cancel_rounds_leave_no_lock(real, root):
+    kit.new_project(root)
+    for i in range(30):
+        real.start(kit.NEW)
+        wait_for(real, kit.NEW, lambda v: v.status in ("working", "waiting", "ended"))
+        if i % 2:
+            time.sleep(0.05 * (i % 5))
+        real.cancel(kit.NEW, wait=True)
+        assert real.view(kit.NEW).status == "ended" and not lock_of(root).exists(), i
 
 
 @pytest.fixture
@@ -330,7 +367,7 @@ def test_cancel_while_the_worker_works_ends_it_and_lets_the_lock_go(real, root, 
     time.sleep(0.5)                                 # it is inside the step now
     proc = real._runs[kit.NEW].proc
     started = time.monotonic()
-    real.cancel(kit.NEW)
+    real.cancel(kit.NEW, wait=True)
     assert time.monotonic() - started < 12
     view = real.view(kit.NEW)
     assert view.status == "ended" and view.code == 130 and proc.poll() is not None
@@ -354,7 +391,7 @@ def test_a_stale_lock_is_asked_about_through_a_confirm(real, root):
     real.start(kit.NEW)
     view = wait_for(real, kit.NEW, lambda v: v.confirm is not None)
     assert view.confirm["id"] == "unlock" and "nicht mehr aktiv" in view.confirm["text"] and view.status == "waiting"
-    assert real.answer(kit.NEW, {"ok": "ja"}) and real.answer(kit.NEW, {"ok": True}) == ""
+    assert reply(real, kit.NEW, {"ok": "ja", "id": "unlock"}) and reply(real, kit.NEW, {"ok": True, "id": "unlock"}) == ""
     view = wait_for(real, kit.NEW, lambda v: v.status == "waiting" and v.stop is not None)
     assert view.stop["kind"] == "fragen"
 
@@ -366,7 +403,8 @@ def test_a_worker_that_is_killed_shows_as_ended_with_a_sentence(real, root):
     real._runs[kit.NEW].proc.kill()
     view = wait_for(real, kit.NEW, lambda v: v.status == "ended")
     assert view.code == 70 and "unerwartet beendet" in view.text and view.confirm is None
-    assert real.answer(kit.NEW, {"answers": {"ablauf": "x"}})                    # nobody listens any more
+    assert not lock_of(root).exists()                # the killed worker could not let it go: the manager did
+    assert real.answer(kit.NEW, {"answers": {"ablauf": "x"}}, 1)                 # nobody listens any more
 
 
 def test_a_worker_that_crashes_with_a_traceback_shows_only_the_class_of_the_problem(root, tmp_path, monkeypatch):
@@ -447,8 +485,239 @@ def test_a_worker_that_ignores_the_closed_input_is_ended_after_five_seconds(root
         runs.start("synthese")
         wait_for(runs, "synthese", lambda v: v.status == "working")
         proc = runs._runs["synthese"].proc
-        runs.cancel("synthese")
+        runs.cancel("synthese", wait=True)
         view = runs.view("synthese")
         assert view.status == "ended" and view.code == 130 and proc.poll() is not None
     finally:
         runs.stop_all()
+
+
+# --------------------------------------------------------------------------------------------
+# an answer belongs to the stop it was given for
+
+
+def opened(root, *messages, project="synthese"):
+    runs = _Runs(root)
+    run = _Run(project, Proc(), None)
+    runs._runs[project] = run
+    for m in messages:
+        runs._handle(run, m)
+    return runs, run
+
+
+def confirm(seq, key):
+    return {"type": "confirm", "seq": seq, "id": key, "text": "Frage?"}
+
+
+def freigabe(seq, gate="A"):
+    return {"type": "stop", "seq": seq, "kind": "freigabe", "gate": gate, "text": "", "data": {"shown": {}}, "error": None,
+            "page": None, "embedded_page": None}
+
+
+def test_a_double_click_on_the_unlock_question_does_not_answer_the_consent_question(root):
+    runs, run = opened(root, confirm(1, "unlock"))
+    assert runs.view("synthese").seq == 1
+    assert runs.answer("synthese", {"ok": True, "id": "unlock"}, 1) == ""
+    runs._handle(run, confirm(2, "consent"))                                  # the worker goes on and asks the next question
+    assert runs.view("synthese").seq == 2
+    refusal = runs.answer("synthese", {"ok": True, "id": "unlock"}, 1)       # the second click of the double click, 11 ms later
+    assert refusal == "Diese Antwort gehört zu einem früheren Stand. Bitte die Seite neu laden."
+    assert runs.answer("synthese", {"ok": True, "id": "unlock"}, 2)           # right seq, wrong id
+    assert [x["id"] for x in run.proc.stdin.lines()] == ["unlock"]            # only one line was ever written
+    assert runs.view("synthese").confirm["id"] == "consent" and run.open       # the consent is still waiting for the person
+
+
+def test_an_answer_with_an_old_seq_after_the_stop_changed_is_refused(root):
+    runs, run = opened(root, freigabe(1, "A"))
+    runs._handle(run, freigabe(2, "E"))                                       # a newer stop for another checkpoint
+    for seq in (1, 0, 3, None, "2", True, 2.0):
+        assert runs.answer("synthese", {"text": "E freigegeben"}, seq) and run.proc.stdin.lines() == [], seq
+    assert _Runs.answer(runs, "synthese", {"text": "E freigegeben"}) == STALE_TEXT      # seq is required
+    assert runs.answer("synthese", {"text": "E freigegeben"}, 2) == ""
+    assert run.proc.stdin.lines() == [{"type": "answer", "seq": 2, "text": "E freigegeben"}]
+
+
+STALE_TEXT = "Diese Antwort gehört zu einem früheren Stand. Bitte die Seite neu laden."
+
+
+def test_the_view_shows_the_seq_only_while_something_is_open(root):
+    runs, run = opened(root, freigabe(1))
+    assert runs.view("synthese").seq == 1
+    runs.answer("synthese", {"text": "A freigegeben"}, 1)
+    assert runs.view("synthese").seq is None
+    runs._handle(run, {"type": "working"})
+    assert runs.view("synthese").seq is None
+    runs._handle(run, {"type": "stop", "seq": 4, "kind": "fertig", "text": "Fertig.", "data": {}})
+    assert runs.view("synthese").seq is None                                   # nothing to answer
+
+
+def test_the_answer_to_a_confirmation_of_a_plan_carries_the_plan(root):
+    stop = {"type": "stop", "seq": 5, "kind": "openbis", "text": "Anlegen?", "gate": None, "page": None, "embedded_page": None,
+            "error": None, "data": {"action": "anlegen", "instance": "https://x", "confirm": True, "plan": "plan-A"}}
+    runs, run = opened(root, stop)
+    assert runs.answer("synthese", {"confirm": True}, 5) and run.proc.stdin.lines() == []
+    assert runs.answer("synthese", {"confirm": True, "plan": "plan-A"}, 5) == ""
+    assert run.proc.stdin.lines() == [{"type": "answer", "seq": 5, "confirm": True, "plan": "plan-A"}]
+
+
+# --------------------------------------------------------------------------------------------
+# the lock after the end, the reader that must not die, limits, views
+
+
+def test_a_lock_that_names_the_gone_worker_is_removed_and_one_of_anyone_else_stays(root):
+    import socket
+
+    class Gone(Proc):
+        pid = 4242
+
+    for pid, host, removed in ((4242, socket.gethostname(), True), (4243, socket.gethostname(), False),
+                               (4242, "anderer-rechner-" + socket.gethostname(), False)):
+        runs = _Runs(root)
+        run = _Run("synthese", Gone(), None)
+        runs._runs["synthese"] = run
+        lock = root / "projects" / "synthese" / ".lock"
+        lock.write_text(json.dumps({"user": "anna", "since": "x", "pid": pid, "host": host, "token": "t"}), encoding="utf-8")
+        runs._finish(run)
+        assert lock.exists() is not removed and run.status == "ended", (pid, host)
+        lock.unlink(missing_ok=True)
+    runs._finish(run)                                                           # no lock at all: nothing happens
+    (root / "projects" / "synthese" / ".lock").write_text("kein json", encoding="utf-8")
+    runs._finish(run)
+    assert (root / "projects" / "synthese" / ".lock").exists()                  # an unreadable lock is nobody's to remove here
+    (root / "projects" / "synthese" / ".lock").unlink()
+
+
+NESTED = "import sys, time\nsys.stdout.write('{\"type\": \"hello\"}\\n')\nsys.stdout.write('[' * 100000 + '\\n')\nsys.stdout.flush()\ntime.sleep(60)\n"
+HELLO_SLEEP = "import sys, time\nsys.stdout.write('{\"type\": \"hello\"}\\n')\nsys.stdout.flush()\ntime.sleep(60)\n"
+
+
+@pytest.mark.parametrize("body, stage, error", [
+    (NESTED, None, None),                                    # json.loads raises RecursionError
+    (HELLO_SLEEP, "_handle", RuntimeError("x")),            # the handling of a message
+    (HELLO_SLEEP, "_handle", MemoryError()),
+    ("pass\n", "_crash_text", RuntimeError("x")),            # the sentence for a crash
+    ("pass\n", "_remove_lock", RuntimeError("x")),
+    ("pass\n", "_close_job", RuntimeError("x")),
+    ("pass\n", "_notify", RuntimeError("x")),
+])
+def test_the_reader_survives_any_exception_and_the_run_ends(root, tmp_path, monkeypatch, body, stage, error):
+    runs = Runs(root, python=launcher(tmp_path, body))
+    try:
+        runs.start("synthese")                       # (before the injection: start() itself notifies)
+        if stage is not None:
+            def boom(*args, **kwargs):
+                raise error
+
+            monkeypatch.setattr(_Runs, stage, boom)
+        view = wait_for(runs, "synthese", lambda v: v.status == "ended", seconds=60) if stage != "_notify" else None
+        if stage == "_notify":
+            deadline = time.monotonic() + 60
+            while runs.view("synthese").status != "ended":
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            view = runs.view("synthese")
+        assert view.code in (70, 130) and view.text and not runs.active()
+    finally:
+        monkeypatch.undo()
+        runs.stop_all()
+
+
+def test_an_answer_that_is_too_long_for_the_pipe_is_refused_and_nothing_is_written(root, monkeypatch):
+    runs, run = waiting(root, STOPS["freigabe"])
+    monkeypatch.setattr(runs_module, "MAX_LINE", 1_000)
+    refusal = runs.answer("synthese", {"text": "ä" * 600})
+    assert "zu lang" in refusal and run.proc.stdin.lines() == [] and run.open
+
+
+def test_a_write_to_the_pipe_does_not_hold_the_managers_lock(root):
+    import threading
+
+    runs, run = waiting(root, STOPS["freigabe"])
+    release, entered = threading.Event(), threading.Event()
+
+    class Blocking(Pipe):
+        def write(self, data):
+            entered.set()
+            release.wait(30)
+            super().write(data)
+
+    run.proc.stdin = Blocking()
+    result = []
+    t = threading.Thread(target=lambda: result.append(runs.answer("synthese", {"text": "A freigegeben"})))
+    t.start()
+    assert entered.wait(10)
+    started = time.monotonic()
+    assert runs.view("synthese").status == "working" and runs.active()          # not blocked behind the write
+    assert time.monotonic() - started < 2
+    release.set()
+    t.join(10)
+    assert result == [""]
+
+
+def test_a_payload_that_cannot_be_encoded_is_refused_without_echoing_it(root):
+    runs, run = waiting(root, STOPS["freigabe"])
+    refusal = runs.answer("synthese", {"text": "geheim \udcff"})
+    assert refusal and "geheim" not in refusal and run.proc.stdin.lines() == [] and run.open
+
+
+def test_a_lone_surrogate_in_a_message_of_the_worker_is_made_safe(root):
+    runs, run = opened(root, {"type": "stop", "seq": 1, "kind": "fertig", "text": "Datei \udcff", "data": {"a\udcff": ["\udcff"]}})
+    runs._handle(run, {"type": "say", "text": "x\udcff"})
+    view = runs.view("synthese")
+    for text in (view.stop["text"], view.says[0], json.dumps(view.stop["data"], ensure_ascii=False)):
+        text.encode("utf-8")
+    assert view.stop["text"] == "Datei ?"
+
+
+def test_only_a_known_provider_is_started_and_the_name_comes_after_two_dashes(root, tmp_path, monkeypatch):
+    body = ("import json, os, sys\n"
+            "env = sorted(k for k in os.environ if 'OPENBIS' in k.upper() or 'PYBIS' in k.upper())\n"
+            "sys.stdout.write(json.dumps({'type': 'end', 'code': 0, 'text': json.dumps([sys.argv[1:], env])}) + '\\n')\n")
+    for key in ("OPENBIS_TOKEN", "openbis_x", "PYBIS_Y"):
+        monkeypatch.setenv(key, "geheim")
+    runs = Runs(root, python=launcher(tmp_path, body), offline=True)
+    try:
+        for bad in ("gibt_es_nicht", "", "--evil", "claude_cli; x"):
+            with pytest.raises(ValueError, match="KI-Anbieter"):
+                runs.start("synthese", provider=bad)
+        assert not runs.active()
+        runs.start("synthese", provider="claude_cli")
+        view = wait_for(runs, "synthese", lambda v: v.status == "ended")
+        argv, env = json.loads(view.text)
+        assert argv[-2:] == ["--", "synthese"] and "--provider" in argv and argv[argv.index("--provider") + 1] == "claude_cli"
+        assert env == []                                                          # no variable of openBIS or pybis reached the worker
+    finally:
+        runs.stop_all()
+
+
+def test_a_message_with_an_unknown_kind_or_no_seq_fails_the_run(root, tmp_path):
+    for message in ({"type": "stop", "seq": 1, "kind": "unbekannt"}, {"type": "stop", "kind": "fragen"},
+                    {"type": "stop", "seq": "1", "kind": "fragen"}, {"type": "confirm", "id": "x"}):
+        body = f"import sys, time\nsys.stdout.write({json.dumps(message)!r} + '\\n')\nsys.stdout.flush()\ntime.sleep(60)\n"
+        runs = Runs(root, python=launcher(tmp_path, body))
+        try:
+            runs.start("synthese")
+            view = wait_for(runs, "synthese", lambda v: v.status == "ended", seconds=60)
+            assert view.code == 70 and "unbekannter Form" in view.text, message
+        finally:
+            runs.stop_all()
+
+
+def test_the_view_has_guaranteed_shapes_and_cannot_be_used_to_change_the_run(root):
+    runs, run = opened(root, {"type": "stop", "seq": 1, "kind": "fragen", "text": "x" * 30_000, "gate": 5, "page": ["p"],
+                              "embedded_page": None, "error": 7, "data": {"fragen": [{"id": "a", "frage": "?"}]}, "extra": "x"})
+    view = runs.view("synthese")
+    assert set(view.stop) == {"type", "seq", "kind", "text", "gate", "page", "embedded_page", "data", "error"}
+    assert len(view.stop["text"]) == 20_000 and view.stop["gate"] is None and view.stop["page"] is None
+    assert view.stop["error"] is None and view.stop["embedded_page"] is None and view.stop["seq"] == 1
+    view.stop["data"]["fragen"].append("zerstört")                              # a template (or anyone) changes its copy
+    view.stop["kind"] = "freigabe"
+    again = runs.view("synthese")
+    assert again.stop["kind"] == "fragen" and len(again.stop["data"]["fragen"]) == 1
+    assert runs.answer("synthese", {"answers": {"a": "x"}}, 1) == ""            # the real stop was not touched
+
+    runs, run = opened(root, {"type": "stop", "seq": 2, "kind": "fehler", "text": "Defekt", "data": "kein dict"})
+    assert runs.view("synthese").stop["data"] == {}
+    runs, run = opened(root, confirm(3, "consent"))
+    assert set(runs.view("synthese").confirm) == {"type", "seq", "id", "text"}
+    assert isinstance(runs.view("synthese").says, tuple) and isinstance(runs.view("synthese").events, tuple)

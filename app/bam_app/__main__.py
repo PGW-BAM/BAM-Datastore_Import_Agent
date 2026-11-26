@@ -142,7 +142,7 @@ def _provider(ws: Workspace, a, division: str, prof) -> tuple[object | None, int
     return provider, 0
 
 
-WORKSPACE_IGNORE =".work/\n.lock\nstatus.json.bak\nstatus.json.tmp\n*.restore\n*.alt\n*.neu\nprojects/.neu-*\n"
+WORKSPACE_IGNORE =".work/\n.lock\nreview/embedded/\nstatus.json.bak\nstatus.json.tmp\n*.restore\n*.alt\n*.neu\nprojects/.neu-*\n"
 
 
 def ensure_ignore(root: Path) -> None:
@@ -174,6 +174,12 @@ def _locked(ws: Workspace, name: str, ask: Callable[[str], str], work: Callable[
         user, host, since = _who(e)
         print(f"Das Projekt ist noch gesperrt, aber der Lauf dazu (von {user} auf {host} seit {since}) ist auf diesem Rechner nicht mehr aktiv.")
         if ask("Sperre aufheben und fortfahren? (ja/nein)\n> ").strip().lower() != "ja":
+            return 3
+        # hours can pass in the web between the offer and the answer: only the very lock that was offered is lifted
+        offered = e.args[0] if e.args and isinstance(e.args[0], dict) else {}
+        now = ws.locked_by(name) or {}
+        if not ws.lock_is_stale(name) or any(now.get(k) != offered.get(k) for k in ("pid", "host", "since")):
+            print("Das Projekt wird inzwischen von jemand anderem bearbeitet. Bitte später erneut versuchen.")
             return 3
         ws.clear_lock(name)
     try:
