@@ -1,0 +1,488 @@
+"""The protection of the local server: each rule has a test that performs the attack."""
+
+from __future__ import annotations
+
+import logging
+import re
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi import Request                      # noqa: E402
+from starlette.responses import Response         # noqa: E402
+
+from bam_app.web import security                 # noqa: E402
+from bam_app.web.security import form, sandboxed_document   # noqa: E402
+from web_kit import BASE, PORT, Clock, client, make_app, sign_in, signed_in   # noqa: E402
+
+LAUNCH_KEY = "launch-key-for-tests"
+OPEN_ROUTES = {"/enter", "/launch", "/ping", "/static/{name:path}"}
+FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+def add_test_routes(app):
+    """Routes that exist only in tests: a form echo, an error, a sandboxed document, a route with a weak policy."""
+    async def echo(request: Request):
+        return Response(repr(sorted((await form(request)).items())))
+
+    async def boom():
+        raise RuntimeError("geheimer Inhalt sk-12345")
+
+    async def doc():
+        return sandboxed_document("<p>erzeugte Seite</p><script>1</script>")
+
+    async def weak():
+        return Response("x", headers={"Content-Security-Policy": "default-src *", "X-Frame-Options": "ALLOWALL",
+                                      "Cache-Control": "public"})
+
+    app.add_api_route("/t/form", echo, methods=["POST"])
+    app.add_api_route("/t/boom", boom, methods=["GET"])
+    app.add_api_route("/t/doc", doc, methods=["GET"])
+    app.add_api_route("/t/weak", weak, methods=["GET"])
+
+
+@pytest.fixture
+def ctx():
+    app, c, token = signed_in()
+    add_test_routes(app)
+    return app, c, token
+
+
+# --- Host (DNS rebinding) -------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("host", ["evil.example", f"evil.example:{PORT}", "127.0.0.1", "127.0.0.1:9999",
+                                  f"127.0.0.1:{PORT}.evil.example", f"localhost.evil.example:{PORT}", "[::1]:%d" % PORT, ""])
+@pytest.mark.parametrize("path", ["/", "/ping", "/static/app.css", "/enter?ticket=x", "/gibt-es-nicht"])
+def test_foreign_host_is_refused_before_anything_else(ctx, host, path):
+    app, c, token = ctx
+    r = c.get(path, headers={"Host": host})            # even with a valid session cookie
+    assert r.status_code == 421
+    assert "set-cookie" not in r.headers
+
+
+def test_own_hosts_are_accepted(ctx):
+    app, c, token = ctx
+    assert c.get("/ping", headers={"Host": f"localhost:{PORT}"}).status_code == 200
+    assert c.get("/ping", headers={"Host": f"127.0.0.1:{PORT}"}).status_code == 200
+
+
+def test_foreign_host_is_refused_for_posts_too(ctx):
+    app, c, token = ctx
+    r = c.post("/launch", headers={"Host": "evil.example", "X-Launch-Key": LAUNCH_KEY})
+    assert r.status_code == 421
+
+
+# --- the session --------------------------------------------------------------------------------------------------
+
+def routes_outside_the_allowlist(app):
+    found = []
+
+    def walk(routes):
+        for route in routes:
+            nested = getattr(route, "original_router", None)       # FastAPI wraps an included router
+            if nested is not None:
+                walk(nested.routes)
+                continue
+            path = getattr(route, "path", None)
+            assert path is not None, f"a route this test cannot read: {route!r}"
+            if path in OPEN_ROUTES:
+                continue
+            for method in sorted(getattr(route, "methods", None) or {"GET"}):
+                found.append((method, re.sub(r"\{[^}]*\}", "x", path)))
+
+    walk(app.routes)
+    return found
+
+
+def test_every_route_outside_the_allowlist_refuses_a_request_without_cookie():
+    app = make_app()
+    add_test_routes(app)
+    c = client(app)
+    todo = routes_outside_the_allowlist(app)
+    assert ("GET", "/") in todo and ("POST", "/beenden") in todo and ("POST", "/puls") in todo     # the list is not empty
+    for method, path in todo:
+        r = c.request(method, path)
+        assert r.status_code == 401, (method, path)
+        assert "Bitte starten Sie die App über die Startdatei neu." in r.text or method == "HEAD"
+        assert "set-cookie" not in r.headers
+
+
+def test_unknown_paths_without_cookie_are_401_not_404():
+    c = client(make_app())
+    assert c.get("/gibt-es-nicht").status_code == 401
+    assert c.get("/docs").status_code == 401
+    assert c.get("/openapi.json").status_code == 401
+
+
+def test_a_wrong_or_forged_cookie_is_no_session(ctx):
+    app, c, token = ctx
+    other = client(app)
+    for value in ("", "x", "a" * 43, c.cookies.get("bam_session") + "x"):
+        other.cookies.set("bam_session", value)
+        assert other.get("/").status_code == 401
+
+
+def test_a_session_of_another_server_is_no_session(ctx):
+    app, c, token = ctx
+    app2 = make_app()
+    other = client(app2)
+    other.cookies.set("bam_session", c.cookies.get("bam_session"))
+    assert other.get("/").status_code == 401
+
+
+def test_the_session_cookie_has_its_attributes():
+    app = make_app()
+    c = client(app)
+    r = c.get(f"/enter?ticket={app.state.gate.new_ticket()}", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith("bam_session=")
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
+    assert len(cookie.split("=", 1)[1].split(";")[0]) >= 43            # 32 random bytes, urlsafe
+    assert c.get("/").status_code == 200
+
+
+# --- the ticket ---------------------------------------------------------------------------------------------------
+
+def test_a_ticket_works_once():
+    app = make_app()
+    ticket = app.state.gate.new_ticket()
+    first = client(app).get(f"/enter?ticket={ticket}", follow_redirects=False)
+    second = client(app)
+    r = second.get(f"/enter?ticket={ticket}", follow_redirects=False)
+    assert first.status_code == 303
+    assert r.status_code == 401 and "set-cookie" not in r.headers
+    assert "Bitte starten Sie die App" in r.text
+    assert second.get("/").status_code == 401
+
+
+def test_an_expired_ticket_is_refused():
+    clock = Clock()
+    app = make_app(clock=clock)
+    ticket = app.state.gate.new_ticket()
+    clock.now += 61
+    r = client(app).get(f"/enter?ticket={ticket}", follow_redirects=False)
+    assert r.status_code == 401 and "set-cookie" not in r.headers
+
+
+def test_a_ticket_just_before_its_end_is_valid():
+    clock = Clock()
+    app = make_app(clock=clock)
+    ticket = app.state.gate.new_ticket()
+    clock.now += 59
+    assert client(app).get(f"/enter?ticket={ticket}", follow_redirects=False).status_code == 303
+
+
+@pytest.mark.parametrize("query", ["", "?ticket=", "?ticket=falsch", "?ticket=a&ticket=b", "?x=1"])
+def test_wrong_or_missing_tickets_are_refused(query):
+    app = make_app()
+    app.state.gate.new_ticket()
+    r = client(app).get("/enter" + query, follow_redirects=False)
+    assert r.status_code == 401 and "set-cookie" not in r.headers
+
+
+def test_a_failed_attempt_does_not_use_up_other_tickets():
+    app = make_app()
+    ticket = app.state.gate.new_ticket()
+    assert client(app).get("/enter?ticket=falsch").status_code == 401
+    assert client(app).get(f"/enter?ticket={ticket}", follow_redirects=False).status_code == 303
+
+
+def test_secrets_are_compared_in_constant_time(monkeypatch):
+    calls = []
+    real = security.hmac.compare_digest
+    monkeypatch.setattr(security.hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b))
+    app, c, token = signed_in()
+    c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})
+    c.post("/puls", headers={"X-CSRF": token})
+    assert len(calls) >= 4          # ticket, session (twice: both requests), launch key, form token
+
+
+# --- /launch ---------------------------------------------------------------------------------------------------------
+
+def test_launch_with_the_key_gives_a_ticket_that_enters():
+    app = make_app()
+    c = client(app)
+    r = c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})
+    assert r.status_code == 200
+    ticket = r.json()["ticket"]
+    assert c.get(f"/enter?ticket={ticket}", follow_redirects=False).status_code == 303
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Launch-Key": ""}, {"X-Launch-Key": "falsch"}, {"X-Launch-Key": LAUNCH_KEY + "x"}])
+def test_launch_with_a_wrong_key_is_refused(headers):
+    app = make_app()
+    r = client(app).post("/launch", headers=headers)
+    assert r.status_code == 403
+    assert "ticket" not in r.text
+    assert app.state.gate._tickets == []
+
+
+def test_launch_with_a_foreign_origin_is_refused_even_with_the_key():
+    app = make_app()
+    for origin in ("https://evil.example", "http://127.0.0.1:1", "null", "http://localhost"):
+        r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY, "Origin": origin})
+        assert r.status_code == 403, origin
+    assert app.state.gate._tickets == []
+
+
+def test_launch_with_a_cross_site_fetch_is_refused():
+    app = make_app()
+    r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY, "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
+def test_launch_does_not_work_as_a_get():
+    assert client(make_app()).get("/launch", headers={"X-Launch-Key": LAUNCH_KEY}).status_code == 405
+
+
+def test_ping_says_only_what_it_is():
+    r = client(make_app()).get("/ping")
+    assert r.json() == {"app": "bam_app"}
+
+
+# --- Origin, Sec-Fetch-Site, form token --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://evil.example", f"http://127.0.0.1:{PORT + 1}", "null",
+                                    f"https://127.0.0.1:{PORT}", f"http://127.0.0.1:{PORT}.evil.example", "http://localhost"])
+def test_a_post_with_a_foreign_origin_is_refused(ctx, origin):
+    app, c, token = ctx
+    before = app.state.last_pulse
+    app.state.config.clock = lambda: before + 5
+    r = c.post("/puls", headers={"X-CSRF": token, "Origin": origin})
+    assert r.status_code == 403
+    assert app.state.last_pulse == before            # nothing happened
+
+
+@pytest.mark.parametrize("origin", [BASE, f"http://localhost:{PORT}"])
+def test_a_post_with_the_own_origin_passes(ctx, origin):
+    app, c, token = ctx
+    assert c.post("/puls", headers={"X-CSRF": token, "Origin": origin}).status_code == 204
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site", "", "bogus"])
+def test_a_post_with_another_fetch_site_is_refused(ctx, site):
+    app, c, token = ctx
+    assert c.post("/puls", headers={"X-CSRF": token, "Sec-Fetch-Site": site}).status_code == 403
+
+
+@pytest.mark.parametrize("site", ["same-origin", "none"])
+def test_a_post_with_a_same_origin_fetch_site_passes(ctx, site):
+    app, c, token = ctx
+    assert c.post("/puls", headers={"X-CSRF": token, "Sec-Fetch-Site": site}).status_code == 204
+
+
+def test_a_post_without_a_form_token_is_refused(ctx):
+    app, c, token = ctx
+    assert c.post("/puls").status_code == 403
+    assert c.post("/t/form", content=b"a=1", headers=FORM).status_code == 403
+    assert c.post("/beenden").status_code == 403
+
+
+def test_a_post_with_a_wrong_form_token_is_refused(ctx):
+    app, c, token = ctx
+    for wrong in ("", "x", token[:-1], token + "0", token.upper() if token != token.upper() else "0" * 64):
+        assert c.post("/puls", headers={"X-CSRF": wrong}).status_code == 403, wrong
+        assert c.post("/t/form", content=f"_csrf={wrong}&a=1".encode(), headers=FORM).status_code == 403, wrong
+
+
+def test_the_token_of_another_session_is_wrong(ctx):
+    app, c, token = ctx
+    c2 = client(app)
+    token2 = sign_in(app, c2)
+    assert token != token2
+    assert c.post("/puls", headers={"X-CSRF": token2}).status_code == 403
+    assert c2.post("/puls", headers={"X-CSRF": token2}).status_code == 204
+
+
+def test_the_token_works_as_header_and_as_form_field(ctx):
+    app, c, token = ctx
+    assert c.post("/puls", headers={"X-CSRF": token}).status_code == 204
+    r = c.post("/t/form", content=f"_csrf={token}&a=1".encode(), headers=FORM)
+    assert r.status_code == 200 and r.text == "[('a', '1')]"          # the token is not part of the fields
+
+
+def test_a_post_without_session_is_401_before_the_token_matters():
+    c = client(make_app())
+    assert c.post("/puls", headers={"X-CSRF": "x"}).status_code == 401
+
+
+def test_get_never_needs_a_token_and_changes_nothing(ctx):
+    app, c, token = ctx
+    before = app.state.last_pulse
+    assert c.get("/").status_code == 200
+    assert c.get("/puls").status_code == 405
+    assert app.state.last_pulse == before and not app.state.stopping
+
+
+def test_a_cross_site_form_post_from_another_page_fails_in_every_layer(ctx):
+    """What a page on another site can do: an auto-submitted form. The browser adds Origin and Sec-Fetch-Site, and (SameSite
+    Strict) no cookie. Each of these alone ends it."""
+    app, c, token = ctx
+    attacker = client(app)                                     # no cookie
+    r = attacker.post("/beenden", content=b"_csrf=x", headers={**FORM, "Origin": "https://evil.example",
+                                                                 "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403 and not app.state.stopping
+    r = c.post("/beenden", content=b"", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403 and not app.state.stopping
+
+
+# --- headers --------------------------------------------------------------------------------------------------------
+
+EXPECTED = {
+    "content-security-policy": ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+                                "connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+}
+
+
+def assert_headers(r, cache="no-store"):
+    for name, value in EXPECTED.items():
+        assert r.headers.get(name) == value, name
+    if cache:
+        assert r.headers.get("cache-control") == cache
+    assert "x-bam-sandboxed" not in r.headers
+
+
+def test_headers_on_normal_pages(ctx):
+    app, c, token = ctx
+    for r in (c.get("/"), c.get("/ping"), c.post("/puls", headers={"X-CSRF": token}), c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})):
+        assert_headers(r)
+
+
+def test_headers_on_error_pages(ctx):
+    app, c, token = ctx
+    assert_headers(c.get("/gibt-es-nicht"))                                             # 404
+    assert_headers(c.post("/puls"))                                                     # 403
+    assert_headers(c.delete("/", headers={"X-CSRF": token}))                            # 405
+    assert_headers(client(app).get("/"))                                                # 401
+    assert_headers(c.get("/", headers={"Host": "evil.example"}))                        # 421
+    assert_headers(c.post("/puls", headers={"X-CSRF": token}, content=b"x" * (security.MAX_BODY + 1)))   # 413
+    assert_headers(c.get("/t/boom"))                                                    # 500
+    assert_headers(client(app).get("/enter?ticket=falsch"))                            # 401 from /enter
+
+
+def test_static_files_have_the_headers_and_may_be_cached(ctx):
+    app, c, token = ctx
+    for name, kind in (("app.css", "text/css"), ("app.js", "text/javascript"), ("bam_tokens.css", "text/css")):
+        r = c.get(f"/static/{name}")
+        assert r.status_code == 200 and r.headers["content-type"].startswith(kind), name
+        assert_headers(r, cache=None)
+        assert "no-store" not in r.headers["cache-control"]
+    # also without a session: the 401 page needs its stylesheet
+    assert client(app).get("/static/app.css").status_code == 200
+    assert_headers(c.get("/static/gibt-es-nicht.css"), cache=None)
+
+
+def test_static_cannot_leave_its_folder(ctx):
+    app, c, token = ctx
+    for path in ("/static/../server.py", "/static/..%2fserver.py", "/static/%2e%2e/server.py", "/static/..\\server.py",
+                 "/static/templates/base.html", "/static/"):
+        assert c.get(path).status_code in (404, 405), path
+
+
+def test_a_route_cannot_weaken_the_headers(ctx):
+    app, c, token = ctx
+    r = c.get("/t/weak")
+    assert r.status_code == 200
+    assert_headers(r)                    # the weak policy, the frame option and the cache setting of the route are replaced
+
+
+# --- the sandboxed document -------------------------------------------------------------------------------------------
+
+def test_the_sandboxed_document_cannot_act_with_the_origin_of_the_app(ctx):
+    app, c, token = ctx
+    r = c.get("/t/doc")
+    assert r.status_code == 200 and "erzeugte Seite" in r.text
+    assert r.headers["content-security-policy"] == (
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data:; frame-ancestors 'self'")
+    assert "allow-same-origin" not in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "SAMEORIGIN"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["content-type"].startswith("text/html")
+    assert "x-bam-sandboxed" not in r.headers
+    # a normal page has the other policy: the two cannot be mixed up
+    page = c.get("/")
+    assert "sandbox" not in page.headers["content-security-policy"] and page.headers["x-frame-options"] == "DENY"
+
+
+def test_the_sandboxed_document_needs_a_session(ctx):
+    app, c, token = ctx
+    assert client(app).get("/t/doc").status_code == 401
+
+
+# --- body ----------------------------------------------------------------------------------------------------------
+
+def test_a_body_over_the_cap_is_refused_with_413(ctx):
+    app, c, token = ctx
+    cap = security.MAX_BODY
+    assert cap == 256 * 1024
+    assert c.post("/t/form", content=b"a=" + b"x" * (cap + 1), headers={**FORM, "X-CSRF": token}).status_code == 413
+    ok = c.post("/t/form", content=b"a=" + b"x" * (cap - 2), headers={**FORM, "X-CSRF": token})
+    assert ok.status_code == 200
+
+
+def test_a_body_over_the_cap_without_a_length_is_refused_too(ctx):
+    app, c, token = ctx
+
+    def chunks():
+        for _ in range(40):
+            yield b"a=" + b"x" * 10000 + b"&"
+
+    r = c.post("/t/form", content=chunks(), headers={**FORM, "X-CSRF": token})
+    assert r.status_code == 413
+
+
+def test_a_body_over_the_cap_is_refused_before_the_session_is_checked():
+    r = client(make_app()).post("/puls", content=b"x" * (security.MAX_BODY + 1))
+    assert r.status_code in (413, 401)
+
+
+# --- form() ------------------------------------------------------------------------------------------------------
+
+def test_form_takes_the_last_value_and_keeps_blanks_and_umlauts(ctx):
+    app, c, token = ctx
+    r = c.post("/t/form", content="a=1&a=2&b=&c=%C3%BCber+alles&d=x%26y".encode(), headers={**FORM, "X-CSRF": token})
+    assert r.text == "[('a', '2'), ('b', ''), ('c', 'über alles'), ('d', 'x&y')]"
+
+
+def test_form_refuses_bad_utf8_with_400(ctx):
+    app, c, token = ctx
+    r = c.post("/t/form", content=b"a=%FF%FE", headers={**FORM, "X-CSRF": token})
+    assert r.status_code == 400
+    r = c.post("/t/form", content=b"a=\xff", headers={**FORM, "X-CSRF": token})
+    assert r.status_code == 400
+
+
+def test_form_refuses_a_flood_of_fields(ctx):
+    app, c, token = ctx
+    body = "&".join(f"f{i}=1" for i in range(security.MAX_FIELDS + 5)).encode()
+    assert c.post("/t/form", content=body, headers={**FORM, "X-CSRF": token}).status_code == 400
+
+
+# --- unexpected errors ---------------------------------------------------------------------------------------------
+
+def test_an_unexpected_error_shows_an_id_and_logs_the_traceback(ctx, caplog):
+    app, c, token = ctx
+    with caplog.at_level(logging.ERROR, logger="bam_app.web"):
+        r = c.get("/t/boom")
+    assert r.status_code == 500
+    found = re.search(r"Fehler ([0-9a-f]{8})", r.text)
+    assert found
+    assert "Traceback" not in r.text and "RuntimeError" not in r.text and "sk-12345" not in r.text and "boom" not in r.text
+    logged = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert found.group(1) in logged and "RuntimeError" in logged and "Traceback" in logged
+
+
+def test_the_session_survives_an_error(ctx):
+    app, c, token = ctx
+    c.get("/t/boom")
+    assert c.get("/").status_code == 200

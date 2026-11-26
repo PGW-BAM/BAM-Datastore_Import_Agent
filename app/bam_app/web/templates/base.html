@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf }}">
+<title>{% block title %}{{ t("app.name") }}{% endblock %}</title>
+<link rel="stylesheet" href="/static/bam_tokens.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="kopf">
+  <div class="kopf-innen">
+    <a class="kopf-name" href="/">{{ t("app.name") }}</a>
+    <div class="kopf-projekt">
+      {% block context %}
+        {% if project %}<span class="kopf-titel">{{ project }}</span>{% if division %}<span class="kopf-fach">{{ division }}</span>{% endif %}
+        {% else %}<span class="kopf-leer">{{ t("header.none") }}</span>{% endif %}
+      {% endblock %}
+    </div>
+  </div>
+  {% if csrf %}
+  <nav class="navigation" aria-label="{{ t('nav.label') }}">
+    <a href="/">{{ t("nav.start") }}</a>
+    <a href="/ki">{{ t("nav.ai") }}</a>
+    <a href="/einrichtung">{{ t("nav.setup") }}</a>
+  </nav>
+  {% endif %}
+</header>
+<main class="inhalt">
+{% block main %}{% endblock %}
+</main>
+{% if csrf %}
+<footer class="fuss">
+  <form method="post" action="/beenden">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button type="submit" class="knopf-leise">{{ t("footer.quit") }}</button>
+    <span class="hinweis">{{ t("footer.quit_hint") }}</span>
+  </form>
+</footer>
+{% endif %}
+</body>
+</html>

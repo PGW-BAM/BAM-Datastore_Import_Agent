@@ -1,0 +1,38 @@
+/* Structure of the app pages. Colours and fonts come from bam_tokens.css only (var(--...)); none is written here. */
+*,*::before,*::after{box-sizing:border-box}
+html{font-size:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f);line-height:1.5;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3{font-family:var(--fh);color:var(--head);line-height:1.25;margin:0 0 .6em}
+h1{font-size:1.75rem}
+a{color:var(--accent-strong)}
+code,pre,kbd{font-family:var(--m)}
+:focus-visible{outline:3px solid var(--accent-strong);outline-offset:2px}
+
+.kopf{background:var(--bam-petrol);color:var(--paper)}
+.kopf-innen{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem 2rem;padding:.9rem 1.5rem}
+.kopf-name{font-family:var(--fh);font-size:1.25rem;color:var(--paper);text-decoration:none}
+.kopf-projekt{display:flex;gap:1rem;align-items:baseline}
+.kopf-titel{font-family:var(--fh)}
+.kopf-fach,.kopf-leer{color:var(--gray-3)}
+.navigation{display:flex;flex-wrap:wrap;gap:0 1.5rem;padding:0 1.5rem;border-top:1px solid var(--bam-steel)}
+.navigation a{color:var(--paper);text-decoration:none;padding:.6rem 0;border-bottom:3px solid transparent}
+.navigation a:hover,.navigation a:focus-visible{border-bottom-color:var(--accent)}
+
+.inhalt{flex:1;width:100%;max-width:72rem;margin:0 auto;padding:1.5rem}
+.abschnitt{background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow-card);padding:1.5rem;margin:0 0 1.5rem}
+.meldung{font-size:1.1rem}
+.hinweis{color:var(--muted);margin:.5rem 0 0}
+.fehler{border-left:6px solid var(--bam-red)}
+
+.knopf,.knopf-leise{font:inherit;cursor:pointer;padding:.5rem 1.1rem;border:1px solid var(--bam-petrol);text-decoration:none;display:inline-block}
+.knopf{background:var(--bam-petrol);color:var(--paper)}
+.knopf-leise{background:var(--paper);color:var(--bam-petrol)}
+.knopf:hover,.knopf-leise:hover{border-color:var(--accent-strong)}
+
+.fuss{border-top:1px solid var(--line);background:var(--paper);padding:.8rem 1.5rem}
+.fuss form{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;max-width:72rem;margin:0 auto}
+.fuss .hinweis{margin:0}
+
+@media (max-width:40rem){
+  .kopf-innen,.navigation,.inhalt,.fuss{padding-left:1rem;padding-right:1rem}
+}

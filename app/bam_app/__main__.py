@@ -268,9 +268,23 @@ def main(argv=None, ask=input) -> int:
     z.add_argument("name")
     z.add_argument("direction", choices=["kleiner", "größer"])
     z.add_argument("--reason", required=True, help="warum (wird als Abweichung festgehalten)")
+    v = sub.add_parser("serve", help="die Oberfläche im Browser starten (lokaler Server)")
+    v.add_argument("--workspace", dest="serve_workspace", type=Path, default=None,
+                   help="Arbeitsordner (sonst der gespeicherte aus den Einstellungen)")
+    v.add_argument("--no-browser", action="store_true", help="keinen Browser öffnen, die Adresse ausgeben")
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         return _doctor(a.try_id)
+    if a.cmd == "serve":
+        try:
+            from .web import server
+        except ImportError:
+            print("Für die Oberfläche fehlen Pakete. Bitte installieren: pip install \"bam-app[web]\"")
+            return 2
+        try:
+            return server.serve(a.serve_workspace, open_browser=not a.no_browser)
+        except KeyboardInterrupt:
+            return 130
     ws = Workspace(a.workspace)
 
     if a.cmd == "new":

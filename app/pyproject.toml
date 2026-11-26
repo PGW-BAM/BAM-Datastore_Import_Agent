@@ -11,7 +11,8 @@ standard = ["bam-masterdata"]
 anthropic = ["anthropic>=1.0"]
 openai = ["openai>=1.40"]
 keys = ["keyring>=24"]
-dev = ["pytest>=8"]
+web = ["fastapi>=0.110", "uvicorn>=0.29", "jinja2>=3.1"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -21,4 +22,4 @@ build-backend = "setuptools.build_meta"
 include = ["bam_app*"]
 
 [tool.setuptools.package-data]
-bam_app = ["prompts/*.md", "providers/*.yaml"]
+bam_app = ["prompts/*.md", "providers/*.yaml", "web/templates/**", "web/static/**"]

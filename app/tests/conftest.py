@@ -53,6 +53,17 @@ def no_real_settings_or_keys(tmp_path, monkeypatch, keys):
     monkeypatch.setattr(settings, "FILE", tmp_path / "kein-bam_app" / "config.toml")
 
 
+@pytest.fixture(autouse=True)
+def no_real_server_files(tmp_path, monkeypatch):
+    """The state file and the log of the web server of this person (~/.bam_app) are never read or written by a test."""
+    try:
+        from bam_app.web import server
+    except ImportError:            # the web extra is not installed: nothing to redirect
+        return
+    monkeypatch.setattr(server, "STATE_FILE", tmp_path / "kein-bam_app" / "server.json")
+    monkeypatch.setattr(server, "LOG_FILE", tmp_path / "kein-bam_app" / "server.log")
+
+
 @pytest.fixture
 def root(tmp_path) -> Path:
     """Workspace root with projects/synthese, generated/catalog.json and schemas/."""

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ t("start.title") }} - {{ t("app.name") }}{% endblock %}
+{% block main %}
+<section class="abschnitt">
+  <h1>{{ t("start.heading") }}</h1>
+  <p>{{ t("app.tagline") }}</p>
+  {% if workspace %}<p>{{ t("start.workspace", path=workspace) }}</p>
+  {% else %}<p>{{ t("start.no_workspace") }}</p>{% endif %}
+  <p class="hinweis">{{ t("start.placeholder") }}</p>
+</section>
+{% endblock %}

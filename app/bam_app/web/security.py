@@ -1,0 +1,271 @@
+"""The protection of the local server (spec 15.4): who may talk to it, and what its answers may do in a browser.
+
+Everything here is one ASGI middleware with an explicit list of open paths. A route that a later task adds is protected
+without doing anything; there is no per-route switch that could be forgotten.
+
+What it defends against: another web page in the person's browser that sends requests to http://127.0.0.1:<port>
+(foreign Host or Origin, cross-site form posts, framing), another process of the same machine that knows the port but not
+the launch key, and content produced by an AI model (see sandboxed_document).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+import urllib.parse
+from http.cookies import SimpleCookie
+from typing import Callable
+
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import Response
+
+SESSION_COOKIE = "bam_session"
+TICKET_SECONDS = 60
+MAX_BODY = 256 * 1024
+MAX_FIELDS = 200
+MAX_TICKETS = 20
+MAX_SESSIONS = 20
+OPEN_PATHS = frozenset({"/enter", "/launch", "/ping"})
+OPEN_PREFIXES = ("/static/",)
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+SANDBOX_MARK = "x-bam-sandboxed"      # set by sandboxed_document, removed by the middleware before the answer leaves
+
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+       "connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+SANDBOX_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+               "img-src data:; frame-ancestors 'self'")
+COMMON_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+}
+
+
+class Gate:
+    """Launch key, one-time tickets, sessions and form tokens of one server. Time comes from the injected clock."""
+
+    def __init__(self, launch_key: str, server_secret: bytes, clock: Callable[[], float]):
+        self.launch_key = launch_key
+        self._secret = server_secret
+        self._clock = clock
+        self._tickets: list[tuple[str, float]] = []
+        self._sessions: list[str] = []
+
+    def check_launch_key(self, given: str | None) -> bool:
+        return isinstance(given, str) and hmac.compare_digest(given.encode("utf-8"), self.launch_key.encode("utf-8"))
+
+    def new_ticket(self) -> str:
+        now = self._clock()
+        self._tickets = [(t, e) for t, e in self._tickets if e > now][-(MAX_TICKETS - 1):]
+        ticket = secrets.token_urlsafe(32)
+        self._tickets.append((ticket, now + TICKET_SECONDS))
+        return ticket
+
+    def redeem(self, ticket: str | None) -> str | None:
+        """Exchange a ticket for a new session id. The ticket is gone afterwards, whatever the outcome for others."""
+        if not isinstance(ticket, str):
+            return None
+        now, found, rest = self._clock(), None, []
+        for t, expires in self._tickets:
+            if hmac.compare_digest(t.encode("utf-8"), ticket.encode("utf-8")):
+                found = expires
+            else:
+                rest.append((t, expires))
+        self._tickets = rest
+        if found is None or found <= now:
+            return None
+        session = secrets.token_urlsafe(32)
+        self._sessions = (self._sessions + [session])[-MAX_SESSIONS:]
+        return session
+
+    def valid_session(self, session: str | None) -> bool:
+        if not session:
+            return False
+        ok = False
+        for s in self._sessions:
+            ok |= hmac.compare_digest(s.encode("utf-8"), session.encode("utf-8"))
+        return ok
+
+    def csrf_for(self, session: str) -> str:
+        return hmac.new(self._secret, session.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def valid_csrf(self, session: str, given: str | None) -> bool:
+        return isinstance(given, str) and hmac.compare_digest(given.encode("utf-8"), self.csrf_for(session).encode("utf-8"))
+
+
+def parse_form(body: bytes) -> dict[str, str]:
+    """url-encoded fields, the last value of a repeated name wins. UnicodeDecodeError or ValueError for bad input."""
+    text = body.decode("utf-8")           # strict
+    return dict(urllib.parse.parse_qsl(text, keep_blank_values=True, max_num_fields=MAX_FIELDS, errors="strict"))
+
+
+async def form(request) -> dict[str, str]:
+    """The posted form of a request, without the form token. Bad UTF-8 or too many fields: 400 (an error page)."""
+    from starlette.exceptions import HTTPException
+    try:
+        fields = parse_form(await request.body())
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(400) from None
+    fields.pop("_csrf", None)
+    return fields
+
+
+def sandboxed_document(html: str) -> Response:
+    """HTML that a model had a hand in (the generated review pages). It runs in an opaque origin: it cannot read the app's
+    cookie or call its routes, and it may only be framed by the app itself. It talks to the app by postMessage only."""
+    response = Response(html, media_type="text/html; charset=utf-8")
+    response.headers["content-security-policy"] = SANDBOX_CSP
+    response.headers["x-frame-options"] = "SAMEORIGIN"
+    response.headers["cache-control"] = "no-store"
+    response.headers[SANDBOX_MARK] = "1"
+    return response
+
+
+def own_hosts(port: int) -> tuple[str, str]:
+    return f"127.0.0.1:{port}", f"localhost:{port}"
+
+
+def _cookie(headers: Headers, name: str) -> str | None:
+    raw = headers.get("cookie")
+    if not raw:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(raw)
+    except Exception:           # noqa: BLE001 - a malformed Cookie header is no session
+        return None
+    return jar[name].value if name in jar else None
+
+
+class Replay:
+    """receive() that hands out an already read body once and then passes on whatever the server still has to say."""
+
+    def __init__(self, body: bytes, receive):
+        self._body, self._receive, self._sent = body, receive, False
+
+    async def __call__(self):
+        if not self._sent:
+            self._sent = True
+            return {"type": "http.request", "body": self._body, "more_body": False}
+        return await self._receive()
+
+
+class TooLarge(Exception):
+    pass
+
+
+async def read_body(headers: Headers, receive) -> bytes:
+    length = headers.get("content-length")
+    if length is not None:
+        try:
+            if int(length) > MAX_BODY:
+                raise TooLarge
+        except ValueError:
+            raise TooLarge from None
+    chunks, size = [], 0
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            raise TooLarge
+        size += len(message.get("body", b""))
+        if size > MAX_BODY:
+            raise TooLarge
+        chunks.append(message.get("body", b""))
+        if not message.get("more_body"):
+            return b"".join(chunks)
+
+
+class SecurityMiddleware:
+    """Host, session, origin and form token for every request; the same headers on every response."""
+
+    def __init__(self, app, *, pages):
+        self.app = app
+        self.pages = pages              # pages.error_response(scope_app, status, ...) -> Response; avoids an import cycle
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":                         # no websockets in this app
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        state = {"started": False}
+        path = scope["path"]
+
+        async def guarded_send(message):
+            if message["type"] == "http.response.start":
+                state["started"] = True
+                self.finish_headers(message, path)
+            await send(message)
+
+        try:
+            await self.handle(scope, receive, guarded_send, state)
+        except Exception as e:      # noqa: BLE001 - whatever a route raises: an id for the person, the traceback for the log
+            if state["started"]:
+                self.pages.log_unexpected(scope["app"], e)
+                return
+            response = self.pages.unexpected_error(scope["app"], scope, e)
+            await response(scope, receive, guarded_send)
+
+    @staticmethod
+    def finish_headers(message: dict, path: str) -> None:
+        headers = MutableHeaders(raw=message["headers"])
+        sandboxed = SANDBOX_MARK in headers
+        if sandboxed:
+            del headers[SANDBOX_MARK]
+        else:
+            headers["content-security-policy"] = CSP
+            headers["x-frame-options"] = "DENY"
+        for name, value in COMMON_HEADERS.items():
+            headers[name] = value
+        if not path.startswith(OPEN_PREFIXES):
+            headers["cache-control"] = "no-store"
+
+    async def refuse(self, scope, receive, send, status: int, **extra) -> None:
+        await self.pages.error_response(scope["app"], scope, status, **extra)(scope, receive, send)
+
+    async def handle(self, scope, receive, send, state) -> None:
+        app, path, method = scope["app"], scope["path"], scope["method"]
+        headers = Headers(scope=scope)
+        port = app.state.config.port
+
+        if headers.get("host") not in own_hosts(port):                                   # DNS rebinding
+            return await self.refuse(scope, receive, send, 421)
+
+        if method not in SAFE_METHODS:
+            origin, site = headers.get("origin"), headers.get("sec-fetch-site")
+            if origin is not None and origin not in {f"http://{h}" for h in own_hosts(port)}:
+                return await self.refuse(scope, receive, send, 403)
+            if site is not None and site not in ("same-origin", "none"):
+                return await self.refuse(scope, receive, send, 403)
+            try:
+                body = await read_body(headers, receive)
+            except TooLarge:
+                return await self.refuse(scope, receive, send, 413)
+            receive = Replay(body, receive)
+        else:
+            body = b""
+
+        gate: Gate = app.state.gate
+        if path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
+            return await self.app(scope, receive, send)
+
+        session = _cookie(headers, SESSION_COOKIE)
+        if not gate.valid_session(session):
+            return await self.refuse(scope, receive, send, 401)
+        scope.setdefault("state", {})["csrf"] = gate.csrf_for(session)
+        scope["state"]["session"] = session
+
+        if method not in SAFE_METHODS:
+            given = headers.get("x-csrf")
+            if given is None:
+                try:
+                    given = parse_form(body).get("_csrf") if body else None
+                except (UnicodeDecodeError, ValueError):
+                    given = None
+            if not gate.valid_csrf(session, given):
+                return await self.refuse(scope, receive, send, 403)
+        await self.app(scope, receive, send)

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ t("error.title") }} - {{ t("app.name") }}{% endblock %}
+{% block main %}
+<section class="abschnitt fehler">
+  <h1>{{ t("error.title") }}</h1>
+  <p class="meldung">{{ message }}</p>
+  {% if error_id %}<p class="hinweis">{{ t("error.id", id=error_id) }}</p>
+  {% else %}<p class="hinweis">{{ t("error.code", code=status) }}</p>{% endif %}
+  {% if csrf %}<p><a class="knopf" href="/">{{ t("error.back") }}</a></p>{% endif %}
+</section>
+{% endblock %}
