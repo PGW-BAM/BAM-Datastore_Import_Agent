@@ -119,3 +119,60 @@ start_konsole.bat               die bisherige Startdatei mit Menü
   Modells in Prüfseiten und Texten, zweite Person am selben Rechner).
 - Ein Durchlauf im Browser mit abgespielten Ergebnissen; Bildschirmfotos bei 1280 und 1920 Pixel und schmal.
 - Von Hand durch die Person: Doppelklick, echter Schlüssel, echter Probelauf, echtes openBIS.
+
+---
+
+## Stand nach dem Bau (2026-11-26)
+
+Alle Aufgaben sind gebaut und gegengeprüft; maßgeblich ist das Repository. Die Gegenprüfungen fanden in jeder Aufgabe
+Fehler, die kein Test gezeigt hatte. Die wichtigsten:
+
+| Aufgabe | Befund der Gegenprüfung | Behoben in |
+|---|---|---|
+| 2 Einstellungen, Schlüssel | Ein Endpunkt konnte mit gemeldeten Kosten von 0 die Kostengrenze abschalten; Schlüsselname nicht an den Dienst gebunden; beliebige Umgebungsvariable als „API-Schlüssel“; persönliche Modelle trotz verbindlicher Liste; gleichzeitiges Speichern verlor Änderungen | `2a9766a`, `58e8443`, `0b903c3` |
+| 3 Server | Sitzungs-Cookie ging an jeden lokalen Port; zweiter Start schickte den Startschlüssel an ein fremdes Programm; ein fremdes Cookie meldete die Person ab; **jedes Formular wurde in einem echten Browser mit 403 abgelehnt** (`Origin: null`); Protokollfilter konnte den Server anhalten; Server endete trotz offenem, schlafendem Tab | `f09aa9a`, `845ed10`, `300389a`, `f9c27ef`, `48fceb4` |
+| 4 Arbeitsprozess | Antwort nicht an ihre Frage gebunden (ein Doppelklick gab die Zustimmung zum Datenhinweis); Abbruch hinterließ Sperren; `OPENBIS_TOKEN` der Umgebung ersetzte die Anmeldung; eine kaputte Zeile ließ einen Lauf für immer „arbeiten“ | `1d7cdb6`, `dbd8a6a` |
+| 5, 6 Seiten | Prüfseite hätte den Sitzungspfad lesen können; sie konnte den Antworttext unbemerkt durch „X freigegeben“ ersetzen; „Neues Issue öffnen“ nahm jede Adresse; ein alter Tab konnte den laufenden Lauf abbrechen | `e3b05e9`, `bc96b50`, `a69e737`, `4312261` |
+| 7 Start ohne Konsole | „Kein Python gefunden“ bei Umlaut im Benutzerordner; früher Fehlstart ohne jede Spur; kaputte oder verschobene Umgebung, doppelter Doppelklick, fehlende Fensterbibliothek, Abbruch der Einrichtung | `17fed29` |
+
+Was dabei entstand und bleibt: `app/tests/test_browser.py` fährt den Ablauf in Edge durch (Marke `browser`,
+übersprungen ohne Edge oder Playwright); `docs/superpowers/notes/web-routen.md` nennt die Regeln für neue Seiten;
+Bildschirmfotos des Rundgangs unter `docs/superpowers/bildschirmfotos/2026-11-26/`.
+
+Nicht geliefert, obwohl im Plan oder in der Spezifikation genannt: eine eigene Seite „openBIS“ (Anmeldung, Trockenlauf
+und Anlegen erscheinen als Halte auf der Projektseite), englische Texte, die Ersatzschrift Barlow als Datei.
+
+### Offene Punkte
+
+- Die eingebettete Prüfseite spricht noch vom „Chat mit dem Agenten“ und von „Text kopieren“ (Wortlaut aus
+  Variante 2); in der App übernimmt der Knopf den Text als Vorschlag.
+- Ein Klick im selben Augenblick wie ein Scrollen kann im Rahmen der Prüfseite landen statt auf einem Knopf der App
+  (der Browser führt den abgeschotteten Rahmen in einem eigenen Prozess). Mit 0,3 Sekunden Abstand tritt es nicht auf.
+- Preise für Modelle über Requesty und Mistral fehlen in `models.yaml`: Die Kostengrenze zählt dort vorsichtig und
+  hält Läufe eher zu früh an.
+- Keine Gesamtkostengrenze je Aufgabe (offen seit Baustufe 1).
+- Zwei gleichzeitige Starts von Konsole und Server sind beim Schreiben der Einstellungen nur durch Wiederholen
+  abgesichert, nicht durch eine gemeinsame Sperre.
+- Ordnernamen mit `!`, `^` oder `%NAME%` kann `start_app.bat` nicht.
+
+### Von Hand zu prüfen (durch die Person, in dieser Reihenfolge)
+
+1. Doppelklick auf `start_app.bat`: Blitzt die Konsole nur kurz auf? Erscheint das Fenster vor dem Explorer? Kommt die
+   Installation durch den Proxy, wie lange dauert sie, endet sie mit „teilweise“? (`~/.bam_app/setup.log`)
+2. Öffnet sich der Browser mit „Wo sollen Ihre Projekte liegen?“; funktioniert „Ordner auswählen …“ (Dialog im
+   Vordergrund)?
+3. „KI verbinden“: Requesty-Schlüssel eingeben, „Speichern und prüfen“; steht er danach in der Windows-Anmeldeinformations-
+   verwaltung unter `bam_app` und nirgends sonst? Modelle je Stufe wählen, „Als Standard“, „Probelauf“ (kostet wenige
+   Cent).
+4. Mistral Vibe: erkannt mit richtiger Fassung? Probelauf. (Der Adapter ist gegen 2.26.1 gemessen.)
+5. Zweiter Doppelklick bei laufender App: nur ein neuer Tab, kein zweiter Server (Task-Manager: `pythonw.exe`).
+   Zweimal schnell hintereinander klicken.
+6. Ein echtes Projekt bis Prüfpunkt A: Fragen beantworten, Prüfseite im Rahmen lesen, Vorschlag übernehmen, Häkchen,
+   senden. Eigenen Text tippen und dann in der Prüfseite klicken: Bleibt Ihr Text stehen?
+7. openBIS-Anmeldung an der Testinstanz, Lesen, später Trockenlauf und Anlegen (Plan 1b, Task 8 Step 4b gilt weiter).
+8. Projekt in zwei Tabs öffnen, in einem abbrechen, im anderen antworten: Sagt der alte Tab, dass er veraltet ist?
+9. „Beenden“; danach zeigt ein noch offener Tab „Die App wurde beendet“.
+10. Tab zwei Stunden im Hintergrund lassen oder den Rechner 15 Minuten schlafen legen: Läuft die App noch?
+11. Desktop-Verknüpfung anlegen und von dort starten.
+12. Einen Start absichtlich scheitern lassen (z. B. `.venv` umbenennen, während kein Server läuft): Baut das Fenster
+    die Umgebung neu, und was steht in `start.log`?

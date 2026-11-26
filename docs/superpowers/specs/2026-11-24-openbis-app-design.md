@@ -664,6 +664,36 @@ Abschnitt 6.3 sagte, Anmelden geschehe im Terminal. Neu:
   (`sandbox`, ohne gleichen Ursprung) und sprechen nur über `postMessage` mit der App.
 - Der Server endet, wenn die Person „Beenden“ wählt oder wenn länger kein Fenster offen ist und kein Lauf arbeitet.
 
+Was die Gegenprüfungen daran geändert haben (maßgeblich sind das Repository und
+`docs/superpowers/notes/web-routen.md`):
+
+- **Zufälliger Pfad.** Cookies gelten je Host, nicht je Port: Ein anderes Programm auf `127.0.0.1` hätte das
+  Sitzungs-Cookie bekommen können. Alle Seiten liegen deshalb unter `/s/<zufällig>/`, bei jedem Start neu gewählt, und
+  das Cookie gilt nur für diesen Pfad. Am Stamm offen sind nur `/enter`, `/launch`, `/static/` und `/r/`.
+- **Herkunft.** Unter `Referrer-Policy: no-referrer` sendet ein Browser bei einem abgeschickten Formular
+  `Origin: null`. Angenommen wird das nur zusammen mit `Sec-Fetch-Site: same-origin`; eigener Host ist allein
+  `127.0.0.1:<Port>`.
+- **Prüfseiten** liegen nie unter dem Sitzungspfad, sondern unter `/r/<Einmal-Token>` (15 Minuten, nur solange ihr
+  Prüfpunkt offen ist), immer mit der Abschottung im Antwortkopf. Eine Nachricht aus dem Rahmen füllt nur einen
+  Vorschlag; ins Antwortfeld kommt er durch einen Knopf der App. **Eine Freigabe braucht das Häkchen „Ich gebe
+  Prüfpunkt X frei“ auf der Seite der App.**
+- **Antworten gehören zu ihrer Frage.** Jeder Halt und jede Rückfrage trägt eine laufende Nummer, die je Lauf an
+  zufälliger Stelle beginnt; die Bestätigung zum Anlegen nennt ihren Plan. Abbrechen und „Größe anpassen“ gelten nur für
+  den Stand, den die Seite zeigt.
+- **Zweiter Start.** Starter und laufender Server weisen sich gegenseitig über den Schlüssel der Zustandsdatei aus
+  (mit Einmalwert und Uhrzeit); der Schlüssel selbst wird nie gesendet.
+- **Lebenszeit.** Ohne Lebenszeichen einer Seite endet der Server nach 12 Stunden (Browser legen Tabs schlafen), nie
+  während ein Lauf arbeitet; die Seite sagt, wenn die App beendet ist.
+- **Spuren für die Fehlersuche** im Ordner `~/.bam_app`: `server.log`, `start.log` (was der Server beim Start
+  ausgibt), `setup.log` (Ausgabe der Einrichtung), `launcher.log`. Schlüsselwerte werden im Protokoll unkenntlich
+  gemacht.
+- **Schlüsselnamen** gehören zu ihrem Dienst (`REQUESTY_API_KEY` nur an Requesty, `MISTRAL_API_KEY` nur an Mistral,
+  `BAM_APP_CUSTOM_API_KEY` für eigene Endpunkte), müssen auf `_API_KEY` enden, und aus der Umgebung liest die App nur
+  ihre eigenen Namen; alles andere nur aus dem Schlüsselspeicher. Persönliche Modelle je Stufe gelten nur, wenn die
+  Liste des Fachbereichs nicht verbindlich ist.
+- **Vorführmodus** (`serve --replay … --offline`): abgespielte Ergebnisse statt eines KI-Anbieters, auf jeder Seite
+  gekennzeichnet. openBIS bleibt dabei echt.
+
 ### 15.5 Was dieser Schritt nicht enthält
 
 Seite „Fachbereich“ (Baustufe 3), englische Texte (die Seiten sind dafür vorbereitet, geliefert wird Deutsch),
