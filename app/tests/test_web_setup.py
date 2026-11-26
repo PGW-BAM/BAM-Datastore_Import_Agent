@@ -53,7 +53,7 @@ def test_the_folder_page_proposes_the_folder_in_the_user_profile(tmp_path, monke
     app, c, token, runner = app_with_fakes(None)
     html = c.get(url(app, "/einrichtung/ordner")).text
     assert str(tmp_path / "Profil" / "BAM_DataStore_Arbeitsordner") in html
-    assert "Ordner auswählen" in html and "Übernehmen und weiter" in html and 'class="schritte"' in html
+    assert "Ordner auswählen" in html and "Übernehmen und weiter" in html and 'class="schritte schritte-kurz"' in html
 
 
 def test_the_folder_page_shows_the_saved_folder(tmp_path):

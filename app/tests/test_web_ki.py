@@ -43,7 +43,6 @@ def test_the_page_starts_a_check_and_shows_all_six_choices_in_two_groups(tmp_pat
     order = [html.index(f'id="karte-{cid}"') for cid in ("requesty", "mistral", "anthropic", "custom", "vibe", "claude")]
     assert order == sorted(order)
     assert html.index("Mit einem Schlüssel") < order[0] < order[3] < html.index("Mit einem Programm auf diesem Rechner") < order[4]
-    assert "Die App arbeitet zurzeit mit" in html
     assert "nicht für vertrauliche Inhalte" in html and "persönlichen Abo" in html
     c.get(url(app, "/ki"))
     assert runner.actions() == ["probe_all"]                     # a fresh result is shown again, not asked again
@@ -288,6 +287,103 @@ def test_the_default_of_another_preset_switches_the_address_with_its_key_name(tm
     app, c, token, runner = app_with_fakes(tmp_path, answers())
     post(c, app, token, "/ki/standard/requesty")
     assert settings.load()["api_openai"] == {"base_url": EU, "key_env": "REQUESTY_API_KEY"}
+
+
+# --- nothing is chosen before the person chooses; cards open on demand --------------------------------------------
+
+def card_html(html: str, cid: str) -> str:
+    start = html.rindex("<article", 0, html.index(f'id="karte-{cid}"'))
+    return html[start:html.index("</article>", start)]
+
+
+def form_block_open(card: str) -> bool:
+    tag = card[card.index('<details class="mehr karte-mehr"'):].split(">", 1)[0]
+    return " open" in tag
+
+
+def test_a_fresh_machine_shows_no_provider_as_chosen(tmp_path):
+    from bam_app.web import views_ki
+    assert settings.load()["provider"] == "claude_cli" and views_ki.chosen_provider() is None
+    app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(claude_cli=("nicht angemeldet", False))))
+    html = c.get(url(app, "/ki")).text
+    assert "Noch kein Anbieter gewählt" in html and "Einen Anbieter wählen" in html
+    assert "arbeitet zurzeit mit" not in html and "fertig einrichten" not in html
+    assert f'href="{url(app, "/ki")}#karten"' in html and html.count("knopf-haupt") == 1
+    assert "marke-standard" not in html
+    setup = c.get(url(app, "/einrichtung/fertig")).text
+    assert "noch nicht gewählt" in setup
+
+
+@pytest.mark.parametrize("content", ['provider = "claude_cli"\n', 'provider = "irgendwas"\n', "kaputt = [\n", ""])
+def test_the_chosen_provider_is_what_the_file_names(tmp_path, content):
+    from bam_app.web import views_ki
+    settings.FILE.parent.mkdir(parents=True, exist_ok=True)
+    settings.FILE.write_text(content, encoding="utf-8")
+    assert views_ki.chosen_provider() == ("claude_cli" if content.startswith('provider = "claude_cli"') else None)
+
+
+def test_a_written_provider_is_shown_as_chosen(tmp_path):
+    settings.save({"provider": "claude_cli"})
+    app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(claude_cli=("nicht angemeldet", False))))
+    html = c.get(url(app, "/ki")).text
+    assert "Die App arbeitet zurzeit mit Claude Code" in html and "Claude Code fertig einrichten" in html
+    assert form_block_open(card_html(html, "claude"))                  # the chosen provider's block is open
+
+
+def test_cards_are_calm_their_form_blocks_closed_by_default(tmp_path):
+    app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(vibe_cli=("bereit", True))))
+    html = c.get(url(app, "/ki")).text
+    for cid in ("requesty", "mistral", "anthropic", "custom", "vibe", "claude"):
+        card = card_html(html, cid)
+        assert not form_block_open(card), cid
+        before = card[:card.index('<details class="mehr karte-mehr"')]
+        assert 'name="api_key"' not in before and before.count("<button") <= 1, cid     # at most one action outside
+        assert "knopf-haupt" not in card, cid
+    assert "Einrichten" in card_html(html, "mistral") and "Als Standard verwenden" in card_html(html, "vibe")
+
+
+def test_a_card_with_a_message_opens_its_block(tmp_path, keys):
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    r = post(c, app, token, "/ki/schluessel/anthropic", api_key="")
+    html = c.get(r.headers["location"]).text
+    assert form_block_open(card_html(html, "anthropic")) and not form_block_open(card_html(html, "mistral"))
+
+
+def test_a_card_named_by_the_address_is_opened_by_script(tmp_path):
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "bam_app" / "web" / "static" / "karten.js").read_text(encoding="utf-8")
+    assert "location.hash" in js and "karte-mehr" in js and "hashchange" in js
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    assert '<script src="/static/karten.js" defer>' in c.get(url(app, "/ki")).text
+
+
+def test_the_program_cards_show_the_caution_and_keep_the_terms_in_a_block(tmp_path):
+    from bam_app import __main__ as cli_main
+    from bam_app.web.texts import t
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    html = c.get(url(app, "/ki")).text
+    for cid in ("vibe", "claude"):
+        card = card_html(html, cid)
+        caution = card[card.index('class="notiz notiz-vorsicht"'):].split("</div>", 1)[0]
+        assert cli_main.CLI_NOTICE in caution, cid
+        terms = card[card.index("Hinweis zu persönlichen Abos") - 200:]
+        assert terms.index("<details") < terms.index("Hinweis zu persönlichen Abos")
+        assert t("ki.personal_note") in card and t(f"ki.privacy.cli_{cid}") in card
+        ziel = card[card.index('class="karte-ziel"'):].split("</div>", 1)[0]
+        assert ziel.count("<span>") == 1, cid
+
+
+def test_the_vibe_key_field_belongs_to_the_second_choice(tmp_path):
+    from pathlib import Path
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    card = card_html(c.get(url(app, "/ki")).text, "vibe")
+    own = card[card.index('class="nur-eigen"'):]
+    assert own.index('id="schluessel-vibe"') < own.index("Schlüssel speichern") < own.index('class="aktionen nur-vibe"')
+    css = (Path(__file__).resolve().parents[1] / "bam_app" / "web" / "static" / "app.css").read_text(encoding="utf-8")
+    block = css[css.index("@supports selector(:has(*))"):]
+    assert '.vibe-wahl:not(:has(input[value="eigen"]:checked)) .nur-eigen{display:none}' in block
+    assert '.vibe-wahl:has(input[value="eigen"]:checked) .nur-vibe{display:none}' in block
+    assert ".nur-eigen{display:none}" not in css[:css.index("@supports selector(:has(*))")]   # visible without :has
 
 
 PROFILE = """division: FB 7.2

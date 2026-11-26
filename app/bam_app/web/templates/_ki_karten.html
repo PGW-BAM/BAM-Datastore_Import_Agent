@@ -1,25 +1,37 @@
 {#- The content of "KI verbinden", shared by /ki and /einrichtung/ki (included with the page's context).
-    Every address goes through url(); q sends the person back to the set-up frame after a POST. -#}
+    Every address goes through url(); q sends the person back to the set-up frame after a POST.
+    A card shows its title, pill, one sentence, where the data goes and at most one quiet action; everything to set it
+    up sits in its form block (ui.mehr, klasse "karte-mehr"), open only when the card is the chosen provider, has a
+    message or running work (card.open), or is the #fragment of the address (karten.js). -#}
 {% import "_ui.html" as ui with context %}
 {% set q = "?zurueck=einrichtung" if setup else "" %}
 {% set here = url("/einrichtung/ki") if setup else url("/ki") %}
 
-{% macro bereit_aktionen(c) %}
+{% macro probelauf(c) %}
+{% if c.try_job %}
+  {{ ui.verlauf(t("ki.trying"), seit=c.try_job.elapsed(now), auftrag=c.try_job.id) }}
+{% else %}
+  <form class="inline" method="post" action="{{ url('/ki/probelauf/' ~ c.choice.id) ~ q }}">{{ ui.csrf_field() }}
+    {{ ui.knopf(t("ki.try"), "leise", describedby="probe-" ~ c.choice.id) }}</form>
+  <span class="feld-hilfe" id="probe-{{ c.choice.id }}">{{ t("ki.try_help") }}</span>
+{% endif %}
+{% endmacro %}
+
+{#- the one action outside the form block: make it the default, or (when it is) the trial run -#}
+{% macro haupt_aktion(c) %}
 {% if c.ready and c.allowed %}
 <div class="karte-aktionen">
   {% if not c.default %}
   <form class="inline" method="post" action="{{ url('/ki/standard/' ~ c.choice.id) ~ q }}">{{ ui.csrf_field() }}{{ ui.knopf(t("ki.use_default"), "leise") }}</form>
-  {% endif %}
-  {% if c.try_job %}
-    {{ ui.verlauf(t("ki.trying"), seit=c.try_job.elapsed(now), auftrag=c.try_job.id) }}
-  {% else %}
-  <form class="inline" method="post" action="{{ url('/ki/probelauf/' ~ c.choice.id) ~ q }}">{{ ui.csrf_field() }}
-    {{ ui.knopf(t("ki.try"), "link", describedby="probe-" ~ c.choice.id) }}</form>
-  <span class="feld-hilfe" id="probe-{{ c.choice.id }}">{{ t("ki.try_help") }}</span>
-  {% endif %}
+  {% else %}{{ probelauf(c) }}{% endif %}
 </div>
-{% endif %}
+{% elif c.try_job %}{{ ui.verlauf(t("ki.trying"), seit=c.try_job.elapsed(now), auftrag=c.try_job.id) }}{% endif %}
 {% if c.try_text %}<p class="karte-ergebnis" aria-live="polite"><b>{{ t("ki.try_result_ok") if c.try_ok else t("ki.try_result_failed") }}</b> {{ c.try_text }}</p>{% endif %}
+{% endmacro %}
+
+{#- inside the form block of a ready card that is not the default: the trial run -#}
+{% macro probelauf_im_block(c) %}
+{% if c.ready and c.allowed and not c.default and not c.try_job %}<div class="aktionen">{{ probelauf(c) }}</div>{% endif %}
 {% endmacro %}
 
 {% macro schluessel_loeschen(c) %}
@@ -45,6 +57,12 @@
 <div class="karte-ziel"><b>{{ t("ki.where") }}</b>{% for s in c.privacy %}<span>{{ s }}</span>{% endfor %}</div>
 {% endmacro %}
 
+{#- the programs: the caution as a notice, the terms of personal subscriptions in an expandable block (spec 6.3) -#}
+{% macro programm_hinweise(c) %}
+{{ ui.notiz("vorsicht", text=c.caution) }}
+{% call ui.mehr(t("ki.personal_title")) %}<p>{{ c.personal }}</p>{% endcall %}
+{% endmacro %}
+
 {% macro schluessel_karte(c) %}
 {% set cid = c.choice.id %}
 {% call ui.karte(c.title, id="karte-" ~ cid, untertitel=t("ki.key_sub"), marken=c.pills, zustand=c.state) %}
@@ -59,11 +77,14 @@
     <p class="hinweis">{{ t("ki.preset_not_selected") }}</p>
   {% endif %}
 </div>
-{{ ui.notizen(notes, cid) }}
 {{ ziel(c) }}
+{{ ui.notizen(notes, cid) }}
 {% if not c.allowed %}
   <p class="hinweis">{{ t("ki.not_allowed") }}</p>
 {% else %}
+  {% if c.model_job %}{{ ui.verlauf(t("ki.fetching_models"), seit=c.model_job.elapsed(now), auftrag=c.model_job.id) }}{% endif %}
+  {{ haupt_aktion(c) }}
+  {% call ui.mehr(t("ki.change") if c.key_stored else t("ki.set_up"), offen=c.open, klasse="karte-mehr", id="einrichten-" ~ cid) %}
   {{ schluessel_loeschen(c) }}
   <form method="post" action="{{ url('/ki/schluessel/' ~ cid) ~ q }}">
     {{ ui.csrf_field() }}
@@ -78,10 +99,9 @@
                    hilfe=t("ki.key_help_stored") if c.key_stored else t("ki.key_help")) }}
     <div class="aktionen">{{ ui.knopf(t("ki.save_check") if not c.key_stored or c.selected else t("ki.use_preset"), "leise") }}</div>
   </form>
-  {% if c.model_job %}{{ ui.verlauf(t("ki.fetching_models"), seit=c.model_job.elapsed(now), auftrag=c.model_job.id) }}{% endif %}
   {% if c.selected and c.key_stored and c.models %}
-  {% call ui.mehr(t("ki.models_title"), offen=not c.tiers) %}
-  <p>{{ t("ki.models_text") }}</p>
+  <h4>{{ t("ki.models_title") }}</h4>
+  <p class="feld-hilfe">{{ t("ki.models_text") }}</p>
   <form method="post" action="{{ url('/ki/modelle/' ~ cid) ~ q }}">
     {{ ui.csrf_field() }}
     <datalist id="modelle-{{ cid }}">{% for m in c.models %}<option value="{{ m }}"></option>{% endfor %}</datalist>
@@ -95,9 +115,9 @@
     <div class="aktionen">{{ ui.knopf(t("ki.models_save"), "leise") }}
       {{ ui.knopf(t("ki.models_fetch"), "link", formaction=url("/ki/modelle/" ~ cid ~ "/abfragen") ~ q) }}</div>
   </form>
-  {% endcall %}
   {% endif %}
-  {{ bereit_aktionen(c) }}
+  {{ probelauf_im_block(c) }}
+  {% endcall %}
 {% endif %}
 {% endcall %}
 {% endmacro %}
@@ -110,29 +130,37 @@
   {% if c.detail and not c.ready and c.probe_state != "nicht installiert" %}<p class="hinweis">{{ c.detail }}</p>{% endif %}
   {% if c.ready %}<p class="hinweis">{{ t("ki.vibe_login_note") }}</p>{% endif %}
 </div>
-{{ ui.notizen(notes, "vibe") }}
 {{ ziel(c) }}
+{{ programm_hinweise(c) }}
+{{ ui.notizen(notes, "vibe") }}
 {% if not c.allowed %}
   <p class="hinweis">{{ t("ki.not_allowed") }}</p>
 {% else %}
+  {{ haupt_aktion(c) }}
+  {% call ui.mehr(t("ki.change") if c.found else t("ki.set_up"), offen=c.open, klasse="karte-mehr", id="einrichten-vibe") %}
   {% if c.probe_state == "nicht installiert" %}
-  {% call ui.mehr(t("ki.vibe_install_title"), offen=True) %}
+    <h4>{{ t("ki.vibe_install_title") }}</h4>
     <ol class="schritte-text"><li>{{ t("ki.vibe_install_1") }}</li><li>{{ t("ki.vibe_install_2") }} <code>uv tool install mistral-vibe</code></li><li>{{ t("ki.vibe_install_3") }}</li></ol>
     <p class="hinweis">{{ t("ki.vibe_install_console") }}</p>
-  {% endcall %}
   {% endif %}
   {{ schluessel_loeschen(c) }}
-  <form method="post" action="{{ url('/ki/vibe') ~ q }}">
+  {#- the key field and its button belong to the second choice: CSS hides them while the first is chosen (:has);
+      where :has is unknown they stay visible -#}
+  <form class="vibe-wahl" method="post" action="{{ url('/ki/vibe') ~ q }}">
     {{ ui.csrf_field() }}
     {% call ui.wahl(t("ki.vibe_mode_legend")) %}
       {{ ui.wahl_karte("modus", "vibe", t("ki.vibe_mode_vibe"), t("ki.vibe_mode_vibe_text"), checked=not c.own_key, id="vibe-modus-vibe") }}
       {{ ui.wahl_karte("modus", "eigen", t("ki.vibe_mode_own"), t("ki.vibe_mode_own_text"), checked=c.own_key, id="vibe-modus-eigen") }}
     {% endcall %}
-    {{ ui.passwort("api_key", t("ki.key_new") if c.key_stored else t("ki.vibe_key_label"), id="schluessel-vibe",
-                   hilfe=t("ki.key_help_stored") if c.key_stored else t("ki.vibe_key_help")) }}
-    <div class="aktionen">{{ ui.knopf(t("ki.vibe_save"), "leise") }}</div>
+    <div class="nur-eigen">
+      {{ ui.passwort("api_key", t("ki.key_new") if c.key_stored else t("ki.vibe_key_label"), id="schluessel-vibe",
+                     hilfe=t("ki.key_help_stored") if c.key_stored else t("ki.vibe_key_help")) }}
+      <div class="aktionen">{{ ui.knopf(t("ki.vibe_save_own"), "leise") }}</div>
+    </div>
+    <div class="aktionen nur-vibe">{{ ui.knopf(t("ki.vibe_save"), "leise") }}</div>
   </form>
-  {{ bereit_aktionen(c) }}
+  {{ probelauf_im_block(c) }}
+  {% endcall %}
 {% endif %}
 {% endcall %}
 {% endmacro %}
@@ -142,22 +170,29 @@
 <div class="karte-text">
   <p>{{ c.what }}</p>
   {% if c.version %}<p><b>{{ t("ki.found_version", version=c.version) }}</b>{% if c.ready %} · {{ c.detail }}{% endif %}</p>{% endif %}
-  {% if c.probe_state == "nicht installiert" %}<p class="hinweis">{{ t("ki.claude_install") }}</p>
-  {% elif c.detail and not c.ready %}<p class="hinweis">{{ c.detail }}</p>{% endif %}
+  {% if c.detail and not c.ready and c.probe_state != "nicht installiert" %}<p class="hinweis">{{ c.detail }}</p>{% endif %}
 </div>
-{{ ui.notizen(notes, "claude") }}
 {{ ziel(c) }}
+{{ programm_hinweise(c) }}
+{{ ui.notizen(notes, "claude") }}
 {% if not c.allowed %}
   <p class="hinweis">{{ t("ki.not_allowed") }}</p>
 {% else %}
-  {% if c.found and not c.ready and not c.checking %}
+  {{ haupt_aktion(c) }}
+  {% if not c.ready or not c.default %}
+  {% call ui.mehr(t("ki.change") if c.ready else t("ki.set_up"), offen=c.open, klasse="karte-mehr", id="einrichten-claude") %}
+  {% if c.probe_state == "nicht installiert" %}<p>{{ t("ki.claude_install") }}</p>
+  {% elif c.found and not c.ready and not c.checking %}
   <form method="post" action="{{ url('/ki/claude/anmelden') ~ q }}">
     {{ ui.csrf_field() }}
     <p id="claude-anmeldung">{{ t("ki.claude_login_text") }}</p>
     <div class="aktionen">{{ ui.knopf(t("ki.claude_login"), "leise", describedby="claude-anmeldung") }}</div>
   </form>
+  {% elif c.checking %}<p class="hinweis">{{ t("ki.wait_for_check") }}</p>
   {% endif %}
-  {{ bereit_aktionen(c) }}
+  {{ probelauf_im_block(c) }}
+  {% endcall %}
+  {% endif %}
 {% endif %}
 {% endcall %}
 {% endmacro %}

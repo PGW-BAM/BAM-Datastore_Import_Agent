@@ -143,6 +143,48 @@ def test_muster_renders_every_component(tmp_path):
     assert runner.calls == []
 
 
+def _css() -> str:
+    return (WEB / "static" / "app.css").read_text(encoding="utf-8")
+
+
+def test_the_short_step_bar_is_built_like_the_long_one(tmp_path):
+    app, c, token, runner = app_with_fakes(tmp_path)
+    html = c.get(url(app, "/einrichtung/ordner")).text
+    bar = html[html.index('<ol class="schritte schritte-kurz">'):html.index("</ol>")]
+    assert bar.count('<li class="schritt') == 3
+    for state in ("ist-aktuell", "ist-wartend"):
+        assert state in bar
+    assert "ist-fertig" in c.get(url(app, "/einrichtung/fertig")).text
+    long_bar = c.get(url(app, "/muster")).text
+    assert '<ol class="schritte">' in long_bar                         # 13 items: not the short variant
+    css = _css()
+    # a linked step stacks marker and label like a plain one, so the line (at the marker's height) never crosses a label
+    assert ".schritt>a{display:flex;flex-direction:column;align-items:center" in css
+    assert ".schritte-kurz{max-width:40rem;margin:0 auto}" in css
+    narrow = css[css.index("@media (max-width:60rem)"):]
+    assert ".schritt>a{flex-direction:row" in narrow[:narrow.index("}\n@media")]
+
+
+def test_step_labels_break_only_between_words_or_at_soft_hyphens():
+    from bam_app.web import texts
+    css = _css()
+    rule = css[css.index(".schritt-name{"):].split("}", 1)[0]
+    assert "overflow-wrap:normal" in rule and "word-break:normal" in rule and "hyphens:auto" in rule
+    keys = [k for k in texts.TEXTS if re.fullmatch(r"muster\.(wf\d|cp[A-E])|setup\.step\d", k)]
+    assert len(keys) == 16
+    for key in keys:
+        for word in re.split(r"[ \-]", texts.TEXTS[key]):
+            if len(word.replace("\N{SOFT HYPHEN}", "")) > 10:
+                assert "\N{SOFT HYPHEN}" in word, (key, word)
+    assert '<html lang="de">' in (WEB / "templates" / "base.html").read_text(encoding="utf-8")
+
+
+def test_muster_shows_the_card_with_a_closed_form_block(tmp_path):
+    app, c, token, runner = app_with_fakes(tmp_path)
+    html = c.get(url(app, "/muster")).text
+    assert '<details class="mehr karte-mehr" id="m-einrichten-4">' in html and "Einrichten" in html
+
+
 def test_the_footer_links_the_pattern_page_in_small_type(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path)
     html = c.get(url(app, "/einrichtung/ordner")).text

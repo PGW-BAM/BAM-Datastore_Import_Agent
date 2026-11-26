@@ -76,8 +76,25 @@ def _see_other(request: Request, card: str = "") -> RedirectResponse:
     return redirect(request, base + (f"#karte-{card}" if card else ""))
 
 
+def chosen_provider() -> str | None:
+    """The provider the settings FILE names, or None when it names none (the default claude_cli of settings.load() is
+    no choice of the person). Read-only, never raises; an unknown name counts as none."""
+    try:
+        import tomllib
+        path = Path(settings.FILE)
+        if not path.is_file():
+            return None
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:          # noqa: BLE001 - missing, unreadable, not TOML: nothing chosen
+        return None
+    value = data.get("provider") if isinstance(data, dict) else None
+    value = value.strip() if isinstance(value, str) else None
+    return value if value in registry.IDS else None
+
+
 def provider_label(cfg: dict) -> str:
-    provider = cfg.get("provider")
+    """The name of the chosen provider ("" when the person chose none)."""
+    provider = chosen_provider()
     if provider == "api_openai":
         preset = presets.which(cfg)
         return t(f"ki.card.{preset}") if preset in ("requesty", "mistral", "custom") else t("ki.card.mistral")
@@ -204,6 +221,13 @@ class Card:
     own_key: bool = False
     found: bool = False
     connected: int = 0               # models of the endpoint after a successful models job
+    caution: str = ""                # the programs: the notice that the work folder boundary is not checked
+    personal: str = ""               # the programs: the note about personal subscriptions (in an expandable block)
+    open: bool = False               # its form block is open: the chosen provider, a message or running work for it
+
+
+def _card_note(notes: list, card_id: str) -> bool:
+    return any(n.target == card_id for n in notes)
 
 
 def cli_notice() -> str:
@@ -277,6 +301,7 @@ def build_cards(request: Request, cfg: dict, probe: dict | None, checking: bool,
     own_url = (cfg.get("api_openai") or {}).get("base_url") or ""
     prices = _prices()
     asks = {n.target for n in notes if n.code == "ask_delete"}
+    chosen = chosen_provider()
     cards = []
     for choice in CHOICES:
         card = Card(choice, t(f"ki.card.{choice.id}"), t(f"ki.what.{choice.id}"), [])
@@ -295,7 +320,8 @@ def build_cards(request: Request, cfg: dict, probe: dict | None, checking: bool,
         elif choice.provider == "api_anthropic":
             card.privacy = [t("ki.privacy.anthropic")]
         else:
-            card.privacy = [t(f"ki.privacy.cli_{choice.id}"), cli_notice(), t("ki.personal_note")]
+            card.privacy = [t(f"ki.privacy.cli_{choice.id}")]
+            card.caution, card.personal = cli_notice(), t("ki.personal_note")
         card.allowed = allowed(choice, rules)
         if choice.kind == "key" or choice.id == "vibe":
             card.key_stored = settings.has_key(key_name(choice))
@@ -327,7 +353,9 @@ def build_cards(request: Request, cfg: dict, probe: dict | None, checking: bool,
         if choice.id == "vibe":
             card.own_key = (cfg.get("vibe_cli") or {}).get("own_key") is True
         card.found = bool(card.version) or card.probe_state not in ("", "nicht installiert")
-        card.default = cfg.get("provider") == choice.provider and card.selected
+        card.default = chosen == choice.provider and card.selected
+        card.open = (card.default or _card_note(notes, choice.id) or card.ask_delete
+                     or card.model_job is not None or card.try_job is not None)
         _pills(card)
         cards.append(card)
     return cards

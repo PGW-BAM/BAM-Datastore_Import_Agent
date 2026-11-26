@@ -21,7 +21,7 @@
     "checkpoint": bool, "href": optional}]. offen/frei are the states of a checkpoint (open, approved). -#}
 {% macro schritte(items, label, legende=False) %}
 <nav aria-label="{{ label }}">
-<ol class="schritte">
+<ol class="schritte{% if items | length <= 4 %} schritte-kurz{% endif %}">
   {% for item in items %}
   {% set state = item.get("state") or "wartend" %}
   {% set href = item.get("href") or "" %}
@@ -143,8 +143,10 @@
 {% endmacro %}
 
 {#- an expandable block -#}
-{% macro mehr(zusammenfassung, offen=False) %}
-<details class="mehr"{% if offen %} open{% endif %}><summary>{{ zusammenfassung }}</summary><div class="mehr-inhalt">{% if caller is defined %}{{ caller() }}{% endif %}</div></details>
+{#- klasse "karte-mehr": the form block of a card, closed until needed; karten.js opens it when the page's #fragment
+    names the card -#}
+{% macro mehr(zusammenfassung, offen=False, klasse="", id="") %}
+<details class="mehr{% if klasse %} {{ klasse }}{% endif %}"{% if id %} id="{{ id }}"{% endif %}{% if offen %} open{% endif %}><summary>{{ zusammenfassung }}</summary><div class="mehr-inhalt">{% if caller is defined %}{{ caller() }}{% endif %}</div></details>
 {% endmacro %}
 
 {#- running work: a line with the elapsed time. auftrag: the job id the script polls (the page reloads when it is

@@ -85,8 +85,12 @@ b,strong{font-weight:600}
 .schritt.ist-fertig::before,.schritt.ist-aktuell::before,.schritt.ist-frei::before,.schritt.ist-offen::before{border-top-color:var(--bam-petrol)}
 .schritt-marke{position:relative;z-index:1;display:inline-grid;place-items:center;width:2rem;height:2rem;font:500 .95rem var(--fh);
   background:var(--paper);color:var(--muted);border:2px solid var(--gray-3)}
-.schritt-name{font-size:.88rem;line-height:1.3;color:var(--muted);max-width:11rem}
+/* labels break between words or at a soft hyphen (texts carry U+00AD; html lang="de" allows hyphens:auto), never inside */
+.schritt-name{font-size:.88rem;line-height:1.3;color:var(--muted);max-width:11rem;overflow-wrap:normal;word-break:normal;hyphens:auto}
+/* a linked step has the same construction as a plain one: marker on the line, label below it */
+.schritt>a{display:flex;flex-direction:column;align-items:center;gap:.45rem;min-width:0}
 .schritt a{color:inherit;text-decoration:none}
+.schritte-kurz{max-width:40rem;margin:0 auto}
 .schritt a:hover .schritt-name{text-decoration:underline}
 .schritt-zustand{font-size:.75rem;color:var(--muted)}
 .ist-fertig .schritt-marke{background:var(--bam-petrol);border-color:var(--bam-petrol);color:var(--paper)}
@@ -166,6 +170,15 @@ form.inline{display:inline}
 .karte-aktionen{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem .9rem;padding-top:.25rem;border-top:1px solid var(--gray-2);padding-top:1rem}
 .karte form{display:flex;flex-direction:column;gap:.9rem}
 .karte .aktionen{gap:.6rem .9rem}
+.karte .mehr.karte-mehr{border-bottom:0}
+.karte .mehr-inhalt{padding-left:0}
+.karte .notiz{padding:.65rem .9rem}
+/* Vibe: the key field and its button only with the second choice. Where :has is unknown, everything stays visible. */
+.nur-eigen{display:flex;flex-direction:column;gap:.9rem}
+@supports selector(:has(*)){
+  .vibe-wahl:not(:has(input[value="eigen"]:checked)) .nur-eigen{display:none}
+  .vibe-wahl:has(input[value="eigen"]:checked) .nur-vibe{display:none}
+}
 .karte-ergebnis{font-size:.95rem;background:var(--gray-1);border-left:3px solid var(--bam-steel);padding:.6rem .85rem;white-space:pre-line}
 
 /* --- forms ----------------------------------------------------------------------------------------------------------- */
@@ -262,7 +275,9 @@ form.inline{display:inline}
   .schritt::before{top:auto;bottom:50%;left:.95rem;right:auto;height:100%;border-top:0;border-left:2px solid var(--gray-3);transform:translateY(-1rem)}
   .schritt.ist-fertig::before,.schritt.ist-aktuell::before,.schritt.ist-frei::before,.schritt.ist-offen::before{border-left-color:var(--bam-petrol)}
   .pruefpunkt .schritt-marke{margin:0 .28rem}
+  .schritt>a{flex-direction:row;gap:.8rem;text-align:left}
   .schritt-name{max-width:none}
+  .schritte-kurz{max-width:none}
 }
 @media (max-width:40rem){
   .kopf-innen,.navigation,.band-innen,.leiste-innen,.inhalt,.fuss-innen{padding-left:1rem;padding-right:1rem}

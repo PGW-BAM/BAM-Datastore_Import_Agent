@@ -57,6 +57,25 @@
   <div class="karte-text"><p>{{ t("ki.not_allowed") }}</p></div>
   {% endcall %}
 </div>
+<p class="muster-name">{{ t("muster.closed_card") }}: ui.karte + ui.mehr(t("ki.set_up") | t("ki.change"), offen=card.open, klasse="karte-mehr", id=…) + karten.js</p>
+<div class="karten">
+  {% call ui.karte(t("muster.card2_title"), id="m-karte-4", untertitel=t("muster.card2_sub"), marken=[(t("pill.missing"), "fehlt")]) %}
+  <div class="karte-text"><p>{{ t("muster.card2_text") }}</p></div>
+  <div class="karte-ziel"><b>{{ t("ki.where") }}</b><span>{{ t("muster.card4_where") }}</span></div>
+  {% call ui.mehr(t("ki.set_up"), klasse="karte-mehr", id="m-einrichten-4") %}
+    {{ ui.passwort("geheim4", t("ki.key_label"), hilfe=t("ki.key_help"), id="m-geheim-4") }}
+    <div class="aktionen">{{ ui.knopf(t("ki.save_check"), "leise", type="button") }}</div>
+  {% endcall %}
+  {% endcall %}
+  {% call ui.karte(t("muster.card1_title"), id="m-karte-5", untertitel=t("muster.card1_sub"), marken=[(t("pill.ready"), "bereit")], zustand="bereit") %}
+  <div class="karte-text"><p>{{ t("muster.card1_text") }}</p></div>
+  <div class="karte-ziel"><b>{{ t("ki.where") }}</b><span>{{ t("muster.card1_where") }}</span></div>
+  <div class="karte-aktionen">{{ ui.knopf(t("ki.use_default"), "leise", type="button") }}</div>
+  {% call ui.mehr(t("ki.change"), klasse="karte-mehr", id="m-einrichten-5") %}
+    <p>{{ t("muster.closed_card_text") }}</p>
+  {% endcall %}
+  {% endcall %}
+</div>
 {% endcall %}
 
 {% call ui.abschnitt("5", t("muster.s.forms"), id="m-formular", text=t("muster.s.forms_text")) %}
