@@ -95,11 +95,13 @@ def which(cfg: dict) -> str:
 
 
 def key_owner(key_env) -> str | None:
-    """The preset a key name belongs to (REQUESTY_API_KEY: requesty, MISTRAL_API_KEY: mistral), else None."""
+    """The preset a key name belongs to (REQUESTY_API_KEY: requesty, MISTRAL_API_KEY: mistral, BAM_APP_CUSTOM_API_KEY:
+    custom, that is: any address that is neither), else None. A name with an owner may only be used where
+    for_address(url) is that owner."""
     if not isinstance(key_env, str):
         return None
     for preset in PRESETS:
-        if preset.addresses and key_env.upper() == preset.key_env:
+        if key_env.upper() == preset.key_env:
             return preset.id
     return None
 

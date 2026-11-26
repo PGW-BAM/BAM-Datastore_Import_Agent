@@ -7,6 +7,9 @@ Whatever the server sends or the SDK raises must not escape: every path ends in 
 an SDK exception is never passed on (it can hold the request, headers or the key); only its class name and, for an
 HTTP error, the status code. Only scheme, host and port of the base URL are ever written down.
 
+Key names: an endpoint that is neither Mistral nor Requesty uses the key name BAM_APP_CUSTOM_API_KEY unless another name
+that belongs to no service is set; MISTRAL_API_KEY and REQUESTY_API_KEY are refused for it (registry.make raises).
+
 The adapter sends only a key of its own. The openai package would otherwise fall back to OPENAI_API_KEY from the
 environment and send a person's OpenAI key to Mistral or an internal host.
 """
@@ -268,6 +271,17 @@ class ApiOpenAI:
         value = as_cost(_field(usage, "cost"))
         return value if value is not None and value > 0 else None
 
+    def _limit_reason(self, model: str, state: dict) -> str:
+        """For a model without a price: one sentence on how its rounds were counted for the limit, so that "überschritten"
+        next to a lower figure of the endpoint is understandable. Nothing for a model with a price."""
+        if models.cost(model, 0, 0, self.table) is not None:
+            return ""
+        if state["turns"] > 0:
+            return (" Für ein Modell ohne Preis in der Tabelle der App zählt jede Runde für die Grenze mindestens zum "
+                    "niedrigsten Preis der Tabelle.")
+        return (" Für ein Modell ohne Preis in der Tabelle der App zählt jede Runde für die Grenze zum höchsten Preis "
+                "der Tabelle.")
+
     def _tier_extra(self, tier: str, state: dict) -> dict:
         """The additional request fields the settings name for this tier: only ALLOWED_EXTRA, the rest is named in the log."""
         wanted = self.extra.get(tier)
@@ -296,7 +310,8 @@ class ApiOpenAI:
             if remaining <= 0:
                 return done(False, ProviderError.TIMEOUT, timeout_text)
             if task.max_cost and bound() > task.max_cost:
-                return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten.")
+                return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten."
+                            + self._limit_reason(model, state))
             try:
                 resp = self._options(timeout=remaining, max_retries=0).chat.completions.create(
                     model=model, messages=messages, tools=tools, tool_choice="auto", **extra)

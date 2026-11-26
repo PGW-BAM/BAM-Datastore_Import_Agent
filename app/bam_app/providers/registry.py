@@ -118,7 +118,8 @@ def with_personal_models(provider_id: str, cfg: dict, overrides: dict | None) ->
 
 
 KEY_NOT_FOR_ADDRESS = ("Der Schlüsselname {key_env} gehört zu {owner} und darf nicht an {shown} gehen. "
-                       "(REQUESTY_API_KEY gehört zu Requesty, MISTRAL_API_KEY zu Mistral.) "
+                       "(REQUESTY_API_KEY gehört zu Requesty, MISTRAL_API_KEY zu Mistral, BAM_APP_CUSTOM_API_KEY zu eigenen "
+                       "Endpunkten.) "
                        "Tragen Sie für diese Adresse in den Einstellungen unter [api_openai] key_env einen anderen Namen ein, "
                        "zum Beispiel BAM_APP_CUSTOM_API_KEY, oder lassen Sie key_env weg.")
 
@@ -146,6 +147,11 @@ def make(provider_id: str, cfg: dict, overrides: dict | None = None, base_url: s
     if provider_id == "api_anthropic":
         own = _section(cfg, "api_anthropic")
         key_env = _text(own, "key_env", "ANTHROPIC_API_KEY")
+        owner = presets.key_owner(key_env)
+        if owner is not None:
+            raise ValueError(f"Der Schlüsselname {key_env} gehört zu {presets.get(owner).label} und darf nicht für Anthropic "
+                             "verwendet werden. Tragen Sie unter [api_anthropic] key_env einen anderen Namen ein "
+                             "(Standard: ANTHROPIC_API_KEY).")
         url = base_url or _text(own, "base_url")
         _check_address(url)
         return ApiAnthropic(overrides=overrides, api_key=settings.api_key(key_env), base_url=url, key_env=key_env)

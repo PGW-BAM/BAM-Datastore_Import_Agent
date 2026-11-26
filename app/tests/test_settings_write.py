@@ -162,8 +162,8 @@ def test_a_key_goes_to_the_store_and_is_found_but_never_returned(keys):
 
 
 def test_has_key_sees_the_environment_too(monkeypatch):
-    monkeypatch.setenv("UMGEBUNGS_API_KEY", "x")
-    assert settings.has_key("UMGEBUNGS_API_KEY") is True
+    monkeypatch.setenv("BAM_APP_UMGEBUNGS_API_KEY", "x")
+    assert settings.has_key("BAM_APP_UMGEBUNGS_API_KEY") is True
 
 
 @pytest.mark.parametrize("name", ["", "1ABC", "A B", "A-B", "A=B", None, 5, "OPENBIS_TOKEN", "my_pybis_key", "KEY\n"])

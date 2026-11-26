@@ -110,7 +110,7 @@ def test_other_names_are_neither_read_nor_stored(monkeypatch, keys, tmp_path):
 
 def test_key_owner_and_default_key_env():
     assert presets.key_owner("REQUESTY_API_KEY") == "requesty" and presets.key_owner("mistral_api_key") == "mistral"
-    assert presets.key_owner("BAM_APP_CUSTOM_API_KEY") is None and presets.key_owner("X_API_KEY") is None
+    assert presets.key_owner("BAM_APP_CUSTOM_API_KEY") == "custom" and presets.key_owner("X_API_KEY") is None
     assert presets.key_owner(None) is None and presets.key_owner(5) is None
     for url, expected in ((REQUESTY_EU, "REQUESTY_API_KEY"), (REQUESTY_WORLD + "/", "REQUESTY_API_KEY"), (MISTRAL, "MISTRAL_API_KEY"),
                           (None, "MISTRAL_API_KEY"), ("", "MISTRAL_API_KEY"), (EVIL, "BAM_APP_CUSTOM_API_KEY"),
@@ -204,7 +204,7 @@ def test_save_keeps_a_key_name_that_belongs_to_no_preset_and_one_that_is_set_in_
 def test_a_full_preset_change_always_writes_both(preset_id):
     change = presets.changes(preset_id, EVIL if preset_id == "custom" else None)
     assert set(change["api_openai"]) == {"base_url", "key_env"}
-    assert presets.key_owner(change["api_openai"]["key_env"]) in (None if preset_id == "custom" else preset_id,)
+    assert presets.key_owner(change["api_openai"]["key_env"]) == preset_id
 
 
 # --- I3: personal models only where the caller says so -----------------------------------------------------------------

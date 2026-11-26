@@ -101,13 +101,16 @@ def _scrub_file(path: Path, needles: list[bytes]) -> None:
         clean = clean.replace(needle, b"***")
     if clean == data:
         return
-    tmp = path.with_name(path.name + ".bam-tmp")
+    # a new file with a name nobody can have planted (mkstemp creates it exclusively: a link under a guessed name is not
+    # written through), then it replaces the original
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".bam-")
     try:
-        tmp.write_bytes(clean)
-        os.replace(tmp, path)
+        with os.fdopen(fd, "wb") as f:
+            f.write(clean)
+        os.replace(tmp_name, path)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        if os.path.lexists(tmp_name):
+            os.unlink(tmp_name)
 
 
 class VibeCli:

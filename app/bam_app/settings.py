@@ -9,8 +9,7 @@
 
   [api_openai]
   base_url = "https://api.mistral.ai/v1"
-  key_env = "MISTRAL_API_KEY"        # name of the variable or key store entry with the key; it must end in _API_KEY,
-                                     # and REQUESTY_API_KEY / MISTRAL_API_KEY only go to their own service's addresses
+  key_env = "MISTRAL_API_KEY"        # name of the variable or key store entry with the key; it must end in _API_KEY
 
   [api_openai.models]                # the person's own model per tier (the division profile wins, tier by tier)
   leicht = "mistral-small-latest"
@@ -23,10 +22,22 @@
   [vibe_cli]
   own_key = false                    # true: the key stored under VIBE_MISTRAL_API_KEY goes to Vibe, for its runs only
 
-save() merges changes into the file and writes it atomically; whatever the app does not know stays as it is (comments and
-formatting do not: the old file is then kept as config.toml.bak and last_note() says so).
+Key names belong to services: REQUESTY_API_KEY only goes to Requesty's addresses and MISTRAL_API_KEY only to Mistral's.
+An endpoint that is neither Mistral nor Requesty uses the key name BAM_APP_CUSTOM_API_KEY unless another name that
+belongs to no service is set; MISTRAL_API_KEY and REQUESTY_API_KEY are refused for it (and BAM_APP_CUSTOM_API_KEY is
+refused for the addresses of Mistral and Requesty). registry.make enforces this.
+
+save() merges changes into the file and writes it atomically, one save at a time (a lock; the web server is threaded);
+whatever the app does not know stays as it is (comments and formatting do not: the old file is then kept as
+config.toml.bak, .bak2 ... .bak5, never overwriting an earlier one until all five exist, and last_note() says so; the
+note belongs to the calling thread's own last save).
 store_key() / forget_key() / has_key() keep API keys in the operating system's key store (service "bam_app"); a key is
 never returned, shown, logged or part of a message.
+
+Environment rule: api_key() reads os.environ only for the app's documented names: MISTRAL_API_KEY, REQUESTY_API_KEY,
+ANTHROPIC_API_KEY, VIBE_MISTRAL_API_KEY and names starting with BAM_APP_. Every other valid name (OPENAI_API_KEY, ...) is
+looked up only in the key store, where only an explicit store_key puts it: a key of another service lying in the
+environment is never picked up just because a settings file names it. has_key() follows.
 
 The settings never break the app: whatever cannot be used (a file that is missing, unreadable or not valid TOML, a value
 of the wrong type) is ignored value by value, and problems() tells the person in German what was ignored.
@@ -38,7 +49,10 @@ import contextlib
 import os
 import re
 import tempfile
+import threading
+import time
 import tomllib
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -68,23 +82,39 @@ def valid_key_name(name) -> bool:
 
 DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 MAX_PATH_TEXT = 1024
+PROTECTED_FOLDERS = ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE")   # variables; the folders themselves
+
+
+def _folder_key(text: str) -> str:
+    return os.path.normcase(os.path.normpath(text)).rstrip("\\/")
 
 
 def valid_workspace(value) -> bool:
-    """An absolute path for the work folder: no control characters, no \\\\.\\ or \\\\?\\ prefix, no drive root, no
-    .. part, no part that is a Windows device name (con, nul, com1, ...), at most 1024 characters. A UNC share is allowed."""
+    """An absolute path for the work folder. Refused: characters of the Unicode categories Cc and Cf, a \\\\.\\ or \\\\?\\
+    prefix, a relative path, a drive root, a UNC path without a share, a colon after the drive (alternate data stream),
+    a .. part, a part that ends in a space or a dot, a part that is a Windows device name (con, nul, com1, also written
+    with superscript digits), more than 1024 characters, and the Windows folder, the Program Files folders, ProgramData
+    and the bare user profile folder themselves (their sub-folders are fine). A UNC share and a mapped drive are allowed."""
     if not isinstance(value, str):
         return False
     text = value.strip()
-    if not text or len(text) > MAX_PATH_TEXT or any(c < " " or c == "\x7f" for c in text):
+    if not text or len(text) > MAX_PATH_TEXT or any(unicodedata.category(c) in ("Cc", "Cf") for c in text):
         return False
     norm = text.replace("/", "\\")
-    if norm.startswith(("\\\\?\\", "\\\\.\\")):
+    if norm.startswith(("\\\\?\\", "\\\\.\\")) or not Path(text).is_absolute():
         return False
-    path = Path(text)
-    if not path.is_absolute() or (not norm.startswith("\\\\") and len(path.parts) <= 1):
+    unc = norm.startswith("\\\\")
+    comps = [c for c in norm.split("\\") if c]
+    if len(comps) < 2:          # a UNC path needs server and share; a drive path needs more than the drive
         return False
-    return all(part != ".." and part.split(".")[0].rstrip(" ").upper() not in DEVICE_NAMES for part in path.parts[1:])
+    if any(":" in c for c in (comps if unc else comps[1:])):
+        return False
+    for part in comps[2:] if unc else comps[1:]:
+        stem = unicodedata.normalize("NFKC", part).split(".")[0].rstrip(" ").upper()
+        if part == ".." or part.endswith((" ", ".")) or stem in DEVICE_NAMES:
+            return False
+    own = _folder_key(text)
+    return all(not (v := os.environ.get(var)) or _folder_key(v) != own for var in PROTECTED_FOLDERS)
 
 
 def safe_address(url) -> bool:
@@ -234,14 +264,25 @@ def _keyring_delete(name: str) -> str:
     return ""
 
 
+ENV_NAMES = ("MISTRAL_API_KEY", "REQUESTY_API_KEY", "ANTHROPIC_API_KEY", "VIBE_MISTRAL_API_KEY")
+ENV_PREFIX = "BAM_APP_"
+
+
+def env_name_allowed(name) -> bool:
+    """May the environment supply the key of this name? Only the app's documented names and those starting with BAM_APP_."""
+    upper = name.upper() if isinstance(name, str) else ""
+    return upper in ENV_NAMES or upper.startswith(ENV_PREFIX)
+
+
 def api_key(name) -> str | None:
-    """Environment variable first, then the operating system's key store (service "bam_app").
+    """The environment variable (only for the app's own names, see env_name_allowed), then the operating system's key
+    store (service "bam_app").
 
     Never raises and never says what the key is. Only a name that looks like a variable name is looked up, and never
     one that belongs to openBIS or pybis: that token must not be used as an API key, also not by a setting."""
     if not valid_key_name(name):
         return None
-    value = os.environ.get(name, "").strip()
+    value = os.environ.get(name, "").strip() if env_name_allowed(name) else ""
     if value:
         return value
     try:
@@ -395,26 +436,59 @@ def save(changes: dict, path=None) -> list[str]:
 
     Comments and formatting of an existing file do not survive (the file is written from its data): then the old file is
     first copied to <name>.bak, and last_note() returns the German sentence that says so (and "" after any other save).
-    The file is read and written as UTF-8; a byte order mark is accepted and not written."""
-    global _last_note
-    _last_note = ""
+    The file is read and written as UTF-8; a byte order mark is accepted and not written.
+
+    One save runs at a time (a lock around the whole read, merge and write: the web server is threaded). os.replace is
+    retried up to 5 times with 50 ms pauses on a PermissionError, since another process may hold the file for a moment.
+    The note is kept per thread: last_note() returns that of the calling thread's own last save."""
+    _note.text = ""
     try:
-        return _save(changes, Path(FILE if path is None else path))
+        with _save_lock:
+            return _save(changes, Path(FILE if path is None else path))
     except Exception as e:             # noqa: BLE001 - save never raises
-        _last_note = ""
+        _note.text = ""
         return [f"Die Einstellungen konnten nicht gespeichert werden ({type(e).__name__})."]
 
 
-_last_note = ""
+_save_lock = threading.Lock()
+_note = threading.local()
+MAX_BACKUPS = 5
+REPLACE_TRIES = 5
+REPLACE_PAUSE = 0.05
 
 
 def last_note() -> str:
-    """A German sentence about the last save() (comments of the file were not kept; where the old version lies), or ""."""
-    return _last_note
+    """A German sentence about the calling thread's last save() (comments of the file were not kept; where the old version
+    lies), or "" (also after a save that failed)."""
+    return getattr(_note, "text", "")
+
+
+def _backup_path(path: Path) -> Path:
+    """<name>.bak, then .bak2 ... .bak5: the first that does not exist yet; when all exist, the oldest one."""
+    names = [path.with_name(path.name + (".bak" if i == 1 else f".bak{i}")) for i in range(1, MAX_BACKUPS + 1)]
+    for candidate in names:
+        if not candidate.exists():
+            return candidate
+    def age(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+    return min(names, key=age)
+
+
+def _replace(src: Path, dst: Path) -> None:
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_PAUSE)
 
 
 def _save(changes, path: Path) -> list[str]:
-    global _last_note
     if not isinstance(changes, dict) or any(not isinstance(k, str) for k in changes):
         return ["Die Änderungen der Einstellungen müssen eine Liste von Namen und Werten sein."]
     refused = _unknown(changes) + _shape(changes)
@@ -453,7 +527,7 @@ def _save(changes, path: Path) -> list[str]:
     if not readable:
         return ["Die Einstellungen ließen sich nicht sicher als TOML schreiben (sie wären anders gelesen worden). "
                 "Es wurde nichts gespeichert."]
-    backup = path.with_name(path.name + ".bak")
+    backup = _backup_path(path)
     if loses:
         try:
             backup.write_bytes(raw)
@@ -468,7 +542,7 @@ def _save(changes, path: Path) -> list[str]:
             f.write(text.encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace(tmp, path)
         tmp = None
     except OSError:
         return [f"Die Einstellungsdatei {path.name} kann nicht geschrieben werden. Es wurde nichts gespeichert."]
@@ -477,6 +551,6 @@ def _save(changes, path: Path) -> list[str]:
             with contextlib.suppress(OSError):
                 tmp.unlink()
     if loses:
-        _last_note = (f"Kommentare der Datei {path.name} wurden nicht übernommen; "
+        _note.text = (f"Kommentare der Datei {path.name} wurden nicht übernommen; "
                       f"die alte Fassung liegt in {backup.name}.")
     return []
