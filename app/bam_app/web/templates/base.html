@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf" content="{{ csrf }}">
-<meta name="prefix" content="{{ url('') }}">
+<meta name="prefix" content="{{ url('') if csrf else '' }}">
 <title>{% block title %}{{ t("app.name") }}{% endblock %}</title>
 <link rel="stylesheet" href="/static/bam_tokens.css">
 <link rel="stylesheet" href="/static/app.css">
@@ -19,7 +19,7 @@
 <a class="springen" href="#inhalt">{{ t("frame.skip") }}</a>
 <header class="kopf">
   <div class="kopf-innen">
-    <a class="kopf-name" href="{{ url('/') }}">{{ t("app.name") }}</a>
+    <a class="kopf-name" href="{{ url('/') if csrf else '#' }}">{{ t("app.name") }}</a>
     <div class="kopf-projekt">
       {% block context %}
         {% if project %}<span class="kopf-titel">{{ project }}</span>{% if division %}<span class="kopf-fach">{{ division }}</span>{% endif %}

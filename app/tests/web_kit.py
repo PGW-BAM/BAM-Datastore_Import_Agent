@@ -30,19 +30,43 @@ def make_app(workspace=None, clock=None, **options):
     return server.create_app(config)
 
 
-def client(app, **kwargs):
+def _prefixing_client_class():
     from fastapi.testclient import TestClient
-    return TestClient(app, base_url=BASE, **kwargs)
+
+    class PrefixedClient(TestClient):
+        """A test client that puts the app's prefix before every path of a session page (not /enter, /launch, /static,
+        not a path that already starts with the prefix). For tests about what a page does; a test about the prefix itself
+        uses the plain client."""
+
+        def request(self, method, url, *args, **kwargs):
+            prefix = self.app.state.prefix
+            if isinstance(url, str) and url.startswith("/") and not url.startswith(("/enter", "/launch", "/static/", prefix + "/")):
+                url = prefix + url
+            return super().request(method, url, *args, **kwargs)
+
+    return PrefixedClient
+
+
+def client(app, prefixed: bool = False, **kwargs):
+    from fastapi.testclient import TestClient
+    return (_prefixing_client_class() if prefixed else TestClient)(app, base_url=BASE, **kwargs)
+
+
+def launch_headers(nonce: str = "n" * 22, key: str = "launch-key-for-tests") -> dict:
+    """The headers of a second start asking for a ticket: a nonce and the proof of the key (the key itself is never sent)."""
+    from bam_app.web import security
+    return {"X-Launch-Nonce": nonce, "X-Launch-Proof": security.launch_client_proof(key, nonce)}
 
 
 def sign_in(app, c) -> str:
-    """Enter with a fresh ticket; returns the form token of the new session."""
+    """Enter with a fresh ticket (the cookie then belongs to the app's prefix); returns the form token of the new session."""
     r = c.get(f"/enter?ticket={app.state.gate.new_ticket()}", follow_redirects=False)
     assert r.status_code == 303, r.text
+    assert r.headers["location"] == url(app, "/")
     return app.state.gate.csrf_for(c.cookies.get("bam_session"))
 
 
-def signed_in(workspace=None, clock=None, **options):
+def signed_in(workspace=None, clock=None, prefixed: bool = False, **options):
     app = make_app(workspace, clock, **options)
-    c = client(app)
+    c = client(app, prefixed=prefixed)
     return app, c, sign_in(app, c)

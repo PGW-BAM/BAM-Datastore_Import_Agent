@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -16,7 +17,18 @@ pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
 from bam_app.web import pages, server, texts     # noqa: E402
-from web_kit import PORT, Clock, client, make_app, signed_in   # noqa: E402
+import web_kit                                   # noqa: E402
+from web_kit import PORT, Clock, make_app, url   # noqa: E402
+
+
+def client(app, **kwargs):
+    """Puts the prefix before the paths of session pages (see web_kit.PrefixedClient)."""
+    return web_kit.client(app, prefixed=True, **kwargs)
+
+
+def signed_in(*args, **kwargs):
+    return web_kit.signed_in(*args, prefixed=True, **kwargs)
+
 
 APP = Path(__file__).resolve().parents[1]
 WEB = APP / "bam_app" / "web"
@@ -62,20 +74,21 @@ def test_the_start_page_names_the_workspace(tmp_path):
     assert "Arbeit &amp; &lt;Ordner&gt;" in r.text and "<Ordner>" not in r.text      # escaped
 
 
-def test_the_start_page_without_a_workspace_says_so():
+def test_the_start_page_without_a_workspace_leads_to_the_set_up():
     app, c, token = signed_in()
-    assert "noch kein Arbeitsordner" in c.get("/").text
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == url(app, "/einrichtung")
 
 
-def test_the_layout_has_header_navigation_footer_and_the_token():
-    app, c, token = signed_in()
+def test_the_layout_has_header_navigation_footer_and_the_token(tmp_path):
+    app, c, token = signed_in(workspace=tmp_path)
     html = c.get("/").text
     assert '<link rel="stylesheet" href="/static/bam_tokens.css">' in html
     assert html.index("/static/bam_tokens.css") < html.index("/static/app.css")
-    assert f'<meta name="csrf" content="{token}">' in html
-    for link in ('href="/"', 'href="/ki"', 'href="/einrichtung"'):
-        assert link in html
-    assert 'action="/beenden"' in html and f'name="_csrf" value="{token}"' in html and "Beenden" in html
+    assert f'<meta name="csrf" content="{token}">' in html and f'<meta name="prefix" content="{app.state.prefix}">' in html
+    for link in ("/", "/ki", "/einrichtung"):
+        assert f'href="{url(app, link)}"' in html
+    assert f'action="{url(app, "/beenden")}"' in html and f'name="_csrf" value="{token}"' in html and "Beenden" in html
     assert 'class="kopf"' in html
 
 
@@ -96,6 +109,7 @@ def test_all_error_pages_have_a_text_and_the_layout():
     out[405] = c.delete("/", headers={"X-CSRF": token}).text
     out[413] = c.post("/puls", headers={"X-CSRF": token}, content=b"x" * (256 * 1024 + 1)).text
     out[421] = c.get("/", headers={"Host": "evil.example"}).text
+    out[408] = pages.error_response(app, {}, 408).body.decode()
     for status, html in out.items():
         assert 'class="kopf"' in html and "[error." not in html, status
         assert texts.t(f"error.{status}") in html, status
@@ -264,6 +278,56 @@ def test_no_shutdown_while_a_run_is_active():
     assert app.state.request_exit.calls == 1 and app.state.runs.stopped == 1
 
 
+class BrokenRuns(Runs):
+    def active(self):
+        raise RuntimeError("kaputt")
+
+
+def test_a_failing_idle_check_is_logged_and_does_not_stop_anything(caplog):
+    clock = Clock()
+    app, c, token = signed_in(clock=clock)
+    app.state.request_exit, app.state.runs = Exit(), BrokenRuns()
+    clock.now += 5000
+    with caplog.at_level(logging.ERROR, logger="bam_app.web"):
+        assert app.state.idle_check() is False
+    assert "Leerlauf" in caplog.text and app.state.request_exit.calls == 0 and not app.state.stopping
+    app.state.runs = Runs()
+    assert app.state.idle_check() is True and app.state.request_exit.calls == 1       # the next check works
+
+
+def test_stop_survives_runs_that_fail(caplog):
+    class Failing(Runs):
+        def stop_all(self):
+            raise RuntimeError("nicht zu beenden")
+    app = make_app()
+    app.state.request_exit, app.state.runs = Exit(), Failing()
+    app.state.stop()
+    assert app.state.request_exit.calls == 1
+
+
+def test_the_watch_task_survives_an_exception_in_a_check():
+    import time
+    from fastapi.testclient import TestClient
+    clock = Clock()
+    app = make_app(clock=clock, check_every=0.01)
+    app.state.request_exit = Exit()
+    real, calls = app.state.idle_check, []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("einmalig")
+        return real()
+    app.state.idle_check = flaky
+    with TestClient(app, base_url=f"http://127.0.0.1:{PORT}"):
+        clock.now += 10_000
+        for _ in range(300):
+            if app.state.request_exit.calls:
+                break
+            time.sleep(0.01)
+    assert len(calls) >= 3 and app.state.request_exit.calls == 1
+
+
 def test_the_idle_watch_runs_in_the_lifespan_and_ends_the_server():
     from fastapi.testclient import TestClient
     clock = Clock()
@@ -301,17 +365,18 @@ def write_foreign_state(pid=4242, port=5555, key="fremd"):
     server.STATE_FILE.write_text(json.dumps({"pid": pid, "port": port, "launch_key": key, "started": "x"}), encoding="utf-8")
 
 
-def test_a_running_instance_needs_a_live_process_and_the_app_marker(monkeypatch):
+def test_a_running_instance_needs_a_live_process_and_the_proof_of_the_key(monkeypatch):
     assert server.running_instance() is None                       # no file
     write_foreign_state()
     monkeypatch.setattr(server, "_alive", lambda pid: pid == 4242)
-    monkeypatch.setattr(server, "_ping", lambda port: port == 5555)
-    assert server.running_instance()["port"] == 5555
+    monkeypatch.setattr(server, "_request_ticket", lambda port, key: "T" if (port, key) == (5555, "fremd") else None)
+    found = server.running_instance()
+    assert found["port"] == 5555 and found["ticket"] == "T"
     monkeypatch.setattr(server, "_alive", lambda pid: False)
     assert server.running_instance() is None                       # the process is gone
     monkeypatch.setattr(server, "_alive", lambda pid: True)
-    monkeypatch.setattr(server, "_ping", lambda port: False)
-    assert server.running_instance() is None                       # something else uses the port
+    monkeypatch.setattr(server, "_request_ticket", lambda port, key: None)
+    assert server.running_instance() is None                       # alive is not enough: something else holds the port
 
 
 @pytest.mark.parametrize("content", ["", "kein json", "[]", '{"pid": "1", "port": 5, "launch_key": "k"}',
@@ -322,7 +387,7 @@ def test_a_damaged_state_file_is_stale(monkeypatch, content):
     server.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     server.STATE_FILE.write_text(content, encoding="utf-8")
     monkeypatch.setattr(server, "_alive", lambda pid: True)
-    monkeypatch.setattr(server, "_ping", lambda port: True)
+    monkeypatch.setattr(server, "_request_ticket", lambda port, key: "T")
     assert server.running_instance() is None
 
 
@@ -330,7 +395,6 @@ def test_a_second_serve_asks_the_first_for_a_ticket_and_opens_the_browser(monkey
     write_foreign_state(port=5555, key="fremd")
     asked, opened, said = [], [], []
     monkeypatch.setattr(server, "_alive", lambda pid: True)
-    monkeypatch.setattr(server, "_ping", lambda port: True)
     monkeypatch.setattr(server, "_request_ticket", lambda port, key: asked.append((port, key)) or "T1")
     monkeypatch.setattr(server, "_open_browser", opened.append)
     monkeypatch.setattr(server.socket, "socket", lambda *a, **k: pytest.fail("a second server must not bind a port"))
@@ -341,18 +405,115 @@ def test_a_second_serve_asks_the_first_for_a_ticket_and_opens_the_browser(monkey
     assert opened == [] and said == ["Die App ist erreichbar unter: http://127.0.0.1:5555/enter?ticket=T1"]
 
 
-def test_a_second_serve_that_cannot_reach_the_first_says_so(monkeypatch):
-    write_foreign_state()
-    opened, said = [], []
-    monkeypatch.setattr(server, "_alive", lambda pid: True)
-    monkeypatch.setattr(server, "_ping", lambda port: True)
-    monkeypatch.setattr(server, "_request_ticket", lambda port, key: None)
-    monkeypatch.setattr(server, "_open_browser", opened.append)
-    assert server.serve(None, say=said.append) == 1 and opened == [] and said
+class Impostor:
+    """Whatever holds the old port after the server of the state file died: it records everything it is sent and answers
+    like a server that does not know the key."""
+
+    def __init__(self, answer):
+        import http.server
+        import threading
+        self.received = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                length = int(self.headers.get("content-length") or 0)
+                outer.received.append((self.requestline, str(self.headers), self.rfile.read(length)))
+                body = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *a):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def everything(self) -> str:
+        return " ".join(f"{a} {b} {c!r}" for a, b, c in self.received)
+
+
+class StandInServer:
+    """uvicorn.Server that starts nothing: serve() gets as far as its own start-up."""
+    instances = []
+
+    def __init__(self, config):
+        self.config, self.should_exit = config, False
+        StandInServer.instances.append(self)
+
+    def run(self, sockets=None):
+        self.sockets = sockets
+
+
+@pytest.mark.parametrize("answer", [{"ticket": "boese", "proof": "falsch"}, {"ticket": "boese"}, {"ticket": "boese", "proof": 5},
+                                    "kein objekt", {}, {"ticket": "", "proof": ""}])
+def test_what_holds_the_old_port_never_gets_the_key_and_no_browser_opens_at_it(monkeypatch, answer):
+    import uvicorn
+    key = "GEHEIMER-STARTSCHLUESSEL-4711"
+    fake = Impostor(answer)
+    try:
+        write_foreign_state(port=fake.port, key=key)
+        monkeypatch.setattr(server, "_alive", lambda pid: True)          # the pid of the file is "alive" (reused)
+        assert server.running_instance() is None
+        assert fake.received, "the proof request was never made"
+        assert key not in fake.everything() and key.lower() not in fake.everything().lower()
+        assert "boese" not in " ".join(server.STATE_FILE.read_text(encoding="utf-8").split())
+        # and serve() starts its own server instead, opening the browser there, never at the impostor
+        opened = []
+        monkeypatch.setattr(uvicorn, "Server", StandInServer)
+        monkeypatch.setattr(server, "_open_browser", opened.append)
+        assert server.serve(None, open_browser=True, say=lambda s: None) == 0
+        assert len(opened) == 1 and f":{fake.port}/" not in opened[0]
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+/enter\?ticket=\S+", opened[0])
+        assert key not in fake.everything()
+    finally:
+        fake.close()
+
+
+def test_the_request_for_a_ticket_sends_a_nonce_and_a_proof_but_not_the_key():
+    key = "NOCH-EIN-SCHLUESSEL-123456"
+    fake = Impostor({"ticket": "t", "proof": "p"})
+    try:
+        assert server._request_ticket(fake.port, key) is None
+        line, headers, body = fake.received[0]
+        assert line.startswith("POST /launch ") and key not in headers and key not in repr(body)
+        low = headers.lower()
+        assert "x-launch-nonce:" in low and "x-launch-proof:" in low and "x-launch-key" not in low
+    finally:
+        fake.close()
+
+
+def test_the_proof_of_the_real_gate_is_accepted_by_the_client(monkeypatch):
+    """The client code against the real server code: the gate answers a request made like _request_ticket makes it."""
+    app = make_app()
+    c = web_kit.client(app)
+    seen = {}
+
+    def fake_local(url, *, method="GET", headers=None, timeout=2.0):
+        r = c.request(method, url.replace("http://127.0.0.1:%d" % PORT, ""), headers=headers)
+        seen["status"] = r.status_code
+        return r.content
+
+    monkeypatch.setattr(server, "_local", fake_local)
+    ticket = server._request_ticket(PORT, "launch-key-for-tests")
+    assert seen["status"] == 200 and ticket
+    assert c.get(f"/enter?ticket={ticket}", follow_redirects=False).status_code == 303
+    assert server._request_ticket(PORT, "anderer-schluessel") is None        # a server with another key cannot be proven
 
 
 def test_the_local_requests_never_go_anywhere_else():
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):          # an if/raise, not an assert: it holds under python -O as well
         server._local("http://example.com/")
 
 
@@ -366,6 +527,35 @@ def test_the_log_configuration_has_no_stream_and_no_access_log(tmp_path):
     assert all("Stream" not in h["class"] for h in cfg["handlers"].values())
     assert cfg["handlers"]["file"]["maxBytes"] == 1024 * 1024
     assert cfg["loggers"]["uvicorn.access"]["handlers"] == [] and cfg["loggers"]["uvicorn.access"]["propagate"] is False
+    assert cfg["handlers"]["file"]["filters"] == ["mask"] and cfg["filters"]["mask"]["()"] == "bam_app.web.security.SecretMask"
+
+
+def test_the_configured_log_handler_masks_secrets(tmp_path, keys):
+    """The log configuration as uvicorn applies it: an exception message with a stored key and a key=... pair is masked."""
+    import logging.config
+    keys["REQUESTY_API_KEY"] = "sk-requesty-0123456789"
+    log_path = tmp_path / "log" / "x.log"
+    log_path.parent.mkdir()
+    cfg = server.log_config(log_path)
+    cfg["handlers"]["file"]["delay"] = False
+    cfg["incremental"] = False
+    logging.config.dictConfig(cfg)
+    try:
+        try:
+            raise RuntimeError("Anfrage mit sk-requesty-0123456789 und api_key=abc123 gescheitert, token: xyz789")
+        except RuntimeError:
+            logging.getLogger("bam_app.web").exception("Fehler 1")
+        for h in logging.getLogger("bam_app.web").handlers:
+            h.flush()
+        text = log_path.read_text(encoding="utf-8")
+    finally:
+        for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "bam_app.web"):
+            for h in list(logging.getLogger(name).handlers):
+                h.close()
+                logging.getLogger(name).removeHandler(h)
+            logging.getLogger(name).propagate = True
+    assert "RuntimeError" in text and "gescheitert" in text
+    assert "sk-requesty-0123456789" not in text and "abc123" not in text and "xyz789" not in text
 
 
 # --- the real thing, in a process like pythonw.exe (no stdout, no stderr) ----------------------------------------------
@@ -415,7 +605,9 @@ def work():
         result["opened"] = list(opened)
         with opener().open(opened[0], timeout=10) as r:
             result["second_window"] = r.status
-        req = urllib.request.Request("http://127.0.0.1:%d/beenden" % result["state"]["port"], data=b"", method="POST",
+        prefix = re.search(r'name="prefix" content="([^"]*)"', html).group(1)
+        result["prefix"] = prefix
+        req = urllib.request.Request("http://127.0.0.1:%d%s/beenden" % (result["state"]["port"], prefix), data=b"", method="POST",
                                      headers={"X-CSRF": token})
         with o.open(req, timeout=10) as r:
             result["quit"] = r.read().decode("utf-8")
@@ -456,7 +648,7 @@ def test_serve_runs_without_stdout_and_stderr_and_ends_on_quit(tmp_path, mode):
     assert expected.replace("&", "&amp;") in result["page"]
     assert result["second_rc"] == 0 and result["second_window"] == 200
     assert result["opened"][0].startswith(f"http://127.0.0.1:{state['port']}/enter?ticket=")
-    assert "Die App ist beendet." in result["quit"]
+    assert "Die App ist beendet." in result["quit"] and re.fullmatch(r"/s/[A-Za-z0-9_-]{22,}", result["prefix"])
     assert result["state_after"] is False
     log = tmp_path / "srv" / "server.log"
     if log.exists():

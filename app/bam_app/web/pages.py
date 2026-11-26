@@ -14,7 +14,7 @@ from .texts import t
 
 TEMPLATES = Path(__file__).parent / "templates"
 LOG = logging.getLogger("bam_app.web")
-KNOWN_ERRORS = (400, 401, 403, 404, 405, 413, 421, 500)
+KNOWN_ERRORS = (400, 401, 403, 404, 405, 408, 413, 421, 500)
 
 
 def url(app_or_request, path: str) -> str:

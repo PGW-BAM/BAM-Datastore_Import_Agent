@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hmac
 import logging
 import mimetypes
 import os
@@ -24,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -33,13 +34,13 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from .. import backend, settings
 from .. import workspace as workspace_module
 from . import flash, jobs, pages, views_ki, views_muster, views_setup, views_start
+from . import security
 from .security import SESSION_COOKIE, Gate, SecurityMiddleware
 from .pages import error_response, make_environment, render
 
 STATE_FILE = Path.home() / ".bam_app" / "server.json"
 LOG_FILE = Path.home() / ".bam_app" / "server.log"
 LOG_BYTES = 1024 * 1024
-MARKER = {"app": "bam_app"}
 STATIC = Path(__file__).parent / "static"
 ROUTERS = [views_start.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
 IDLE_LIMIT = 600.0
@@ -55,6 +56,7 @@ class Config:
     clock: Callable[[], float] = field(default=None)       # filled in with time.monotonic
     idle_limit: float = IDLE_LIMIT
     check_every: float = 5.0
+    prefix: str | None = None             # the path of the session pages; None: a new random one (/s/<token>) at each start
 
     def __post_init__(self):
         if self.clock is None:
@@ -81,7 +83,10 @@ def create_app(config: Config) -> FastAPI:
     state = app.state
     state.config = config
     state.gate = Gate(config.launch_key, config.server_secret, config.clock)
-    state.prefix = ""                            # the path prefix of the session pages (pages.url)
+    # Every session page lives below this random path and the session cookie is limited to it: a program on another
+    # local port, to which the browser sends cookies of 127.0.0.1 too, neither gets the cookie for a page of the app
+    # nor learns the address of one. (pages.url builds addresses from it.)
+    state.prefix = config.prefix if config.prefix is not None else "/s/" + secrets.token_urlsafe(16)
     state.jinja = make_environment(app)
     state.static = load_static()
     _setup_state(app)
@@ -106,12 +111,16 @@ def create_app(config: Config) -> FastAPI:
         """True (and the server is told to stop) when no page has pulsed for the idle limit and no job is working."""
         if state.stopping:
             return True
-        if config.clock() - state.last_pulse < config.idle_limit:
-            return False
-        runs = getattr(state, "runs", None)
-        if runs is not None and runs.active():
-            return False
-        if state.jobs.running():               # a check or a trial run in a child process
+        try:
+            if config.clock() - state.last_pulse < config.idle_limit:
+                return False
+            runs = getattr(state, "runs", None)
+            if runs is not None and runs.active():
+                return False
+            if state.jobs.running():               # a check or a trial run in a child process
+                return False
+        except Exception:       # noqa: BLE001 - one failed check must not end the watch (and so the idle shutdown) for good
+            LOG.exception("Prüfung auf Leerlauf fehlgeschlagen")
             return False
         stop()
         return True
@@ -122,9 +131,10 @@ def create_app(config: Config) -> FastAPI:
     app.add_middleware(SecurityMiddleware, pages=pages)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _bad_request)
-    _core_routes(app)
-    for router in ROUTERS:
-        app.include_router(router)
+    _open_routes(app)
+    session_routes = _session_routes()
+    for router in [session_routes, *ROUTERS]:
+        app.include_router(router, prefix=state.prefix)
     return app
 
 
@@ -167,8 +177,11 @@ async def _lifespan(app: FastAPI):
     async def watch():
         while True:
             await asyncio.sleep(app.state.config.check_every)
-            if await asyncio.to_thread(app.state.idle_check):
-                return
+            try:
+                if await asyncio.to_thread(app.state.idle_check):
+                    return
+            except Exception:       # noqa: BLE001 - the watch goes on
+                LOG.exception("Prüfung auf Leerlauf fehlgeschlagen")
     task = asyncio.create_task(watch())
     try:
         yield
@@ -184,24 +197,24 @@ async def _bad_request(request: Request, exc: RequestValidationError):
     return error_response(request.app, request.scope, 400)
 
 
-def _core_routes(app: FastAPI) -> None:
-    @app.get("/ping")
-    def ping():
-        return JSONResponse(MARKER)
-
+def _open_routes(app: FastAPI) -> None:
+    """The routes at the root that need no session: /launch, /enter and /static (the allowlist of security.py)."""
     @app.post("/launch")
     def launch(request: Request):
-        if not request.app.state.gate.check_launch_key(request.headers.get("x-launch-key")):
+        gate = request.app.state.gate
+        nonce = request.headers.get("x-launch-nonce")
+        if not gate.check_launch(nonce, request.headers.get("x-launch-proof")):
             return JSONResponse({"error": "forbidden"}, status_code=403)
-        return JSONResponse({"ticket": request.app.state.gate.new_ticket()})
+        ticket = gate.new_ticket()
+        return JSONResponse({"ticket": ticket, "proof": gate.server_proof(nonce, ticket)})
 
     @app.get("/enter")
     def enter(request: Request):
         session = request.app.state.gate.redeem(request.query_params.get("ticket"))
         if session is None:
             return error_response(request.app, request.scope, 401)
-        response = RedirectResponse("/", status_code=303)
-        response.set_cookie(SESSION_COOKIE, session, httponly=True, samesite="strict", path="/")
+        response = pages.redirect(request, "/")
+        response.set_cookie(SESSION_COOKIE, session, httponly=True, samesite="strict", path=pages.url(request, "/"))
         return response
 
     @app.api_route("/static/{name:path}", methods=["GET", "HEAD"])
@@ -212,16 +225,23 @@ def _core_routes(app: FastAPI) -> None:
         body, kind = found
         return Response(body, media_type=kind, headers={"cache-control": "max-age=300"})
 
-    @app.post("/puls")
+
+def _session_routes() -> APIRouter:
+    """Pulse and quit: session routes like all others (included below the prefix)."""
+    router = APIRouter()
+
+    @router.post("/puls")
     def pulse(request: Request):
         request.app.state.last_pulse = request.app.state.config.clock()
         return Response(status_code=204)
 
-    @app.post("/beenden")
+    @router.post("/beenden")
     def quit_(request: Request):
         response = render(request, "quit.html")
         response.background = BackgroundTask(request.app.state.stop)
         return response
+
+    return router
 
 
 # --- state file, one instance per person -------------------------------------------------------------------------
@@ -255,7 +275,8 @@ def _alive(pid: int) -> bool:
 
 def _local(url: str, *, method: str = "GET", headers: dict | None = None, timeout: float = 2.0) -> bytes | None:
     """One request to 127.0.0.1 (never through a proxy, never anywhere else). None for any failure."""
-    assert url.startswith("http://127.0.0.1:")
+    if not url.startswith("http://127.0.0.1:"):
+        raise ValueError("only 127.0.0.1")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, method=method, headers=headers or {}, data=b"" if method == "POST" else None)
     try:
@@ -265,25 +286,28 @@ def _local(url: str, *, method: str = "GET", headers: dict | None = None, timeou
         return None
 
 
-def _ping(port: int) -> bool:
-    body = _local(f"http://127.0.0.1:{port}/ping", timeout=2.0)
-    try:
-        return body is not None and json.loads(body) == MARKER
-    except ValueError:
-        return False
-
-
 def _request_ticket(port: int, launch_key: str) -> str | None:
-    body = _local(f"http://127.0.0.1:{port}/launch", method="POST", headers={"X-Launch-Key": launch_key}, timeout=5.0)
+    """Ask the server on this port for a ticket and prove both ways who is who. The launch key is never sent: the client
+    sends a nonce and HMAC(key, "c"+nonce); only a server that knows the key can answer with HMAC(key, "s"+nonce+ticket).
+    Whatever else holds the port (the process of the state file died and the port was reused) gets nothing it could use,
+    and nothing is opened for it. None for any failure or a wrong proof."""
+    nonce = secrets.token_urlsafe(16)
+    body = _local(f"http://127.0.0.1:{port}/launch", method="POST", timeout=5.0, headers={
+        "X-Launch-Nonce": nonce, "X-Launch-Proof": security.launch_client_proof(launch_key, nonce)})
     try:
-        ticket = json.loads(body)["ticket"] if body else None
+        answer = json.loads(body) if body else None
+        ticket, proof = answer["ticket"], answer["proof"]
     except (ValueError, KeyError, TypeError):
         return None
-    return ticket if isinstance(ticket, str) and ticket else None
+    if not (isinstance(ticket, str) and ticket and isinstance(proof, str)):
+        return None
+    expected = security.launch_server_proof(launch_key, nonce, ticket)
+    return ticket if hmac.compare_digest(proof.encode("utf-8"), expected.encode("utf-8")) else None
 
 
 def running_instance() -> dict | None:
-    """The state of a server of this person that is really there: the file, a live process, and the app's own answer."""
+    """A server of this person that is really there: the state file, a live process (not enough alone: pids and ports
+    are reused) and the proof of the key. The result is the state plus a first ticket for a new window ("ticket")."""
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -294,9 +318,12 @@ def running_instance() -> dict | None:
     if (isinstance(pid, bool) or not isinstance(pid, int) or isinstance(port, bool) or not isinstance(port, int)
             or not 0 < port < 65536 or not isinstance(key, str) or not key):
         return None
-    if not _alive(pid) or not _ping(port):
+    if not _alive(pid):
         return None
-    return data
+    ticket = _request_ticket(port, key)
+    if ticket is None:
+        return None
+    return {**data, "ticket": ticket}
 
 
 # --- start --------------------------------------------------------------------------------------------------------
@@ -328,8 +355,10 @@ def log_config(path: Path) -> dict:
     return {
         "version": 1, "disable_existing_loggers": False,
         "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+        "filters": {"mask": {"()": "bam_app.web.security.SecretMask"}},
         "handlers": {"file": {"class": "logging.handlers.RotatingFileHandler", "filename": str(path), "maxBytes": LOG_BYTES,
-                              "backupCount": 1, "encoding": "utf-8", "delay": True, "formatter": "plain"}},
+                              "backupCount": 1, "encoding": "utf-8", "delay": True, "formatter": "plain",
+                              "filters": ["mask"]}},
         "loggers": {
             "uvicorn": {"handlers": ["file"], "level": "WARNING", "propagate": False},
             "uvicorn.error": {"handlers": [], "level": "WARNING", "propagate": True},
@@ -345,11 +374,7 @@ def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Call
     say = say or _say
     existing = running_instance()
     if existing is not None:
-        ticket = _request_ticket(existing["port"], existing["launch_key"])
-        if ticket is None:
-            say("Die App läuft schon, ließ sich aber nicht ansprechen. Bitte beenden Sie sie und starten Sie neu.")
-            return 1
-        _announce(f"http://127.0.0.1:{existing['port']}/enter?ticket={ticket}", open_browser, say)
+        _announce(f"http://127.0.0.1:{existing['port']}/enter?ticket={existing['ticket']}", open_browser, say)
         return 0
 
     if workspace is None:

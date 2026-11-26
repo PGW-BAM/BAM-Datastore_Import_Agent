@@ -16,11 +16,22 @@ from starlette.responses import Response         # noqa: E402
 
 from bam_app.web import security                 # noqa: E402
 from bam_app.web.security import form, sandboxed_document   # noqa: E402
-from web_kit import BASE, PORT, Clock, client, make_app, sign_in, signed_in   # noqa: E402
+import web_kit                                   # noqa: E402
+from web_kit import BASE, PORT, Clock, launch_headers, make_app, sign_in, url   # noqa: E402
 
 LAUNCH_KEY = "launch-key-for-tests"
-OPEN_ROUTES = {"/enter", "/launch", "/ping", "/static/{name:path}"}
+OPEN_ROUTES = {"/enter", "/launch", "/static/{name:path}"}
 FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+def client(app, **kwargs):
+    """A client that puts the prefix before the paths of session pages (see web_kit); tests about the prefix itself use
+    web_kit.client(app) with explicit paths."""
+    return web_kit.client(app, prefixed=True, **kwargs)
+
+
+def signed_in(*args, **kwargs):
+    return web_kit.signed_in(*args, prefixed=True, **kwargs)
 
 
 def add_test_routes(app):
@@ -38,10 +49,10 @@ def add_test_routes(app):
         return Response("x", headers={"Content-Security-Policy": "default-src *", "X-Frame-Options": "ALLOWALL",
                                       "Cache-Control": "public"})
 
-    app.add_api_route("/t/form", echo, methods=["POST"])
-    app.add_api_route("/t/boom", boom, methods=["GET"])
-    app.add_api_route("/t/doc", doc, methods=["GET"])
-    app.add_api_route("/t/weak", weak, methods=["GET"])
+    app.add_api_route(url(app, "/t/form"), echo, methods=["POST"])
+    app.add_api_route(url(app, "/t/boom"), boom, methods=["GET"])
+    app.add_api_route(url(app, "/t/doc"), doc, methods=["GET"])
+    app.add_api_route(url(app, "/t/weak"), weak, methods=["GET"])
 
 
 @pytest.fixture
@@ -55,7 +66,7 @@ def ctx():
 
 @pytest.mark.parametrize("host", ["evil.example", f"evil.example:{PORT}", "127.0.0.1", "127.0.0.1:9999",
                                   f"127.0.0.1:{PORT}.evil.example", f"localhost.evil.example:{PORT}", "[::1]:%d" % PORT, ""])
-@pytest.mark.parametrize("path", ["/", "/ping", "/static/app.css", "/enter?ticket=x", "/gibt-es-nicht"])
+@pytest.mark.parametrize("path", ["/", "/static/app.css", "/enter?ticket=x", "/gibt-es-nicht"])
 def test_foreign_host_is_refused_before_anything_else(ctx, host, path):
     app, c, token = ctx
     r = c.get(path, headers={"Host": host})            # even with a valid session cookie
@@ -66,14 +77,14 @@ def test_foreign_host_is_refused_before_anything_else(ctx, host, path):
 def test_only_the_numeric_address_is_the_own_host(ctx):
     """localhost may resolve to [::1] in a browser, where another process can hold the same port."""
     app, c, token = ctx
-    assert c.get("/ping", headers={"Host": f"127.0.0.1:{PORT}"}).status_code == 200
-    assert c.get("/ping", headers={"Host": f"localhost:{PORT}"}).status_code == 421
+    assert c.get("/static/app.css", headers={"Host": f"127.0.0.1:{PORT}"}).status_code == 200
+    assert c.get("/static/app.css", headers={"Host": f"localhost:{PORT}"}).status_code == 421
     assert c.post("/puls", headers={"X-CSRF": token, "Origin": f"http://localhost:{PORT}"}).status_code == 403
 
 
 def test_foreign_host_is_refused_for_posts_too(ctx):
     app, c, token = ctx
-    r = c.post("/launch", headers={"Host": "evil.example", "X-Launch-Key": LAUNCH_KEY})
+    r = c.post("/launch", headers={"Host": "evil.example", **launch_headers()})
     assert r.status_code == 421
 
 
@@ -82,18 +93,18 @@ def test_foreign_host_is_refused_for_posts_too(ctx):
 def routes_outside_the_allowlist(app):
     found = []
 
-    def walk(routes):
+    def walk(routes, prefix=""):
         for route in routes:
             nested = getattr(route, "original_router", None)       # FastAPI wraps an included router
             if nested is not None:
-                walk(nested.routes)
+                walk(nested.routes, prefix + route.include_context.prefix)
                 continue
             path = getattr(route, "path", None)
             assert path is not None, f"a route this test cannot read: {route!r}"
             if path in OPEN_ROUTES:
                 continue
             for method in sorted(getattr(route, "methods", None) or {"GET"}):
-                found.append((method, re.sub(r"\{[^}]*\}", "x", path)))
+                found.append((method, re.sub(r"\{[^}]*\}", "x", prefix + path)))
 
     walk(app.routes)
     return found
@@ -102,9 +113,11 @@ def routes_outside_the_allowlist(app):
 def test_every_route_outside_the_allowlist_refuses_a_request_without_cookie():
     app = make_app()
     add_test_routes(app)
-    c = client(app)
+    c = web_kit.client(app)
     todo = routes_outside_the_allowlist(app)
-    assert ("GET", "/") in todo and ("POST", "/beenden") in todo and ("POST", "/puls") in todo     # the list is not empty
+    p = app.state.prefix
+    assert ("GET", p + "/") in todo and ("POST", p + "/beenden") in todo and ("POST", p + "/puls") in todo     # not empty
+    assert all(path.startswith(p + "/") for _, path in todo), "a session route outside the prefix"
     for method, path in todo:
         r = c.request(method, path)
         assert r.status_code == 401, (method, path)
@@ -139,12 +152,81 @@ def test_the_session_cookie_has_its_attributes():
     app = make_app()
     c = client(app)
     r = c.get(f"/enter?ticket={app.state.gate.new_ticket()}", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/"
+    p = app.state.prefix
+    assert r.status_code == 303 and r.headers["location"] == p + "/"
     cookie = r.headers["set-cookie"]
     assert cookie.startswith("bam_session=")
-    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and f"Path={p}/" in cookie    # not Path=/
     assert len(cookie.split("=", 1)[1].split(";")[0]) >= 43            # 32 random bytes, urlsafe
-    assert c.get("/").status_code == 200
+    assert c.get("/", follow_redirects=False).status_code in (200, 303)
+
+
+# --- the random prefix: a cookie of 127.0.0.1 is sent to every local port, so it must be of no use elsewhere ------------
+
+def test_the_prefix_is_random_per_start_and_long():
+    a, b = make_app(), make_app()
+    assert re.fullmatch(r"/s/[A-Za-z0-9_-]{22,}", a.state.prefix) and a.state.prefix != b.state.prefix
+
+
+def test_a_valid_cookie_on_a_root_path_or_a_wrong_prefix_is_refused(ctx):
+    app, c, token = ctx
+    plain = web_kit.client(app)
+    plain.cookies.set("bam_session", c.cookies.get("bam_session"))          # the cookie, presented everywhere
+    p = app.state.prefix
+    for path in ("/", "/puls", "/einrichtung", "/ki", "/muster", "/beenden", "/s/falsch/", "/s/falsch/puls", p, p[:-1] + "x/",
+                 "/s/" + p.split("/")[2], "//" + p[1:] + "/"):
+        r = plain.request("GET", path, follow_redirects=False)
+        assert r.status_code == 401, path
+        assert "Bitte starten Sie die App" in r.text and 'name="csrf" content=""' in r.text
+        r = plain.request("POST", path, headers={"X-CSRF": token}, follow_redirects=False)
+        assert r.status_code == 401, path
+    assert plain.get(p + "/puls").status_code == 405                       # under the prefix the same cookie works
+    assert plain.post(p + "/puls", headers={"X-CSRF": token}).status_code == 204
+
+
+def test_the_cookie_is_only_sent_below_the_prefix(ctx):
+    app, c, token = ctx
+    plain = web_kit.client(app)
+    sign_in(app, plain)
+    path = [ck.path for ck in plain.cookies.jar if ck.name == "bam_session"]
+    assert path == [app.state.prefix + "/"]
+    # a browser (here: the cookie jar) does not send it to the root
+    assert "cookie" not in plain.build_request("GET", "/static/app.css").headers
+    assert "cookie" in plain.build_request("GET", app.state.prefix + "/").headers
+
+
+def test_open_paths_never_show_the_prefix(ctx):
+    app, c, token = ctx
+    p = app.state.prefix
+    token_part = p.split("/")[2]
+    plain = web_kit.client(app)
+    seen = [plain.get("/static/app.css"), plain.get("/static/app.js"), plain.get("/static/gibt-es-nicht"),
+            plain.get("/enter?ticket=falsch"), plain.get("/"), plain.get("/gibt-es-nicht"), plain.get("/ping"),
+            plain.post("/launch", headers=launch_headers()), plain.post("/launch"), plain.get("/launch")]
+    for r in seen:
+        blob = r.text + "".join(f"{k}: {v}" for k, v in r.headers.items())
+        assert token_part not in blob, r.request.url
+    assert seen[4].status_code == 401 and seen[6].status_code == 401           # /ping is gone
+    # the page under the prefix is of course allowed to know it, and it is the only place besides /enter's redirect
+    assert token_part in c.get("/").text
+
+
+def test_the_pages_of_the_app_and_its_links_live_below_the_prefix(ctx):
+    app, c, token = ctx
+    p = app.state.prefix
+    html = c.get("/muster").text
+    assert f'content="{p}"' in html
+    for link in re.findall(r"""(?:href|action)=["']([^"']+)["']""", html):
+        assert link.startswith((p + "/", "/static/", "#", "http")) or link == p, link
+
+
+def test_a_second_server_has_another_prefix_and_its_cookie_does_not_fit(ctx):
+    app, c, token = ctx
+    other = make_app()
+    assert other.state.prefix != app.state.prefix
+    plain = web_kit.client(other)
+    plain.cookies.set("bam_session", c.cookies.get("bam_session"))
+    assert plain.get(app.state.prefix + "/muster").status_code == 401
 
 
 # --- the ticket ---------------------------------------------------------------------------------------------------
@@ -198,24 +280,35 @@ def test_secrets_are_compared_in_constant_time(monkeypatch):
     real = security.hmac.compare_digest
     monkeypatch.setattr(security.hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b))
     app, c, token = signed_in()
-    c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})
+    c.post("/launch", headers=launch_headers())
     c.post("/puls", headers={"X-CSRF": token})
-    assert len(calls) >= 4          # ticket, session (twice: both requests), launch key, form token
+    assert len(calls) >= 4          # ticket, session (twice: both requests), launch proof, form token
 
 
-# --- /launch ---------------------------------------------------------------------------------------------------------
+# --- /launch: mutual proof, the key itself is never sent ------------------------------------------------------------------
 
-def test_launch_with_the_key_gives_a_ticket_that_enters():
+def test_launch_with_the_proof_gives_a_ticket_that_enters_and_proves_the_server():
     app = make_app()
     c = client(app)
-    r = c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})
+    r = c.post("/launch", headers=launch_headers("a" * 22))
     assert r.status_code == 200
-    ticket = r.json()["ticket"]
+    ticket, proof = r.json()["ticket"], r.json()["proof"]
+    assert proof == security.launch_server_proof(LAUNCH_KEY, "a" * 22, ticket)        # only the key's holder can say this
+    assert proof != security.launch_server_proof(LAUNCH_KEY, "b" * 22, ticket)
+    assert LAUNCH_KEY not in r.text
     assert c.get(f"/enter?ticket={ticket}", follow_redirects=False).status_code == 303
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-Launch-Key": ""}, {"X-Launch-Key": "falsch"}, {"X-Launch-Key": LAUNCH_KEY + "x"}])
-def test_launch_with_a_wrong_key_is_refused(headers):
+def test_the_client_and_the_server_proofs_differ_in_kind():
+    assert security.launch_client_proof("k", "n" * 22) != security.launch_server_proof("k", "n" * 22, "")
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Launch-Key": LAUNCH_KEY}, {"X-Launch-Nonce": "n" * 22},
+                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": "falsch"},
+                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "m" * 22)},
+                                     {"X-Launch-Nonce": "kurz", "X-Launch-Proof": security.launch_client_proof(LAUNCH_KEY, "kurz")},
+                                     {"X-Launch-Nonce": "n" * 22, "X-Launch-Proof": security.launch_client_proof("anderer", "n" * 22)}])
+def test_launch_with_a_wrong_proof_is_refused(headers):
     app = make_app()
     r = client(app).post("/launch", headers=headers)
     assert r.status_code == 403
@@ -223,27 +316,30 @@ def test_launch_with_a_wrong_key_is_refused(headers):
     assert app.state.gate._tickets == []
 
 
-def test_launch_with_a_foreign_origin_is_refused_even_with_the_key():
+def test_a_nonce_works_once():
     app = make_app()
-    for origin in ("https://evil.example", "http://127.0.0.1:1", "null", "http://localhost"):
-        r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY, "Origin": origin})
+    c = client(app)
+    assert c.post("/launch", headers=launch_headers("r" * 22)).status_code == 200
+    assert c.post("/launch", headers=launch_headers("r" * 22)).status_code == 403      # a replayed request gets nothing
+    assert c.post("/launch", headers=launch_headers("s" * 22)).status_code == 200
+
+
+def test_launch_with_a_foreign_origin_is_refused_even_with_the_proof():
+    app = make_app()
+    for i, origin in enumerate(("https://evil.example", "http://127.0.0.1:1", "null", "http://localhost")):
+        r = client(app).post("/launch", headers={**launch_headers(f"o{i}" * 11), "Origin": origin})
         assert r.status_code == 403, origin
     assert app.state.gate._tickets == []
 
 
 def test_launch_with_a_cross_site_fetch_is_refused():
     app = make_app()
-    r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY, "Sec-Fetch-Site": "cross-site"})
+    r = client(app).post("/launch", headers={**launch_headers(), "Sec-Fetch-Site": "cross-site"})
     assert r.status_code == 403
 
 
 def test_launch_does_not_work_as_a_get():
-    assert client(make_app()).get("/launch", headers={"X-Launch-Key": LAUNCH_KEY}).status_code == 405
-
-
-def test_ping_says_only_what_it_is():
-    r = client(make_app()).get("/ping")
-    assert r.json() == {"app": "bam_app"}
+    assert client(make_app()).get("/launch", headers=launch_headers()).status_code == 405
 
 
 # --- Origin, Sec-Fetch-Site, form token --------------------------------------------------------------------------
@@ -355,7 +451,8 @@ def assert_headers(r, cache="no-store"):
 
 def test_headers_on_normal_pages(ctx):
     app, c, token = ctx
-    for r in (c.get("/"), c.get("/ping"), c.post("/puls", headers={"X-CSRF": token}), c.post("/launch", headers={"X-Launch-Key": LAUNCH_KEY})):
+    for r in (c.get("/", follow_redirects=False), c.get("/muster"), c.post("/puls", headers={"X-CSRF": token}),
+              c.post("/launch", headers=launch_headers())):
         assert_headers(r)
 
 
@@ -387,7 +484,7 @@ def test_static_cannot_leave_its_folder(ctx):
     app, c, token = ctx
     for path in ("/static/../server.py", "/static/..%2fserver.py", "/static/%2e%2e/server.py", "/static/..\\server.py",
                  "/static/templates/base.html", "/static/"):
-        assert c.get(path).status_code in (404, 405), path
+        assert c.get(path).status_code in (401, 404, 405), path          # 401: the client resolved ".." to a path outside the prefix
 
 
 def test_a_route_cannot_weaken_the_headers(ctx):
@@ -472,7 +569,9 @@ class Hang:
 def test_no_body_is_read_without_a_session():
     app = make_app()
     hang = Hang()
-    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "content-length": "5"}, hang)
+    status, _ = raw_call(app, "POST", url(app, "/puls"), {"host": f"127.0.0.1:{PORT}", "content-length": "5"}, hang)
+    assert status == 401 and hang.asked == 0
+    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "content-length": "5"}, hang)       # outside the prefix
     assert status == 401 and hang.asked == 0
 
 
@@ -480,7 +579,7 @@ def test_an_oversized_body_with_a_session_is_413_without_reading_it():
     app, c, token = signed_in()
     hang = Hang()
     cookie = f"bam_session={c.cookies.get('bam_session')}"
-    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token,
+    status, _ = raw_call(app, "POST", url(app, "/puls"), {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token,
                                                "content-length": str(security.MAX_BODY + 1)}, hang)
     assert status == 413 and hang.asked == 0
 
@@ -490,18 +589,18 @@ def test_a_body_that_never_arrives_ends_with_408(monkeypatch):
     app, c, token = signed_in()
     cookie = f"bam_session={c.cookies.get('bam_session')}"
     hang = Hang()
-    status, _ = raw_call(app, "POST", "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token}, hang)
+    status, _ = raw_call(app, "POST", url(app, "/puls"), {"host": f"127.0.0.1:{PORT}", "cookie": cookie, "x-csrf": token}, hang)
     assert status == 408 and hang.asked == 1
     # the open path /launch caps and times out its body as well
     hang = Hang()
-    status, _ = raw_call(app, "POST", "/launch", {"host": f"127.0.0.1:{PORT}", "x-launch-key": LAUNCH_KEY}, hang)
+    status, _ = raw_call(app, "POST", "/launch", {"host": f"127.0.0.1:{PORT}", **launch_headers()}, hang)
     assert status == 408
     assert app.state.gate._tickets == []
 
 
 def test_the_open_launch_path_caps_its_body():
     app = make_app()
-    r = client(app).post("/launch", headers={"X-Launch-Key": LAUNCH_KEY}, content=b"x" * (security.MAX_BODY + 1))
+    r = client(app).post("/launch", headers=launch_headers(), content=b"x" * (security.MAX_BODY + 1))
     assert r.status_code == 413
 
 
@@ -517,8 +616,8 @@ def test_a_route_that_smuggles_the_marker_only_makes_its_page_stricter(ctx):
         return Response("<p>x</p>", media_type="text/html", headers={security.SANDBOX_MARK: "1", "Content-Security-Policy": "default-src *",
                                                                      "X-Frame-Options": "ALLOWALL", "Cache-Control": "public"})
 
-    app.add_api_route("/t/smuggle", smuggle, methods=["GET"])
-    app.add_api_route("/t/smuggle-weak", smuggle_weak, methods=["GET"])
+    app.add_api_route(url(app, "/t/smuggle"), smuggle, methods=["GET"])
+    app.add_api_route(url(app, "/t/smuggle-weak"), smuggle_weak, methods=["GET"])
     for path in ("/t/smuggle", "/t/smuggle-weak"):
         r = c.get(path)
         assert r.headers["content-security-policy"] == security.SANDBOX_CSP, path
@@ -537,7 +636,7 @@ PASSED = 405          # GET /puls: past the session check, then "method not allo
 
 
 def cookie_get(app, header):
-    return raw_get(app, "/puls", {"host": f"127.0.0.1:{PORT}", "cookie": header})
+    return raw_get(app, url(app, "/puls"), {"host": f"127.0.0.1:{PORT}", "cookie": header})
 
 
 def raw_get(app, path, headers):
@@ -581,7 +680,7 @@ def test_several_cookie_headers_are_all_considered(ctx):
 
     async def send(m):
         sent.append(m)
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "path": "/puls", "raw_path": b"/puls",
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "path": url(app, "/puls"), "raw_path": url(app, "/puls").encode(),
              "query_string": b"", "scheme": "http", "server": ("127.0.0.1", PORT), "client": ("127.0.0.1", 5), "root_path": "",
              "headers": [(b"host", f"127.0.0.1:{PORT}".encode()), (b"cookie", b"bam_session=fake"), (b"cookie", f"bam_session={good}".encode())]}
     asyncio.run(app(scope, receive, send))
@@ -634,4 +733,72 @@ def test_an_unexpected_error_shows_an_id_and_logs_the_traceback(ctx, caplog):
 def test_the_session_survives_an_error(ctx):
     app, c, token = ctx
     c.get("/t/boom")
-    assert c.get("/").status_code == 200
+    assert c.get("/", follow_redirects=False).status_code in (200, 303)
+
+
+# --- HEAD ------------------------------------------------------------------------------------------------------------
+
+def test_head_answers_like_get_without_a_body(ctx):
+    app, c, token = ctx
+    got, head = c.get("/muster"), c.head("/muster")
+    assert head.status_code == got.status_code == 200 and head.content == b"" and len(got.content) > 100
+    assert head.headers["content-type"] == got.headers["content-type"]
+    assert_headers(head)
+    assert c.head("/puls").status_code == 405                    # a POST-only route: no HEAD
+    assert web_kit.client(app).head(url(app, "/muster")).status_code == 401
+    assert c.head("/static/app.css").content == b""
+
+
+# --- masking secrets in the log --------------------------------------------------------------------------------------
+
+def record(message, *args, exc_info=None):
+    return logging.LogRecord("bam_app.web", logging.ERROR, __file__, 1, message, args or None, exc_info)
+
+
+def test_the_log_mask_hides_stored_keys_and_key_value_pairs(keys):
+    keys["REQUESTY_API_KEY"] = "sk-requesty-0123456789"
+    keys["MISTRAL_API_KEY"] = "kurz"                                  # under 8 characters: not a secret worth masking
+    keys["VIBE_MISTRAL_API_KEY"] = "vibe-key-abcdefgh"
+    mask = security.SecretMask()
+    cases = ["sk-requesty-0123456789", "vibe-key-abcdefgh", "api_key=abc123", "API-KEY: abc123", "token=abc123", "password='ein Wort'",
+             'password="zwei Wörter"', "OPENBIS_TOKEN=abc123", "secret = abc123", "key=abc123&x=1"]
+    for text in cases:
+        rec = record("Fehler %s beim Lesen", text)
+        assert mask.filter(rec)
+        out = rec.getMessage()
+        assert "abc123" not in out and "0123456789" not in out and "abcdefgh" not in out and "ein Wort" not in out \
+            and "zwei" not in out, (text, out)
+        assert "beim Lesen" in out
+    plain = record("Fehler 7f3a im Schritt 4: %s", "kurz")
+    mask.filter(plain)
+    assert plain.getMessage() == "Fehler 7f3a im Schritt 4: kurz"       # nothing to hide
+
+
+def test_the_log_mask_hides_secrets_in_the_traceback(keys):
+    keys["ANTHROPIC_API_KEY"] = "sk-ant-secret-987654321"
+    mask = security.SecretMask()
+    try:
+        raise ValueError("Antwort von sk-ant-secret-987654321: password=hunter22")
+    except ValueError:
+        import sys
+        rec = record("Fehler %s", "ab12cd34", exc_info=sys.exc_info())
+    mask.filter(rec)
+    text = logging.Formatter("%(message)s").format(rec)
+    assert "ValueError" in text and "Traceback" in text and "ab12cd34" in text
+    assert "sk-ant-secret-987654321" not in text and "hunter22" not in text
+
+
+def test_the_log_mask_knows_the_key_env_of_the_settings(keys):
+    from bam_app import settings
+    assert settings.save({"api_openai": {"key_env": "MEIN_EIGENER_API_KEY"}}) == []
+    keys["MEIN_EIGENER_API_KEY"] = "mein-eigener-wert-1234"
+    rec = record("Fehler: %s", "mein-eigener-wert-1234")
+    security.SecretMask().filter(rec)
+    assert "mein-eigener-wert-1234" not in rec.getMessage()
+
+
+def test_the_log_mask_never_breaks_logging(monkeypatch):
+    import bam_app.settings as settings
+    monkeypatch.setattr(settings, "load", lambda *a, **k: 1 / 0)
+    rec = record("Fehler %s", "etwas")
+    assert security.SecretMask().filter(rec) and rec.getMessage() == "Fehler etwas"

@@ -13,7 +13,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
+import re
 import secrets
+import time
+import traceback
 import urllib.parse
 from typing import Callable
 
@@ -26,7 +30,8 @@ MAX_BODY = 256 * 1024
 MAX_FIELDS = 200
 MAX_TICKETS = 20
 MAX_SESSIONS = 20
-OPEN_PATHS = frozenset({"/enter", "/launch", "/ping"})
+OPEN_PATHS = frozenset({"/enter", "/launch"})       # everything else is a session page, below the server's random prefix
+MAX_NONCES = 200
 OPEN_PREFIXES = ("/static/",)
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 SANDBOX_MARK = "x-bam-sandboxed"      # set by sandboxed_document, removed by the middleware before the answer leaves
@@ -44,6 +49,63 @@ COMMON_HEADERS = {
 }
 
 
+def launch_client_proof(key: str, nonce: str) -> str:
+    return hmac.new(key.encode("utf-8"), b"c" + nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def launch_server_proof(key: str, nonce: str, ticket: str) -> str:
+    """What the real server answers: only the holder of the key can compute it, so a program on the old port cannot."""
+    return hmac.new(key.encode("utf-8"), b"s" + nonce.encode("utf-8") + ticket.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class SecretMask(logging.Filter):
+    """Masks secrets in what is logged: the values currently in the key store (8 or more characters) and anything that
+    looks like key=..., token=..., password=... . Used on the handler of the server log (exception messages are verbatim)."""
+
+    NAMES = ("REQUESTY_API_KEY", "MISTRAL_API_KEY", "ANTHROPIC_API_KEY", "BAM_APP_CUSTOM_API_KEY", "VIBE_MISTRAL_API_KEY")
+    PATTERN = re.compile(r"""(?i)\b([\w-]*(?:key|token|password|passwd|secret)[\w-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&'"]+)""")
+    TTL = 60.0
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        super().__init__()
+        self._clock, self._values, self._until = clock, [], -1.0
+
+    def _secrets(self) -> list[str]:
+        if self._clock() >= self._until:
+            names = list(self.NAMES)
+            try:
+                from .. import settings
+                cfg = settings.load()
+                for section in ("api_openai", "api_anthropic"):
+                    env = (cfg.get(section) or {}).get("key_env")
+                    if isinstance(env, str):
+                        names.append(env)
+                values = [settings.api_key(n) for n in dict.fromkeys(names)]
+            except Exception:           # noqa: BLE001 - logging must never fail because of this
+                values = []
+            self._values = sorted({v for v in values if isinstance(v, str) and len(v) >= 8}, key=len, reverse=True)
+            self._until = self._clock() + self.TTL
+        return self._values
+
+    def mask(self, text: str) -> str:
+        for value in self._secrets():
+            text = text.replace(value, "***")
+        return self.PATTERN.sub(lambda m: f"{m.group(1)}{m.group(2)}***", text)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            record.msg, record.args = self.mask(record.getMessage()), None
+            if record.exc_info and not record.exc_text:
+                record.exc_text = "".join(traceback.format_exception(*record.exc_info))
+            if record.exc_text:
+                record.exc_text = self.mask(record.exc_text)
+            if record.stack_info:
+                record.stack_info = self.mask(record.stack_info)
+        except Exception:               # noqa: BLE001
+            record.msg, record.args = "(Eintrag nicht lesbar)", None
+        return True
+
+
 class Gate:
     """Launch key, one-time tickets, sessions and form tokens of one server. Time comes from the injected clock."""
 
@@ -53,9 +115,21 @@ class Gate:
         self._clock = clock
         self._tickets: list[tuple[str, float]] = []
         self._sessions: list[str] = []
+        self._nonces: list[str] = []
 
-    def check_launch_key(self, given: str | None) -> bool:
-        return isinstance(given, str) and hmac.compare_digest(given.encode("utf-8"), self.launch_key.encode("utf-8"))
+    def check_launch(self, nonce: str | None, proof: str | None) -> bool:
+        """A second start proves it knows the launch key without sending it: proof = HMAC(key, "c" + nonce). A nonce counts once."""
+        if not (isinstance(nonce, str) and 16 <= len(nonce) <= 128 and isinstance(proof, str)):
+            return False
+        ok = hmac.compare_digest(proof.encode("utf-8"), launch_client_proof(self.launch_key, nonce).encode("utf-8"))
+        seen = any(hmac.compare_digest(n.encode("utf-8"), nonce.encode("utf-8")) for n in self._nonces)
+        if ok and not seen:
+            self._nonces = (self._nonces + [nonce])[-MAX_NONCES:]
+            return True
+        return False
+
+    def server_proof(self, nonce: str, ticket: str) -> str:
+        return launch_server_proof(self.launch_key, nonce, ticket)
 
     def new_ticket(self) -> str:
         now = self._clock()
@@ -212,11 +286,16 @@ class SecurityMiddleware:
             return
         state = {"started": False}
         path = scope["path"]
+        head = scope["method"] == "HEAD"
+        if head:                            # HEAD answers like GET, without the body
+            scope = dict(scope, method="GET")
 
         async def guarded_send(message):
             if message["type"] == "http.response.start":
                 state["started"] = True
                 self.finish_headers(message, path)
+            elif head and message["type"] == "http.response.body":
+                message = {"type": "http.response.body", "body": b"", "more_body": False}
             await send(message)
 
         try:
@@ -267,6 +346,8 @@ class SecurityMiddleware:
         is_open = path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)
         session = None
         if not is_open:                     # the session first: nobody without one makes the server read a body
+            if not path.startswith(app.state.prefix + "/"):        # outside the random prefix: like any unknown path, even with a cookie
+                return await self.refuse(scope, receive, send, 401)
             session = gate.find_session(_cookies(headers, SESSION_COOKIE))
             if session is None:
                 return await self.refuse(scope, receive, send, 401)
