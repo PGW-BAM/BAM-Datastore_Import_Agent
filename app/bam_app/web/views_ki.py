@@ -235,21 +235,27 @@ def cli_notice() -> str:
     return cli_main.CLI_NOTICE
 
 
-def _probe(request: Request, force: bool = False):
-    """(the probe_all result or None, the running job or None). Starts a job when there is no fresh result."""
+def _probe(request: Request):
+    """(the last probe_all result or None, the running job or None, is the result fresh). Starts nothing: a GET has no
+    effect. The page's script asks for a check by POST /ki/pruefen when the result is not fresh (see ki.js)."""
     jobs = request.app.state.jobs
     latest = jobs.latest("probe_all")
-    stale = getattr(request.app.state, "probe_stale", False)
     if latest is not None and latest.status == "running":
-        return None, latest
-    if (latest is not None and not force and not stale and latest.ended is not None
-            and jobs.clock() - latest.ended < FRESH):
-        return latest.result, None
-    request.app.state.probe_stale = False
-    job = jobs.get(jobs.start("probe_all"))
-    if job is not None and job.status == "done":       # a runner that answers at once (tests)
-        return job.result, None
-    return (latest.result if latest is not None and latest.status == "done" else None), job
+        return None, latest, False
+    if latest is None or latest.status != "done":
+        return None, None, False
+    stale = getattr(request.app.state, "probe_stale", False)
+    fresh = not stale and latest.ended is not None and jobs.clock() - latest.ended < FRESH
+    return latest.result, None, fresh
+
+
+def start_probe(app) -> None:
+    """Check every provider again, in a child process (a POST only)."""
+    app.state.probe_stale = False
+    try:
+        app.state.jobs.start("probe_all")
+    except jobs_module.Busy:            # one is running already: its result will do
+        pass
 
 
 def invalidate(app) -> None:
@@ -387,10 +393,10 @@ def _pills(card: Card) -> None:
     card.pills = pills
 
 
-def page(request: Request, setup: bool = False, force: bool = False):
+def page(request: Request, setup: bool = False):
     notes = flash.take(request)
     cfg = settings.load()
-    probe, job = _probe(request, force=force)
+    probe, job, fresh = _probe(request)
     rules = divisions(request.app.state.config.workspace)
     cards = build_cards(request, cfg, probe, job is not None, rules, notes)
     current = next((c for c in cards if c.default), None)
@@ -399,7 +405,8 @@ def page(request: Request, setup: bool = False, force: bool = False):
                    probe_job=job, now=request.app.state.jobs.clock(), notes=notes,
                    problems=(probe or {}).get("problems") or [], division_notes=division_notes(rules),
                    setup=setup, tiers=TIERS, tier_labels={tier: t(f"ki.tier.{tier}") for tier in TIERS},
-                   ready_default=current is not None and current.ready)
+                   ready_default=current is not None and current.ready,
+                   check_due=job is None and not fresh, unchecked=job is None and probe is None)
     if setup:
         from .views_setup import steps
         return render(request, "einrichtung_ki.html", steps=steps(2, request.app), **context)
@@ -414,7 +421,7 @@ def ki_page(request: Request):
 @router.post("/ki/pruefen")
 async def check_again(request: Request):
     await form(request)
-    invalidate(request.app)
+    start_probe(request.app)
     return _see_other(request)
 
 

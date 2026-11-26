@@ -36,16 +36,35 @@ def post(c, app, token, path, **fields):
     return c.post(url(app, path), data={"_csrf": token, **fields}, follow_redirects=False)
 
 
-def test_the_page_starts_a_check_and_shows_all_six_choices_in_two_groups(tmp_path):
+def checked(c, app, token, path="/ki") -> str:
+    """The page after a check (what its script does when it opens: POST /ki/pruefen once)."""
+    back = "?zurueck=einrichtung" if path.startswith("/einrichtung") else ""
+    r = post(c, app, token, "/ki/pruefen" + back)
+    assert r.status_code == 303
+    return c.get(url(app, path)).text
+
+
+def test_opening_the_page_starts_nothing_and_asks_its_script_for_a_check(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers())
     html = c.get(url(app, "/ki")).text
+    assert runner.actions() == []                                # a GET has no effect
+    assert "Noch nicht geprüft" in html and "data-pruefen-auto" in html and "/static/ki.js" in html
+    assert c.head(url(app, "/ki")).status_code == 200 and runner.actions() == []
+    assert runner.actions() == [] and "/static/ki.js" in c.get(url(app, "/einrichtung/ki")).text
+
+
+def test_a_check_by_post_shows_all_six_choices_in_two_groups_and_stays_fresh(tmp_path):
+    app, c, token, runner = app_with_fakes(tmp_path, answers())
+    html = checked(c, app, token)
     assert runner.actions() == ["probe_all"]
     order = [html.index(f'id="karte-{cid}"') for cid in ("requesty", "mistral", "anthropic", "custom", "vibe", "claude")]
     assert order == sorted(order)
     assert html.index("Mit einem Schlüssel") < order[0] < order[3] < html.index("Mit einem Programm auf diesem Rechner") < order[4]
     assert "nicht für vertrauliche Inhalte" in html and "persönlichen Abo" in html
-    c.get(url(app, "/ki"))
-    assert runner.actions() == ["probe_all"]                     # a fresh result is shown again, not asked again
+    assert "data-pruefen-auto" not in html and "Noch nicht geprüft" not in html       # fresh: the script asks nothing
+    app.state.jobs.clock.now += 121
+    html = c.get(url(app, "/ki")).text
+    assert runner.actions() == ["probe_all"] and "data-pruefen-auto" in html and "Noch nicht geprüft" not in html
 
 
 def test_while_the_check_runs_the_page_says_so_and_offers_a_reload(tmp_path):
@@ -53,14 +72,16 @@ def test_while_the_check_runs_the_page_says_so_and_offers_a_reload(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers())
     app.state.jobs = jobs.Jobs(runner=runner, clock=app.state.jobs.clock, background=lambda w: None, python="py",
                                on_done=views_ki.remember_models(app))
-    html = c.get(url(app, "/ki")).text
+    html = checked(c, app, token)
     assert "Die Anbieter werden geprüft" in html and "wird geprüft" in html and "data-auftrag=" in html
-    assert f'href="{url(app, "/ki")}">Ergebnis anzeigen' in html
+    assert f'href="{url(app, "/ki")}">Ergebnis anzeigen' in html and "data-pruefen-auto" not in html
+    post(c, app, token, "/ki/pruefen")                          # a second request while one runs: no second job
+    assert len(runner.calls) == 0 and len([j for j in app.state.jobs._jobs.values()]) == 1
 
 
 def test_check_again_asks_once_more(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers())
-    c.get(url(app, "/ki"))
+    checked(c, app, token)
     r = post(c, app, token, "/ki/pruefen")
     assert r.status_code == 303
     c.get(r.headers["location"])
@@ -237,20 +258,20 @@ def test_vibe_own_key_on_and_off(tmp_path, keys):
 
 def test_vibe_not_found_shows_the_install_steps(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers())
-    html = c.get(url(app, "/ki")).text
+    html = checked(c, app, token)
     assert "uv tool install mistral-vibe" in html and "IT-Service" in html
 
 
 def test_vibe_found_shows_its_version(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(vibe_cli=("bereit", True))))
-    assert "Gefunden, Fassung 2.30.0" in c.get(url(app, "/ki")).text
+    assert "Gefunden, Fassung 2.30.0" in checked(c, app, token)
 
 
 def test_claude_sign_in_starts_exactly_the_login_of_the_found_program(tmp_path, monkeypatch):
     from bam_app.providers import claude_cli
     monkeypatch.setattr(claude_cli.shutil, "which", lambda name: "C:\\Tools\\claude.exe" if name == "claude" else None)
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(claude_cli=("nicht angemeldet", False))))
-    html = c.get(url(app, "/ki")).text
+    html = checked(c, app, token)
     assert "Anmeldung öffnen" in html and "die App sieht die Anmeldung nicht" in html
     r = post(c, app, token, "/ki/claude/anmelden", befehl="cmd /c del")
     assert app.state.open_console.calls == [["C:\\Tools\\claude.exe", "auth", "login"]]
@@ -271,7 +292,7 @@ def test_a_ready_card_can_become_the_default_and_run_a_trial(tmp_path, keys):
     settings.save({"api_openai": {"base_url": "https://api.mistral.ai/v1", "key_env": "MISTRAL_API_KEY"}})
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(api_openai=("bereit", True)),
                                                              **{"try api_openai": {"ok": True, "text": "api_openai: besteht den Probelauf"}}))
-    html = c.get(url(app, "/ki")).text
+    html = checked(c, app, token)
     assert "Als Standard verwenden" in html and "wenige Cent" in html
     post(c, app, token, "/ki/standard/mistral")
     cfg = settings.load()
@@ -332,7 +353,7 @@ def test_a_written_provider_is_shown_as_chosen(tmp_path):
 
 def test_cards_are_calm_their_form_blocks_closed_by_default(tmp_path):
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(vibe_cli=("bereit", True))))
-    html = c.get(url(app, "/ki")).text
+    html = checked(c, app, token)
     for cid in ("requesty", "mistral", "anthropic", "custom", "vibe", "claude"):
         card = card_html(html, cid)
         assert not form_block_open(card), cid

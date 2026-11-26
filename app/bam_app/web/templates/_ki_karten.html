@@ -214,7 +214,9 @@
   <p class="hinweis"><a href="{{ here }}">{{ t("ki.show_result") }}</a></p>
 {% endcall %}
 {% else %}
-<form method="post" action="{{ url('/ki/pruefen') ~ q }}" class="aktionen">{{ ui.csrf_field() }}{{ ui.knopf(t("ki.check_again"), "link", klein=True) }}
+{% if unchecked %}{{ ui.notiz("hinweis", t("ki.unchecked_title"), t("ki.unchecked_text")) }}{% endif %}
+{#- data-pruefen-auto: ki.js sends this form once when the page opens (the result is missing or older than 2 minutes) -#}
+<form method="post" action="{{ url('/ki/pruefen') ~ q }}" class="aktionen"{% if check_due %} data-pruefen-auto{% endif %}>{{ ui.csrf_field() }}{{ ui.knopf(t("ki.check_again"), "link", klein=True) }}
   <span class="hinweis">{{ t("ki.check_again_help") }}</span></form>
 {% endif %}
 

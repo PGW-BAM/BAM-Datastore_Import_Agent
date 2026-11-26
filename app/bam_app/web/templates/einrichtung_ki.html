@@ -4,7 +4,7 @@
 {% set eyebrow = t("setup.eyebrow", n=2) %}
 {% set heading = t("setup.ki_title") %}
 {% block title %}{{ t("setup.ki_title") }} - {{ t("app.name") }}{% endblock %}
-{% block scripts %}<script src="/static/auftrag.js" defer></script><script src="/static/karten.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/auftrag.js" defer></script><script src="/static/karten.js" defer></script><script src="/static/ki.js" defer></script>{% endblock %}
 {% block band %}
 <p class="lead">{% if current %}{{ t("ki.current", provider=current.title) }}{% else %}{{ t("setup.ki_lead") }}{% endif %}</p>
 {% endblock %}

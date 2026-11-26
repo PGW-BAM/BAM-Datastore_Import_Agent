@@ -10,7 +10,14 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
   Start). Das Sitzungs-Cookie `bam_session` gilt nur für diesen Pfad. Grund: Cookies von `127.0.0.1` gehen an jeden
   lokalen Port; ein anderes Programm auf einem anderen Port bekäme sonst das Cookie und könnte damit Seiten lesen.
   Anfragen an Sitzungspfade außerhalb des Pfades bekommen dieselbe 401-Seite wie jeder unbekannte Pfad, auch mit Cookie.
-- **Offen** (ohne Sitzung, am Wurzelpfad) sind nur `/enter`, `/launch` und `/static/…`. `/ping` gibt es nicht mehr.
+- **Offen** (ohne Sitzung, am Wurzelpfad) sind nur `/enter`, `/launch`, `/static/…` und `/r/<token>` (Prüfseiten,
+  siehe unten). `/ping` gibt es nicht mehr.
+- **Dokumente, die ein Modell beeinflusst hat** (die eingebetteten Prüfseiten), liegen nie unter dem Sitzungspfad: Ein
+  Dokument kann seine eigene Adresse lesen und könnte den Pfad über Kanäle verraten, die eine CSP nicht abdeckt. Die
+  Projektseite legt die geprüfte Datei in einen kleinen Speicher im Arbeitsspeicher (`review_docs.py`, Zufallstoken,
+  15 Minuten oder bis der Halt beantwortet bzw. der Lauf beendet ist, höchstens 20 Dokumente) und bettet sie als
+  `src="/r/<token>"` ein. Unter `/r/` erzwingt die Middleware für jede Antwort die Sandbox-Richtlinie (auch für 404),
+  lässt nur GET und HEAD zu und zeigt nie den Seitenrahmen der App. Das Cookie wird dorthin nie gesendet.
   Eine neue Route ist ohne weiteres Zutun geschützt, wenn sie über `server.ROUTERS` eingebunden wird (der Router
   bekommt den Pfad vorangestellt). Die Liste der offenen Pfade steht in `security.OPEN_PATHS` und nirgends sonst.
 - **Jede Anfrage:** `Host` muss genau `127.0.0.1:<Port>` sein (421), sonst nichts anderes (auch nicht `localhost`).
@@ -30,15 +37,20 @@ Middleware mit ausdrücklicher Liste offener Pfade) und in `server.py` (Aufbau d
 
 ## Was Sie nicht tun dürfen
 
-1. **Kein Zustand ändert sich bei GET, HEAD oder OPTIONS.** Ausnahme (bewusst hingenommen): `GET /ki` stößt eine
-   Prüfung der KI-Anbieter als Hintergrundauftrag an (idempotent, Ergebnisse 120 Sekunden wiederverwendet). Das ist
-   harmlos, weil sich kein Zustand der Person ändert (nichts wird gespeichert oder gesendet) und die Seite eine Sitzung
-   voraussetzt. Weitere Ausnahmen nur mit derselben Begründung.
+1. **Keine GET-Route hat eine Wirkung, ohne Ausnahme:** Sie speichert nichts, startet keinen Auftrag und keinen
+   Lauf und sendet nichts. `GET /ki` zeigt nur den letzten bekannten Stand der Anbieter; die Prüfung startet über
+   `POST /ki/pruefen` (das Skript der Seite schickt das Formular einmal ab, wenn kein Ergebnis jünger als 120 Sekunden
+   da ist; ohne Skript der Knopf „Erneut prüfen“). Was eine GET-Seite im Arbeitsspeicher des Servers vorhält, ohne dass
+   sich ein Zustand der Person ändert, zählt nicht als Wirkung: die Prüfseite der Projektseite unter `/r/<token>`.
+   **Meldungen nach einem Formular** (`flash.take`) nimmt die nächste GET-Seite derselben Sitzung und zeigt sie. Das
+   bleibt so, weil es sicher ist: Das Cookie ist `SameSite=Strict` und auf den Sitzungspfad beschränkt, eine fremde
+   Seite kann also keine GET-Anfrage mit Sitzung auslösen; und selbst wenn, könnte sie eine Meldung höchstens
+   verschwinden lassen, nie eine setzen oder lesen.
 2. **Nichts Geheimes oder Sitzungsbezogenes unter `/static/`** (offen, ohne Sitzung, zwischenspeicherbar).
 3. **Kein `add_middleware`, kein CORS.** `SecurityMiddleware` muss die äußerste Middleware bleiben (ein Test prüft das).
 4. **Den Kopf `x-bam-sandboxed` nie selbst setzen** und nie Daten aus Anfrage oder Modell in Antwortköpfe kopieren.
-5. **HTML, das ein Modell beeinflusst hat, nur über `sandboxed_document`** ausliefern und nur in einem Rahmen mit
-   `sandbox="allow-scripts"` (kein `allow-same-origin`) einbetten.
+5. **HTML, das ein Modell beeinflusst hat, nur über `sandboxed_document` und nur unter `/r/<token>`** ausliefern (nie
+   unter dem Sitzungspfad) und nur in einem Rahmen mit `sandbox="allow-scripts"` (kein `allow-same-origin`) einbetten.
 6. **Kein `|safe`, kein `Markup`, kein HTML aus Python-Zeichenketten.** Texte über `t("schlüssel")`, Adressen von
    Sitzungsseiten immer über `url(...)` / `pages.url` / `pages.redirect`, nie als Literal.
 7. **Kein Geheimnis in Ausnahmetexten, Protokoll oder Adresse.** Der Protokollfilter ist das zweite Netz, nicht das erste.
