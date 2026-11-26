@@ -18,6 +18,11 @@ class Clock:
         return self.now
 
 
+def url(app, path: str) -> str:
+    """The address of a session page of this app (the same rule as pages.url: the server's prefix plus path)."""
+    return str(getattr(app.state, "prefix", "") or "") + path
+
+
 def make_app(workspace=None, clock=None, **options):
     from bam_app.web import server
     config = server.Config(port=PORT, launch_key="launch-key-for-tests", server_secret=b"secret-for-tests",

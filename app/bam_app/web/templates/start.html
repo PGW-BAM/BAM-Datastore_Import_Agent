@@ -1,11 +1,13 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = t("app.tagline") %}
+{% set heading = t("start.heading") %}
 {% block title %}{{ t("start.title") }} - {{ t("app.name") }}{% endblock %}
+{% block band %}
+  {% if workspace %}<p class="meta">{{ t("start.workspace", path=workspace) }}</p>
+  {% else %}<p class="lead">{{ t("start.no_workspace") }}</p>{% endif %}
+{% endblock %}
 {% block main %}
-<section class="abschnitt">
-  <h1>{{ t("start.heading") }}</h1>
-  <p>{{ t("app.tagline") }}</p>
-  {% if workspace %}<p>{{ t("start.workspace", path=workspace) }}</p>
-  {% else %}<p>{{ t("start.no_workspace") }}</p>{% endif %}
-  <p class="hinweis">{{ t("start.placeholder") }}</p>
-</section>
+{% call ui.leer(t("start.empty_title"), t("start.placeholder")) %}{{ ui.link_knopf(t("start.to_ai"), url("/ki"), "haupt") }}{% endcall %}
 {% endblock %}

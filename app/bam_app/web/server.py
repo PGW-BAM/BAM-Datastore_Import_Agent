@@ -32,7 +32,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from .. import backend, settings
 from .. import workspace as workspace_module
-from . import pages, views_start
+from . import flash, jobs, pages, views_ki, views_muster, views_setup, views_start
 from .security import SESSION_COOKIE, Gate, SecurityMiddleware
 from .pages import error_response, make_environment, render
 
@@ -41,7 +41,7 @@ LOG_FILE = Path.home() / ".bam_app" / "server.log"
 LOG_BYTES = 1024 * 1024
 MARKER = {"app": "bam_app"}
 STATIC = Path(__file__).parent / "static"
-ROUTERS = [views_start.router]
+ROUTERS = [views_start.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
 IDLE_LIMIT = 600.0
 LOG = logging.getLogger("bam_app.web")
 
@@ -81,8 +81,10 @@ def create_app(config: Config) -> FastAPI:
     state = app.state
     state.config = config
     state.gate = Gate(config.launch_key, config.server_secret, config.clock)
-    state.jinja = make_environment()
+    state.prefix = ""                            # the path prefix of the session pages (pages.url)
+    state.jinja = make_environment(app)
     state.static = load_static()
+    _setup_state(app)
     state.last_pulse = config.clock()
     state.stopping = False
     state.request_exit = lambda: None            # serve() replaces it by the call that ends uvicorn
@@ -109,6 +111,8 @@ def create_app(config: Config) -> FastAPI:
         runs = getattr(state, "runs", None)
         if runs is not None and runs.active():
             return False
+        if state.jobs.running():               # a check or a trial run in a child process
+            return False
         stop()
         return True
 
@@ -122,6 +126,40 @@ def create_app(config: Config) -> FastAPI:
     for router in ROUTERS:
         app.include_router(router)
     return app
+
+
+RUNS_ACTIVE = ("Solange ein Projekt bearbeitet wird, lässt sich der Arbeitsordner nicht wechseln. "
+               "Bitte warten Sie, bis der Lauf beendet ist, oder brechen Sie ihn ab.")
+
+
+def _setup_state(app: FastAPI) -> None:
+    """What the set-up pages and "KI verbinden" need: the jobs in child processes (jobs.py), the messages for the next
+    page (flash.py), the last model list per provider, the console starter for `claude auth login`, set_workspace."""
+    state = app.state
+    state.model_lists = {}
+    state.flash = flash.Store()
+    state.jobs = jobs.Jobs(on_done=views_ki.remember_models(app))
+    state.open_console = views_ki.open_console
+    state.probe_stale = False
+
+    def set_workspace(path) -> str:
+        """Make a work folder effective at once. "" or a German sentence (refused while a run is active). A worker
+        management bound to the old folder is dropped."""
+        runs = getattr(state, "runs", None)
+        if runs is not None:
+            try:
+                active = runs.active()
+            except Exception:       # noqa: BLE001 - unknown: refuse rather than pull the folder from under a run
+                active = True
+            if active:
+                return RUNS_ACTIVE
+        new = Path(path)
+        state.config.workspace = new
+        if runs is not None and Path(getattr(runs, "workspace", new)) != new:
+            state.runs = None
+        return ""
+
+    state.set_workspace = set_workspace
 
 
 @asynccontextmanager

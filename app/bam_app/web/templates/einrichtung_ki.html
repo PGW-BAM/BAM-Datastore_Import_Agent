@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "einrichtung" %}
+{% set eyebrow = t("setup.eyebrow", n=2) %}
+{% set heading = t("setup.ki_title") %}
+{% block title %}{{ t("setup.ki_title") }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}<script src="/static/auftrag.js" defer></script>{% endblock %}
+{% block band %}
+<p class="lead">{% if current %}{{ t("ki.current", provider=current.title) }}{% else %}{{ t("setup.ki_lead") }}{% endif %}</p>
+{% endblock %}
+{% block leiste %}{{ ui.schritte(steps, t("setup.steps_label")) }}{% endblock %}
+{% block main %}
+{% call ui.naechster(t("setup.ki_next_title") if ready_default else t("setup.ki_next_wait_title"),
+                     t("setup.ki_next_text", provider=current.title) if ready_default else t("setup.ki_next_wait_text")) %}
+  {% if ready_default %}{{ ui.link_knopf(t("setup.next"), url("/einrichtung/fertig"), "haupt") }}
+  {% else %}{{ ui.knopf(t("setup.next"), "haupt", type="button", disabled=True, describedby="weiter-warum") }}
+    <span class="hinweis sr" id="weiter-warum">{{ t("setup.ki_next_wait_text") }}</span>{% endif %}
+  {{ ui.link_knopf(t("setup.later"), url("/einrichtung/fertig"), "link") }}
+{% endcall %}
+{% include "_ki_karten.html" %}
+{% endblock %}

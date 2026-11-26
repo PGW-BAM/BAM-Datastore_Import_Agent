@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 import jinja2
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, RedirectResponse
 
 from .texts import t
 
@@ -17,10 +17,28 @@ LOG = logging.getLogger("bam_app.web")
 KNOWN_ERRORS = (400, 401, 403, 404, 405, 413, 421, 500)
 
 
-def make_environment() -> jinja2.Environment:
-    """Autoescape for everything. A template never marks anything as safe (a test looks for that)."""
+def url(app_or_request, path: str) -> str:
+    """The address of a session page: the prefix of this server (app.state.prefix, "" for now) plus path, which starts
+    with "/" ("" gives the prefix alone). Every link, form action and redirect to a session page goes through this;
+    /static/... does not (static files stay at the root)."""
+    app = getattr(app_or_request, "app", app_or_request)
+    path = str(path)
+    if path and not path.startswith("/"):
+        raise ValueError("path must start with /")
+    return str(getattr(app.state, "prefix", "") or "") + path
+
+
+def redirect(request, path: str, status: int = 303) -> RedirectResponse:
+    """A redirect to a session page (after a POST always 303 to a GET)."""
+    return RedirectResponse(url(request, path), status_code=status)
+
+
+def make_environment(app=None) -> jinja2.Environment:
+    """Autoescape for everything. A template never marks anything as safe (a test looks for that). With app, the global
+    url(path) gives the address of a session page of that server."""
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATES), autoescape=True, undefined=jinja2.StrictUndefined)
     env.globals["t"] = t
+    env.globals["url"] = (lambda path: url(app, path)) if app is not None else (lambda path: str(path))
     return env
 
 

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "einrichtung" %}
+{% set eyebrow = t("setup.eyebrow", n=1) %}
+{% set heading = t("setup.folder_title") %}
+{% block title %}{{ t("setup.folder_title") }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}<script src="/static/auftrag.js" defer></script>{% endblock %}
+{% block band %}
+<p class="lead">{{ t("setup.folder_lead") }}</p>
+{% if not workspace %}<p class="meta">{{ t("setup.no_workspace") }}</p>{% endif %}
+{% endblock %}
+{% block leiste %}{{ ui.schritte(steps, t("setup.steps_label")) }}{% endblock %}
+{% block main %}
+{{ ui.notizen(notes) }}
+{% call ui.abschnitt("1", t("setup.folder_section"), id="ordner", text=t("setup.folder_section_text")) %}
+<form class="formular flaeche" method="post" action="{{ url('/einrichtung/ordner') }}">
+  {{ ui.csrf_field() }}
+  {#- the first submit button of a form is the one Enter presses: that must be "Übernehmen", not the dialog -#}
+  <button type="submit" class="sr" tabindex="-1" aria-hidden="true">{{ t("setup.folder_save") }}</button>
+  <div class="feld{% if errors %} hat-fehler{% endif %}">
+    <label class="feld-name" for="feld-ordner">{{ t("setup.folder_label") }}</label>
+    <div class="feld-zeile">
+      <input class="eingabe pfad" type="text" id="feld-ordner" name="ordner" value="{{ value }}" autocomplete="off" spellcheck="false"
+             aria-describedby="feld-ordner-hilfe{% if errors %} feld-ordner-fehler{% endif %}"{% if errors %} aria-invalid="true"{% endif %}>
+      {{ ui.knopf(t("setup.folder_pick"), "leise", formaction=url("/einrichtung/ordner/dialog")) }}
+    </div>
+    <span class="feld-hilfe" id="feld-ordner-hilfe">{{ t("setup.folder_help") }}</span>
+    {% if errors %}<span class="feld-fehler" id="feld-ordner-fehler" role="alert">{% for s in errors %}<span>{{ s }}</span>{% endfor %}</span>{% endif %}
+  </div>
+  {% if picking %}
+  {% call ui.verlauf(t("setup.folder_dialog_open"), seit=picking.elapsed(now), auftrag=picking.id, ziel="feld-ordner") %}
+    <p class="hinweis">{{ t("setup.folder_dialog_hint") }} <a href="{{ url('/einrichtung/ordner') }}?auftrag={{ picking.id }}">{{ t("setup.folder_dialog_take") }}</a></p>
+  {% endcall %}
+  {% endif %}
+  {% call ui.mehr(t("setup.folder_more")) %}
+    <p>{{ t("setup.folder_more_1") }}</p>
+    <p>{{ t("setup.folder_more_2") }}</p>
+  {% endcall %}
+  <div class="aktionen">{{ ui.knopf(t("setup.folder_save"), "haupt") }}</div>
+</form>
+{% endcall %}
+{% endblock %}

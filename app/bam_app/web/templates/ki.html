@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "ki" %}
+{% set eyebrow = t("ki.eyebrow") %}
+{% set heading = t("ki.title") %}
+{% block title %}{{ t("ki.title") }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}<script src="/static/auftrag.js" defer></script>{% endblock %}
+{% block band %}
+<p class="lead">{% if current %}{{ t("ki.current", provider=current.title) }}{% else %}{{ t("ki.lead") }}{% endif %}</p>
+{% endblock %}
+{% block main %}
+{% if current and current.ready %}
+  {% call ui.naechster(t("ki.next_ready_title"), t("ki.next_ready_text", provider=current.title)) %}{{ ui.link_knopf(t("ki.to_start"), url("/"), "haupt") }}{% endcall %}
+{% elif current %}
+  {% call ui.naechster(t("ki.next_check_title", provider=current.title), t("ki.next_check_text")) %}{{ ui.link_knopf(t("ki.to_card"), url("/ki") ~ "#karte-" ~ current.choice.id, "haupt") }}{% endcall %}
+{% else %}
+  {% call ui.leer(t("ki.none_title"), t("ki.none_text")) %}{{ ui.link_knopf(t("ki.to_cards"), url("/ki") ~ "#karten", "haupt") }}{% endcall %}
+{% endif %}
+{% include "_ki_karten.html" %}
+{% endblock %}
