@@ -594,3 +594,79 @@ Python ≥ 3.11. `fastapi`, `uvicorn`, `jinja2`, `pyyaml`, `jsonschema`, `keyrin
 `bam_masterdata` für den `checker`). Den Stand selbst hält die App als Klon frisch und lädt ihn von dort, ohne ihn zu
 installieren (Abschnitt 4.3). Dafür braucht der Rechner git und Zugriff auf `github.com`; `pypi.org` nur bei der
 Einrichtung.
+
+## 15. Nachtrag vom 2026-11-26: Alles über die Oberfläche, Einrichtung ohne Konsole
+
+Auftrag: Die App soll auch für Personen bedienbar sein, die keine Konsole benutzen wollen. Baustufe 2 wird deshalb in
+einem Zug gebaut (alle Seiten außer „Fachbereich“), und drei Dinge kommen dazu. Wo dieser Abschnitt einem früheren
+widerspricht, gilt dieser.
+
+### 15.1 Start ohne Konsole
+
+- `start_app.bat` verkleinert ihr Konsolenfenster sofort und startet `app/launcher.pyw` mit dem Python des Rechners
+  (nur Standardbibliothek, Fenster mit tkinter). Das Fenster zeigt beim ersten Mal den Fortschritt der Einrichtung
+  (`.venv` anlegen, Pakete installieren), danach nur kurz „wird gestartet“. Fehler stehen als Satz im Fenster, mit
+  aufklappbaren Einzelheiten.
+- Der Starter startet den Server ohne Konsolenfenster (`pythonw -m bam_app serve`), wartet, bis er bereit ist, öffnet
+  den Standardbrowser und schließt sich. Läuft schon ein Server dieser Person, wird nur der Browser geöffnet.
+- Die bisherige Startdatei mit Menü bleibt als `start_konsole.bat`.
+- Die Seite „Fertig“ der Einrichtung bietet an, eine Verknüpfung auf dem Desktop anzulegen (startet verkleinert).
+
+### 15.2 Einrichtung als geführte Seiten
+
+Drei Schritte, jederzeit wieder erreichbar: (1) Arbeitsordner wählen (Vorschlag
+`%USERPROFILE%\BAM_DataStore_Arbeitsordner`, Auswahl über den Ordnerdialog des Betriebssystems), (2) KI verbinden,
+(3) Fertig. Der Arbeitsordner steht danach in `~/.bam_app/config.toml` (`workspace`).
+
+### 15.3 KI verbinden: Schlüssel über die Oberfläche
+
+Abschnitt 6.3 sagte, Anmelden geschehe im Terminal. Neu:
+
+- **API-Schlüssel** werden in der Oberfläche eingegeben und im Schlüsselspeicher des Betriebssystems abgelegt
+  (`keyring`, Dienst `bam_app`). Die App zeigt einen gespeicherten Schlüssel nie wieder an, nur „gespeichert“, und
+  kann ihn löschen. Er steht in keiner Datei, keinem Protokoll, keiner Adresse und keiner Fehlermeldung.
+- **Vorlagen für `api_openai`:** „Requesty“ (`https://router.eu.requesty.ai/v1`, wahlweise
+  `https://router.requesty.ai/v1`; Schlüsselname `REQUESTY_API_KEY`), „Mistral“ (`https://api.mistral.ai/v1`,
+  `MISTRAL_API_KEY`) und „Eigener Endpunkt“. Eine Vorlage zu wählen schreibt den Abschnitt `[api_openai]` der
+  persönlichen Einstellungen; die Schlüssel der anderen Vorlagen bleiben im Schlüsselspeicher. Die Regeln des
+  Fachbereichs (Abschnitt 7) gelten unverändert: Bei verbindlicher Liste zeigt die Seite, was der Fachbereich erlaubt,
+  und bietet anderes nicht an.
+- **Modelle je Stufe** für einen API-Anbieter wählt die Person aus der Modellliste des Endpunkts
+  (`[api_openai.models]` in den persönlichen Einstellungen: `leicht`, `mittel`, `schwer`). Das Profil des Fachbereichs
+  geht vor. Hat ein Modell keinen Preis in der Tabelle und nennt der Endpunkt die Kosten einer Anfrage selbst
+  (Requesty: `usage.cost`), rechnet die Grenze mit dieser Angabe; ausgewiesen wird sie als Angabe des Anbieters.
+- **Prüfen:** „Verbinden und prüfen“ fragt die Modellliste ab (kostet nichts). „Probelauf“ lässt die kleine
+  Probeaufgabe laufen und sagt vorher, dass sie wenige Cent kostet.
+- **Mistral Vibe:** Die Seite zeigt, ob das Programm gefunden wurde und in welcher Fassung. Ob die Anmeldung gilt,
+  zeigt nur der Probelauf. Wer keinen Schlüssel in Vibe hinterlegt hat, kann ihn in der Oberfläche eingeben
+  (Schlüsselspeicher, Name `VIBE_MISTRAL_API_KEY`); die App gibt ihn dem Programm nur für den jeweiligen Lauf als
+  `MISTRAL_API_KEY` mit und fasst Vibes eigene Konfiguration nicht an. Installieren kann die App Vibe nicht; die Seite
+  nennt die Schritte.
+- **Claude Code:** Die Anmeldung bleibt Sache des Programms (`claude auth login`); die Seite bietet einen Knopf, der
+  dafür ein Fenster öffnet, und sagt das vorher.
+- Der Hinweis zu den CLIs (Arbeitsordner-Grenze ungeprüft, nicht für vertrauliche Inhalte) und der Hinweis vor dem
+  ersten Lauf (Abschnitt 6.3) erscheinen in der Oberfläche an denselben Stellen wie in der Konsole.
+
+### 15.4 Server und Arbeitsprozess
+
+- Der Server (FastAPI) führt selbst keinen Schritt des Ablaufs aus. Für ein geöffnetes Projekt startet er einen
+  **Arbeitsprozess** (`python -m bam_app.web.worker`), der die Projektsperre hält und denselben Ablauf fährt wie
+  `cli.loop`: Jeder Halt geht als eine JSON-Zeile an den Server, jede Antwort der Person als eine JSON-Zeile zurück.
+  So bleiben Arbeitsverzeichnis und Umgebung des Servers unberührt, und ein Lauf lässt sich abbrechen (der ganze
+  Prozessbaum endet).
+- Zugangsdaten für openBIS gehen vom Formular über den Server direkt in die Eingabe des Arbeitsprozesses und bleiben
+  dort im Speicher; der Server hält sie nicht.
+- **Schutz des lokalen Servers:** nur `127.0.0.1`, zufälliger Port; ein einmaliges Start-Token in der ersten Adresse
+  wird gegen ein Cookie getauscht (`HttpOnly`, `SameSite=Strict`); jede Anfrage prüft den `Host`-Kopf, jede ändernde
+  Anfrage zusätzlich `Origin` und ein Formular-Token; strenge `Content-Security-Policy` ohne eingebettete Skripte,
+  nichts wird aus dem Internet geladen; Antworten mit Geheimnisbezug sind nicht zwischenspeicherbar. Die erzeugten
+  Prüfseiten enthalten Inhalte, die ein Modell beeinflusst hat: Sie laufen in einem abgeschotteten Rahmen
+  (`sandbox`, ohne gleichen Ursprung) und sprechen nur über `postMessage` mit der App.
+- Der Server endet, wenn die Person „Beenden“ wählt oder wenn länger kein Fenster offen ist und kein Lauf arbeitet.
+
+### 15.5 Was dieser Schritt nicht enthält
+
+Seite „Fachbereich“ (Baustufe 3), englische Texte (die Seiten sind dafür vorbereitet, geliefert wird Deutsch),
+Installation von Vibe durch die App.
+
+Abhängigkeiten zusätzlich zu Abschnitt 14: `tomli-w` (Einstellungen schreiben), `httpx` nur für Tests.
