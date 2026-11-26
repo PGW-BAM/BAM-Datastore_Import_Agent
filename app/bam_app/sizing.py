@@ -29,7 +29,11 @@ def adjust(size: dict, direction: int) -> dict:
     if direction not in (-1, 1):
         raise ValueError("Die Größe lässt sich nur um genau eine Klasse ändern.")
     measured = ORDER.index(size["measured"])
-    target = min(max(ORDER.index(size["class"]) + direction, 0), len(ORDER) - 1)
+    target = ORDER.index(size["class"]) + direction
+    if target < 0:
+        raise ValueError(f"Das Projekt ist schon „{ORDER[0]}“, die kleinste Größe.")
+    if target >= len(ORDER):
+        raise ValueError(f"Das Projekt ist schon „{ORDER[-1]}“, die größte Größe.")
     if abs(target - measured) > 1:
         raise ValueError("Die Größe lässt sich nur um eine Klasse gegenüber der gezählten ändern.")
     return {**size, "class": ORDER[target], "set_by": "person" if target != measured else "app"}

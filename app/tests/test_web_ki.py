@@ -338,7 +338,8 @@ def test_a_fresh_machine_shows_no_provider_as_chosen(tmp_path):
     assert settings.load()["provider"] == "claude_cli" and views_ki.chosen_provider() is None
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(claude_cli=("nicht angemeldet", False))))
     html = c.get(url(app, "/ki")).text
-    assert "Noch kein Anbieter gewählt" in html and "Einen Anbieter wählen" in html
+    assert "Einen Anbieter wählen" in html and "empfiehlt die App einen API-Schlüssel" in html
+    assert "Noch kein Anbieter gewählt" not in html and 'class="leer"' not in html          # one block, not two saying the same
     assert "arbeitet zurzeit mit" not in html and "fertig einrichten" not in html
     assert f'href="{url(app, "/ki")}#karten"' in html and html.count("knopf-haupt") == 1
     assert "marke-standard" not in html

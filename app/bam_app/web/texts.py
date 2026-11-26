@@ -173,7 +173,8 @@ TEXTS: dict[str, str] = {
     "ki.none_text": "Wählen Sie unten einen Anbieter. Für den Betrieb im Fachbereich empfiehlt die App einen API-Schlüssel.",
     "ki.to_cards": "Zu den Anbietern",
     "ki.next_choose_title": "Einen Anbieter wählen",
-    "ki.next_choose_text": "Richten Sie unten einen Anbieter ein und verwenden Sie ihn als Standard.",
+    "ki.next_choose_text": "Richten Sie unten einen Anbieter ein und verwenden Sie ihn als Standard. Für die Arbeit im "
+                           "Fachbereich empfiehlt die App einen API-Schlüssel.",
     "ki.set_up": "Einrichten",
     "ki.change": "Ändern",
     "ki.personal_title": "Hinweis zu persönlichen Abos",
@@ -432,6 +433,7 @@ TEXTS: dict[str, str] = {
     "projekt.frame_links": "Links in der Prüfseite öffnen sich nicht; die Adressen stehen im Text.",
     "projekt.frame_missing": "Die Prüfseite lässt sich hier nicht anzeigen. Sie liegt im Projektordner unter review/{page}.",
     "projekt.your_answer": "Ihre Antwort",
+    "projekt.answer_waiting": "Noch keine. Sie erscheint hier, sobald Sie den Knopf am Ende der Prüfseite verwenden.",
     "projekt.answer_label": "Ihre Antwort (Sie können sie ändern)",
     "projekt.answer_help": "Zum Beispiel „{gate} freigegeben“ oder Ihre Änderungswünsche in eigenen Worten.",
     "projekt.send_answer": "Antwort senden",

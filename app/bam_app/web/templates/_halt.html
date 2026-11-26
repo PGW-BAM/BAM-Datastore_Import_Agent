@@ -37,7 +37,7 @@
   <form class="formular antwort-formular" method="post" action="{{ action }}">
     {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
     <div class="antwort-anzeige" id="antwort-anzeige" hidden><span class="kopierblock-titel">{{ t("projekt.your_answer") }}</span>
-      <p class="antwort-anzeige-text" id="antwort-anzeige-text"></p></div>
+      <p class="antwort-anzeige-text" id="antwort-anzeige-text" role="status" aria-live="polite">{{ t("projekt.answer_waiting") }}</p></div>
     {{ ui.textfeld("text", t("projekt.answer_label"), value=values.get("text", ""), id="feld-antwort-text", hilfe=t("projekt.answer_help", gate=halt.gate), rows=5) }}
     <div class="aktionen">{{ ui.knopf(t("projekt.send_answer"), "haupt") }}</div>
   </form>

@@ -274,7 +274,11 @@ form.inline{display:inline}
 .halt-text{display:flex;flex-direction:column;gap:.5rem;border-left:3px solid var(--gray-3);padding:.1rem 0 .1rem .9rem}
 .ende{display:flex;flex-direction:column;gap:.75rem}
 .projekt-oben{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem;margin-bottom:-1.75rem}
-.neues-leiste{display:flex;align-items:center;gap:.75rem;padding:.4rem .5rem .4rem .9rem;background:var(--cyan-tint);border-left:3px solid var(--accent)}
+/* above the page, never in its flow: appearing must not move a button the person is about to press */
+.neues-leiste{position:fixed;z-index:5;right:1rem;bottom:1rem;max-width:calc(100% - 2rem);display:flex;align-items:center;gap:.75rem;
+  padding:.5rem .5rem .5rem .9rem;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);box-shadow:var(--shadow-card)}
+.antwort-anzeige-text.ist-angekommen{color:var(--head)}
+.antwort-anzeige-text:not(.ist-angekommen){font-family:var(--f);color:var(--muted)}
 .projekte{display:flex;flex-direction:column;gap:1.1rem}
 .projekte-kopf{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem 1rem}
 .projekte-kopf .gruppe-titel{flex:1 1 16rem}

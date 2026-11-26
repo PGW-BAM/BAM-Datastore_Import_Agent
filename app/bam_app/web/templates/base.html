@@ -10,6 +10,7 @@
 <meta name="csrf" content="{{ csrf }}">
 <meta name="prefix" content="{{ url('') if csrf else '' }}">
 <title>{% block title %}{{ t("app.name") }}{% endblock %}</title>
+<link rel="icon" href="data:,">{#- no icon request to the root (it would be a 401 outside the session prefix) -#}
 <link rel="stylesheet" href="/static/bam_tokens.css">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>

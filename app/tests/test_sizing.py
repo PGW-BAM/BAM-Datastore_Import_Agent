@@ -31,8 +31,11 @@ def test_person_may_move_one_class():
     size = sizing.measure(req(7, 1))
     up = sizing.adjust(size, +1)
     assert up["class"] == "groß" and up["set_by"] == "person" and up["measured"] == "mittel"
-    assert sizing.adjust(up, +1)["class"] == "groß"            # not beyond the scale
+    with pytest.raises(ValueError, match="schon „groß“, die größte Größe"):
+        sizing.adjust(up, +1)                                  # not beyond the scale: said, not silently kept
     assert sizing.adjust(size, -1)["class"] == "klein"
+    with pytest.raises(ValueError, match="schon „klein“, die kleinste Größe"):
+        sizing.adjust(sizing.adjust(size, -1), -1)
     back = sizing.adjust(up, -1)
     assert back["class"] == "mittel" and back["set_by"] == "app"
 

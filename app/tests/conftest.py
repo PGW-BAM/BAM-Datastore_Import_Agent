@@ -16,6 +16,10 @@ for p in (APP, REPO / "tools", REPO / "tools" / "tests"):
 from test_second_project import NAME, fake_instance, make_repo  # noqa: E402
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "browser: drives the real server in a real browser (deselect with -m \"not browser\")")
+
+
 @pytest.fixture(autouse=True)
 def no_real_standard_clone(tmp_path, monkeypatch):
     """The person's own checkout of bam-masterdata must never change what a test sees (PYTHONPATH of the tools)."""

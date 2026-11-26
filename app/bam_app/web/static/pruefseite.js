@@ -12,6 +12,9 @@
   if (!frame) { return; }
   var PLACEHOLDER = "(erscheint, sobald alle Teile beantwortet sind)";
   var MAX = 50000;
+  // "Ihre Antwort" is shown from the start (with the sentence that it is still to come), so that its arrival changes a
+  // text in place and announces it (aria-live) instead of opening a block: neither the focus nor the view move.
+  if (shown) { shown.hidden = false; }
 
   window.addEventListener("message", function (event) {
     if (event.source !== frame.contentWindow || event.origin !== "null") { return; }
@@ -26,11 +29,12 @@
       var text = data.text.trim();
       if (!text || text === PLACEHOLDER) { return; }
       if (field) { field.value = text; }
-      if (shown && shownText) {
+      if (shownText) {
         shownText.textContent = text;
-        shown.hidden = false;
+        shownText.classList.add("ist-angekommen");
       }
-      if (field) { field.dispatchEvent(new Event("input", { bubbles: true })); field.focus(); }
+      // counts as typed (projekt.js then does not reload the page under the person's answer); the focus stays put
+      if (field) { field.dispatchEvent(new Event("input", { bubbles: true })); }
     }
   });
 })();

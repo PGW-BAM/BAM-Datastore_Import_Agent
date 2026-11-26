@@ -265,7 +265,7 @@ def test_the_pages_of_the_app_and_its_links_live_below_the_prefix(ctx):
     html = c.get("/muster").text
     assert f'content="{p}"' in html
     for link in re.findall(r"""(?:href|action)=["']([^"']+)["']""", html):
-        assert link.startswith((p + "/", "/static/", "#", "http")) or link == p, link
+        assert link.startswith((p + "/", "/static/", "#", "http")) or link in (p, "data:,"), link     # data:, the empty icon
 
 
 def test_a_second_server_has_another_prefix_and_its_cookie_does_not_fit(ctx):

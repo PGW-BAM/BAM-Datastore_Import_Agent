@@ -596,6 +596,10 @@ def test_the_frame_script_follows_the_rules():
     assert "event.source !== frame.contentWindow" in js and 'event.origin !== "null"' in js and 'data.source !== "bam-review"' in js
     assert "(erscheint, sobald alle Teile beantwortet sind)" in js and "50000" in js and "20000" in js and "200" in js
     assert ".postMessage(" not in js and ".submit(" not in js and "innerHTML" not in js
+    assert not re.search(r"\.focus\(|scrollIntoView|scrollTo|scrollBy|scrollTop", js)      # the arrival moves nothing
+    css = (Path(__file__).resolve().parents[1] / "bam_app" / "web" / "static" / "app.css").read_text(encoding="utf-8")
+    bar = css[css.index(".neues-leiste{"):].split("}", 1)[0]
+    assert "position:fixed" in bar                       # "Es gibt Neues" never pushes the answer form down
 
 
 # --- the size class -----------------------------------------------------------------------------------------------------
@@ -620,6 +624,10 @@ def test_the_size_is_shown_and_moved_by_one_class_with_a_reason(site):
     s = State.load(root / "projects" / kit.NEW)
     assert s.data["size"]["class"] == "groß" and s.data["deviations"][-1]["reason"] == "Viele Zwischenprodukte."
     assert "Die Projektgröße ist geändert." in html and "Projektgröße: groß" in html
+    r = post(c, app, token, "/projekt/neu/groesse", richtung="groesser", grund="Noch größer.")
+    html = c.get(r.headers["location"]).text
+    assert "die größte Größe" in html and "Die Projektgröße wurde nicht geändert." in html
+    assert len(State.load(root / "projects" / kit.NEW).data["deviations"]) == 1
 
 
 def test_the_size_is_not_moved_while_a_run_works_or_the_project_is_locked(site):
@@ -696,6 +704,41 @@ def test_the_event_route_is_an_event_stream_that_ends_with_the_server(site):
     r = c.get(url(app, "/projekt/neu/ereignisse"))
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
     assert r.headers["content-security-policy"] == security.CSP and len(runs.unsubscribed) == 1
+
+
+def test_when_the_browser_leaves_the_stream_the_server_ends_it_and_unsubscribes(site):
+    """The test client buffers a whole response, so this talks ASGI directly: the client goes away after the first
+    event, and the route must end (not hang) and unsubscribe."""
+    from web_kit import PORT
+    app, c, token, runs = site[:4]
+    runs.working(kit.NEW)
+    cookie = c.cookies.get(security.SESSION_COOKIE)
+    path = url(app, "/projekt/neu/ereignisse")
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "headers": [(b"host", f"127.0.0.1:{PORT}".encode()), (b"cookie", f"{security.SESSION_COOKIE}={cookie}".encode())],
+             "server": ("127.0.0.1", PORT), "client": ("127.0.0.1", 50000)}
+    sent = []
+
+    async def walk():
+        first_event = asyncio.Event()
+
+        async def receive():
+            await first_event.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message["type"] == "http.response.body" and b"data:" in message.get("body", b""):
+                first_event.set()
+
+        await asyncio.wait_for(app(scope, receive, send), 10)
+
+    asyncio.run(walk())
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 200
+    assert any(b"data: working." in m.get("body", b"") for m in sent)
+    assert len(runs.subscribed) == 1 and len(runs.unsubscribed) == 1
+    assert runs.unsubscribed[0][1] is runs.subscribed[0][1]
 
 
 def test_state_changes_only_in_post(site):

@@ -14,7 +14,6 @@
 {% elif current %}
   {% call ui.naechster(t("ki.next_check_title", provider=current.title), t("ki.next_check_text")) %}{{ ui.link_knopf(t("ki.to_card"), url("/ki") ~ "#karte-" ~ current.choice.id, "haupt") }}{% endcall %}
 {% else %}
-  {{ ui.leer(t("ki.none_title"), t("ki.none_text")) }}
   {% call ui.naechster(t("ki.next_choose_title"), t("ki.next_choose_text")) %}{{ ui.link_knopf(t("ki.to_cards"), url("/ki") ~ "#karten", "haupt") }}{% endcall %}
 {% endif %}
 {% include "_ki_karten.html" %}
