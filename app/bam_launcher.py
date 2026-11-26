@@ -236,10 +236,10 @@ class Setup:
     def start_server(self) -> None:
         self._check_cancelled()
         args = [str(self.venv / "Scripts" / "pythonw.exe"), "-m", "bam_app"]
-        workspace = str(self.base_env.get("BAM_APP_WORKSPACE", "") or "").strip()
-        if workspace:
-            args += ["--workspace", workspace]
         args.append("serve")
+        workspace = str(self.base_env.get("BAM_APP_WORKSPACE", "") or "").strip()
+        if workspace:  # serve has its own option, after the sub-command
+            args += ["--workspace", workspace]
         self.say("Die App wird gestartet …")
         self._started = self.clock()
         try:

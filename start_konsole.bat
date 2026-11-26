@@ -55,6 +55,8 @@ rem ---------------------------------------------------------------- Menü
 :menu
 set "LEVEL="
 set /p LEVEL=<"!MARK!"
+set "LEVEL2="
+for /f "usebackq skip=1 delims=" %%L in ("!MARK!") do if not defined LEVEL2 set "LEVEL2=%%L"
 echo(
 echo ======================================================================
 echo   BAM Data Store - Variante 3 (App, Baustufe 1: Kommandozeile)
@@ -70,6 +72,7 @@ for /d %%D in ("!WS!\projects\*") do if exist "%%D\project.yaml" (
 )
 if "!COUNT!"=="0" echo     noch keine
 if "!LEVEL!"=="kern" echo   Hinweis: Es fehlen Zusatzpakete. Punkt 6 versucht die Installation erneut.
+if "!LEVEL2!"=="teilweise" echo   Hinweis: Es fehlen Zusatzpakete. Punkt 6 versucht die Installation erneut.
 echo(
 echo   1  Projekt fortsetzen
 echo   2  Neues Projekt anlegen
@@ -196,15 +199,34 @@ echo Pakete werden installiert ...
 echo(
 "!PY!" -m pip install --disable-pip-version-check -e "!ROOT!\app[!EXTRAS!]" <nul
 if errorlevel 1 goto :install_core
->"!MARK!" echo voll
+call :write_marker voll
 goto :eof
 :install_core
 echo(
-echo Nicht alle Zusatzpakete ließen sich installieren. Es wird nur der Kern installiert.
+echo Nicht alle Zusatzpakete ließen sich installieren. Es wird nur das Nötigste installiert.
 echo(
-"!PY!" -m pip install --disable-pip-version-check -e "!ROOT!\app" <nul
+"!PY!" -m pip install --disable-pip-version-check -e "!ROOT!\app[web,keys]" <nul
 if errorlevel 1 goto :eof
->"!MARK!" echo kern
+call :write_marker kern
+goto :eof
+
+:write_marker
+rem Same marker as start_app.bat (the launcher): line 1 the sha256 of app\pyproject.toml, line 2 "teilweise" after an
+rem install without the optional packages. %1 is voll or kern. Without a usable hash (certutil missing or failing) the
+rem old words voll/kern are written, which only costs one reinstall in the launcher.
+set "HASH="
+for /f "skip=1 delims=" %%H in ('certutil -hashfile "!ROOT!\app\pyproject.toml" SHA256 ^<nul 2^>nul') do if not defined HASH set "HASH=%%H"
+if not defined HASH goto :marker_plain
+set "HASH=!HASH: =!"
+if not "!HASH:~64!"=="" goto :marker_plain
+if "!HASH:~63!"=="" goto :marker_plain
+echo(!HASH!| findstr /r /x "[0-9a-f]*" >nul
+if errorlevel 1 goto :marker_plain
+>"!MARK!" echo !HASH!
+if "%~1"=="kern" >>"!MARK!" echo teilweise
+goto :eof
+:marker_plain
+>"!MARK!" echo %~1
 goto :eof
 
 :clean

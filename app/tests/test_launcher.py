@@ -233,7 +233,8 @@ def test_workspace_variable_is_passed_to_the_server(tmp_path):
     assert e.setup.run_all() == ""
     args = e.spawned[0]
     assert args[args.index("--workspace") + 1] == str(tmp_path / "arbeit")
-    assert args.index("--workspace") < args.index("serve")
+    assert args.index("--workspace") > args.index("serve")  # serve has its own option, after the sub-command
+    assert args[-2:] == ["--workspace", str(tmp_path / "arbeit")]
 
 
 def test_no_workspace_argument_without_the_variable(env):
@@ -292,3 +293,15 @@ def test_start_app_does_not_set_up_anything_itself():
 def test_start_konsole_has_the_web_extra():
     text = (REPO / "start_konsole.bat").read_text(encoding="utf-8")
     assert "keys,web" in text
+
+
+def test_start_konsole_writes_the_launchers_marker_format():
+    text = (REPO / "start_konsole.bat").read_text(encoding="utf-8")
+    assert "certutil" in text and "SHA256" in text and "pyproject.toml" in text
+    assert "teilweise" in text
+    # the old words stay as the fallback when no hash can be made
+    assert "call :write_marker voll" in text and "call :write_marker kern" in text
+    assert ":marker_plain" in text and "echo %~1" in text
+    assert "[web,keys]" in text  # the minimum install must carry what the interface needs
+    # the hint fires for a first line kern or a second line teilweise
+    assert re.search(r'"!LEVEL!"=="kern"', text) and re.search(r'"!LEVEL2!"=="teilweise"', text)
