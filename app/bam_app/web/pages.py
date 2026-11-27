@@ -36,7 +36,11 @@ def redirect(request, path: str, status: int = 303) -> RedirectResponse:
 def make_environment(app=None) -> jinja2.Environment:
     """Autoescape for everything. A template never marks anything as safe (a test looks for that). With app, the global
     url(path) gives the address of a session page of that server."""
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATES), autoescape=True, undefined=jinja2.StrictUndefined)
+    # auto_reload off: a running app keeps the templates it started with. Its code is loaded once; a template changed
+    # on disk meanwhile (an update while the app is open) would ask that old code for values it does not have
+    # (first real start, 2026-11-27: "'model_choices' is undefined").
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATES), autoescape=True, undefined=jinja2.StrictUndefined,
+                             auto_reload=False)
     env.globals["t"] = t
     env.globals["url"] = (lambda path: url(app, path)) if app is not None else (lambda path: str(path))
     # demonstration mode (serve --replay): every page says so (base.html)

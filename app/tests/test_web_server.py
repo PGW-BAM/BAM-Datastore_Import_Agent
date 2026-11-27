@@ -820,3 +820,20 @@ def test_serve_runs_without_stdout_and_stderr_and_ends_on_quit(tmp_path, mode):
     if log.exists():
         text = log.read_text(encoding="utf-8")
         assert state["launch_key"] not in text and "ticket=" not in text
+
+
+def test_a_running_app_keeps_the_templates_it_started_with(tmp_path, monkeypatch):
+    """An update while the app is open changes templates on disk; the code that fills them is still the old one."""
+    import os
+    import shutil
+    from bam_app.web import pages
+    folder = tmp_path / "vorlagen"
+    shutil.copytree(pages.TEMPLATES, folder)
+    monkeypatch.setattr(pages, "TEMPLATES", folder)
+    env = pages.make_environment()
+    assert env.auto_reload is False
+    first = env.get_template("quit.html")
+    path = folder / "quit.html"
+    path.write_text("{{ nicht_da }}", encoding="utf-8")
+    os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 10))
+    assert env.get_template("quit.html") is first
