@@ -304,7 +304,7 @@ def test_a_ready_card_can_become_the_default_and_run_a_trial(tmp_path, keys):
     app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(api_openai=("bereit", True)),
                                                              **{"try api_openai": {"ok": True, "text": "api_openai: besteht den Probelauf"}}))
     html = checked(c, app, token)
-    assert "Als Standard verwenden" in html and "wenige Cent" in html
+    assert "Als Standard bestätigen" in html and "wenige Cent" in html
     post(c, app, token, "/ki/standard/mistral")
     cfg = settings.load()
     assert cfg["provider"] == "api_openai" and cfg["api_openai"]["key_env"] == "MISTRAL_API_KEY"
@@ -312,6 +312,28 @@ def test_a_ready_card_can_become_the_default_and_run_a_trial(tmp_path, keys):
     assert runner.actions()[-1] == "try api_openai"
     html = c.get(r.headers["location"]).text
     assert "besteht den Probelauf" in html and "Die App arbeitet zurzeit mit Mistral (API)" in html
+
+
+def test_a_connected_provider_is_offered_as_the_default_right_away(tmp_path, keys):
+    """The step people missed at the first real start: connected, but not yet confirmed as the default. The page's one
+    emphasised action is then that confirmation, the card says so too, and the set-up offers it in place of a dead
+    'Weiter'."""
+    keys["MISTRAL_API_KEY"] = MARKER
+    settings.save({"api_openai": {"base_url": "https://api.mistral.ai/v1", "key_env": "MISTRAL_API_KEY"}})
+    app, c, token, runner = app_with_fakes(tmp_path, answers(probe_all=probe(api_openai=("bereit", True))))
+    html = checked(c, app, token)
+    top = html[html.index('id="naechster"'):html.index('id="karte-requesty"')]
+    assert "Mistral (API) ist verbunden" in top and "knopf-haupt" in top and "Als Standard bestätigen" in top
+    assert f'action="{url(app, "/ki/standard/mistral")}"' in top and html.count("knopf-haupt") == 1
+    card = card_html(html, "mistral")
+    assert "Ein Schritt fehlt noch" in card and "Als Standard bestätigen" in card and "knopf-haupt" not in card
+    setup = c.get(url(app, "/einrichtung/ki")).text
+    assert "Mistral (API) ist verbunden" in setup and setup.count("knopf-haupt") == 1
+    assert f'action="{url(app, "/ki/standard/mistral")}?zurueck=einrichtung"' in setup
+    r = post(c, app, token, "/ki/standard/mistral")
+    html = c.get(r.headers["location"]).text
+    assert "ist verbunden: jetzt bestätigen" not in html and "Ein Schritt fehlt noch" not in html      # done: no offer
+    assert "Die App arbeitet zurzeit mit Mistral (API)" in html and html.count("knopf-haupt") == 1
 
 
 def test_the_default_of_another_preset_switches_the_address_with_its_key_name(tmp_path, keys):
@@ -372,7 +394,7 @@ def test_cards_are_calm_their_form_blocks_closed_by_default(tmp_path):
         before = card[:card.index('<details class="mehr karte-mehr"')]
         assert 'name="api_key"' not in before and before.count("<button") <= 1, cid     # at most one action outside
         assert "knopf-haupt" not in card, cid
-    assert "Einrichten" in card_html(html, "mistral") and "Als Standard verwenden" in card_html(html, "vibe")
+    assert "Einrichten" in card_html(html, "mistral") and "Als Standard bestätigen" in card_html(html, "vibe")
 
 
 def test_a_card_with_a_message_opens_its_block(tmp_path, keys):

@@ -217,6 +217,12 @@ TEXTS: dict[str, str] = {
     "ki.tier.schwer": "schwierige Aufgaben",
     "ki.model_not_listed": "Für „{tier}“ ist nur ein Modell aus der Liste des Anbieters möglich.",
     "ki.use_default": "Als Standard verwenden",
+    "ki.confirm_default": "Als Standard bestätigen",
+    "ki.next_offer_title": "{provider} ist verbunden: jetzt bestätigen",
+    "ki.next_offer_text": "Ein Schritt fehlt noch: Bestätigen Sie den Anbieter als Standard, dann arbeitet die App damit. "
+                          "Sie können ihn später jederzeit wechseln.",
+    "ki.offer_card_title": "Verbunden. Ein Schritt fehlt noch.",
+    "ki.offer_card_text": "Bestätigen Sie diesen Anbieter als Standard, damit die App mit ihm arbeitet.",
     "ki.trying": "Probelauf läuft",
     "ki.try": "Probelauf",
     "ki.try_help": "Lässt eine winzige Aufgabe laufen. Das kostet wenige Cent.",

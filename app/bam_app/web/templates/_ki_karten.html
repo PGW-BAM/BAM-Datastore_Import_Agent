@@ -20,9 +20,10 @@
 {#- the one action outside the form block: make it the default, or (when it is) the trial run -#}
 {% macro haupt_aktion(c) %}
 {% if c.ready and c.allowed %}
+{% if offer and offer.choice.id == c.choice.id %}{{ ui.notiz("erfolg", t("ki.offer_card_title"), text=t("ki.offer_card_text")) }}{% endif %}
 <div class="karte-aktionen">
   {% if not c.default %}
-  <form class="inline" method="post" action="{{ url('/ki/standard/' ~ c.choice.id) ~ q }}">{{ ui.csrf_field() }}{{ ui.knopf(t("ki.use_default"), "leise") }}</form>
+  <form class="inline" method="post" action="{{ url('/ki/standard/' ~ c.choice.id) ~ q }}">{{ ui.csrf_field() }}{{ ui.knopf(t("ki.confirm_default") if offer and offer.choice.id == c.choice.id else t("ki.use_default"), "leise") }}</form>
   {% else %}{{ probelauf(c) }}{% endif %}
 </div>
 {% elif c.try_job %}{{ ui.verlauf(t("ki.trying"), seit=c.try_job.elapsed(now), auftrag=c.try_job.id) }}{% endif %}

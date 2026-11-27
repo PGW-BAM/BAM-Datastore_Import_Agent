@@ -406,6 +406,9 @@ def page(request: Request, setup: bool = False):
                    problems=(probe or {}).get("problems") or [], division_notes=division_notes(rules),
                    setup=setup, tiers=TIERS, tier_labels={tier: t(f"ki.tier.{tier}") for tier in TIERS},
                    ready_default=current is not None and current.ready,
+                   # connected but not yet confirmed: the step people miss; offered at the top and on its card
+                   offer=None if (current is not None and current.ready) else next(
+                       (c for c in cards if c.ready and c.allowed and not c.default), None),
                    check_due=job is None and not fresh, unchecked=job is None and probe is None)
     if setup:
         from .views_setup import steps
