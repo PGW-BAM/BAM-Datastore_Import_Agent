@@ -20,7 +20,9 @@
       {% endif %}
     </div>
     {% endfor %}
-    <div class="aktionen">{{ ui.knopf(t("projekt.send_answers"), "haupt") }}</div>
+    <div class="aktionen">{{ ui.knopf(t("projekt.send_answers"), "haupt") }}
+      {{ ui.knopf(t("projekt.end_interview"), "leise", name="ende", value="1", describedby="ende-hilfe") }}</div>
+    <p class="hinweis" id="ende-hilfe">{{ t("projekt.end_interview_help") }}</p>
   </form>
 {% endcall %}
 

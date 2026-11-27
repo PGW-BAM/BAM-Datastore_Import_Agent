@@ -95,7 +95,7 @@ STOPS = {
 }
 
 GOOD = {
-    "fragen": [{"answers": {"ablauf": "Text"}}, {"answers": {}}, {"answers": {"ablauf": "", "zweit": "x" * 20_000}}],
+    "fragen": [{"answers": {"ablauf": "Text"}}, {"answers": {}}, {"answers": {"ablauf": "x"}, "ende": True}, {"answers": {"ablauf": "", "zweit": "x" * 20_000}}],
     "freigabe": [{"text": "A freigegeben"}, {"text": "Bitte ändern" + "x" * 49_000}],
     "vorprojekt": [{"pick": None, "mode": "new", "note": "Grund"}, {"pick": "synthese", "mode": "adopt"},
                    {"pick": "synthese", "mode": "adapt", "note": "anders"}],
@@ -107,6 +107,7 @@ GOOD = {
 BAD = {
     "fragen": [{"answers": "Text"}, {"answers": {"gibt-es-nicht": "x"}}, {"answers": {"ablauf": 5}}, {"answers": {"ablauf": None}},
                {"answers": {"ablauf": "x" * 20_001}}, {"answers": {"ablauf": "a"}, "extra": 1}, {}, {"text": "x"},
+               {"answers": {"ablauf": "a"}, "ende": False}, {"answers": {"ablauf": "a"}, "ende": "ja"}, {"ende": True},
                {"answers": {"ablauf": "x" * 20_000, "zweit": "x" * 20_000, "dritt": "x"}}],
     "freigabe": [{"text": 5}, {"text": ""}, {"text": "   "}, {"text": "x" * 50_001}, {"text": "A", "mehr": 1}, {}, {"link": "x"},
                  {"text": ["A"]}, {"type": "answer", "text": "A"}],

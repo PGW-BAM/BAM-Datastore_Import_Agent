@@ -353,6 +353,11 @@ def test_questions_become_one_form_with_suggestions(site):
     assert emphasised(html) == 1 and "Antworten senden" in html and hidden(html, "seq") == "2"
     post(c, app, token, "/projekt/neu/antwort", seq="2", **{"antwort-0": "Wir wiegen.", "antwort-1": "", "antwort-9": "x"})
     assert runs.answers == [("neu", {"answers": {"ablauf": "Wir wiegen.", "waage": ""}}, 2)]
+    # the second, quiet button sends the answers and ends the interview (first real start, 2026-11-27)
+    assert 'name="ende" value="1"' in html and "Senden und Interview beenden" in html
+    runs.waiting(kit.NEW, stop("fragen", 3, data={"fragen": [{"id": "ablauf", "frage": "Beschreiben Sie Ihren Ablauf."}]}))
+    post(c, app, token, "/projekt/neu/antwort", seq="3", ende="1", **{"antwort-0": "Genug."})
+    assert runs.answers[-1] == ("neu", {"answers": {"ablauf": "Genug."}, "ende": True}, 3)
 
 
 def test_an_old_seq_shows_the_sentence_and_changes_nothing_and_the_typed_text_comes_back(site):

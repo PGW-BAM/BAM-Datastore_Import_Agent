@@ -452,6 +452,10 @@ TEXTS: dict[str, str] = {
     "projekt.suggestion": "Vorschlag",
     "projekt.take_suggestion": "Vorschlag übernehmen",
     "projekt.send_answers": "Antworten senden",
+    "projekt.end_interview": "Senden und Interview beenden",
+    "projekt.end_interview_help": "Genug gefragt? Dann schreibt die KI die Anforderungen aus dem, was Sie bisher gesagt "
+                                  "haben. Was noch fehlt, steht dort unter „Offen“, und Sie können es bei der Prüfung "
+                                  "ergänzen.",
     "projekt.freigabe_title": "Prüfpunkt {gate}: bitte prüfen",
     "projekt.freigabe_how": "Gehen Sie die Teile der Prüfseite durch. Der Knopf am Ende der Prüfseite übernimmt Ihre Antwort "
                             "hier ins Feld; prüfen Sie sie und senden Sie sie ab.",

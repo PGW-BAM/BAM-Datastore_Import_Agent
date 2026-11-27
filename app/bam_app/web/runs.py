@@ -431,14 +431,18 @@ class Runs:
             data = stop.get("data") if isinstance(stop.get("data"), dict) else {}
             ids = {q.get("id") for q in data.get("fragen", []) if isinstance(q, dict)}
             given = payload.get("answers")
-            if keys != {"answers"} or not isinstance(given, dict) or set(given) - ids:
+            if keys - {"ende"} != {"answers"} or not isinstance(given, dict) or set(given) - ids:
+                return wrong
+            if payload.get("ende", True) is not True:      # "ende" is only ever sent as true: the person ends the interview
                 return wrong
             total = 0
             for text in given.values():
                 if (problem := self._string(text, LIMITS["answer"], "Antwort", required=False)):
                     return problem
                 total += len(text)
-            return {"type": "answer", "answers": given} if total <= LIMITS["all"] else "Die Antworten sind zusammen zu lang."
+            if total > LIMITS["all"]:
+                return "Die Antworten sind zusammen zu lang."
+            return {"type": "answer", "answers": given, **({"ende": True} if "ende" in payload else {})}
         if kind == "freigabe":
             if keys != {"text"}:
                 return wrong

@@ -661,7 +661,10 @@ def answer_payload(view, fields: dict) -> tuple[dict | None, dict]:
     data = stop.get("data") if isinstance(stop.get("data"), dict) else {}
     if kind == "fragen":
         keep = {f"antwort-{i}": fields.get(f"antwort-{i}", "") for i, _ in _questions(stop)}
-        return {"answers": {q["id"]: keep[f"antwort-{i}"] for i, q in _questions(stop)}}, keep
+        payload = {"answers": {q["id"]: keep[f"antwort-{i}"] for i, q in _questions(stop)}}
+        if fields.get("ende") == "1":           # the second button: send the answers and end the interview
+            payload["ende"] = True
+        return payload, keep
     if kind == "freigabe":
         return approval_payload(_str(stop.get("gate")), fields)
     if kind == "vorprojekt":

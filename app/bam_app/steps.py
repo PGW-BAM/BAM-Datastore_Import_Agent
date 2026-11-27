@@ -40,6 +40,11 @@ FIRST_ROUND = {"fertig": False, "schritt": "Ablauf in eigenen Worten", "verstand
     "id": "ablauf",
     "frage": "Beschreiben Sie Ihren Ablauf in Stichpunkten: Welche Schritte gibt es, in welcher Reihenfolge, "
              "und worum dreht er sich (Probe, Charge, Bauteil …)?"}]}
+# After this many rounds the interview ends without asking the AI again; what is still open goes into the PRD as open.
+# (First real start, 2026-11-27: the AI never said "fertig" and began again with step 01 after 28 rounds.)
+MAX_ROUNDS = 30
+OVERVIEW = "interview_stand.md"      # written by the app before each round: which topics were asked how often
+ROUND_HEADING = re.compile(r"^## Runde (\d+): (.*?)(?: \((\d{4}-\d{2}-\d{2})\))?\s*$")
 
 
 class NotReady(RuntimeError):
@@ -365,7 +370,12 @@ def _s2(f: Flow) -> Stop | None:
         (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
         iv.update(round=1, pending=True)
         return Stop("fragen", data=FIRST_ROUND)
+    if not iv.get("ready") and iv["round"] >= MAX_ROUNDS:
+        iv["ready"] = True
+        f.notes.append(f"Das Interview endet nach {MAX_ROUNDS} Runden. Was noch offen ist, steht in den Anforderungen "
+                       "unter „Offen“.")
     if not iv.get("ready"):                          # ready: the interview is complete, only the PRD is missing
+        write_overview(p, iv["round"])
         stop = _task(f, "interview_runde")
         if stop:
             return stop
@@ -711,8 +721,54 @@ def _cell(text: str) -> str:
     return " ".join((text or "").split()).replace("|", "/")
 
 
-def answer_round(f: Flow, answers: dict[str, str]) -> None:
-    """Append the round to interview.md. The app keeps the record, not the AI provider."""
+def rounds(text: str) -> list[dict]:
+    """The rounds recorded in interview.md: number, topic and how many of its questions were answered. The examples of
+    the starter file (a date of "<Datum>") are no rounds."""
+    found, current = [], None
+    for line in text.splitlines():
+        m = ROUND_HEADING.match(line)
+        if line.startswith("## "):
+            current = None
+            if m and m.group(3):
+                current = {"round": int(m.group(1)), "topic": m.group(2).strip(), "asked": 0, "answered": 0}
+                found.append(current)
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.startswith("| ") else []
+        if current is None or len(cells) < 3 or cells[0] in ("Frage", "") or set(cells[0]) <= set("-"):
+            continue
+        current["asked"] += 1
+        current["answered"] += cells[1] not in ("", "offen")
+    return found
+
+
+def write_overview(p: Path, done_rounds: int) -> None:
+    """interview_stand.md: the rounds so far, topic by topic, and how many are left. The AI reads it to see what was
+    asked already; a long record alone did not keep it from asking the same steps again."""
+    try:
+        text = (p / "interview.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    found = rounds(text)
+    left = max(MAX_ROUNDS - done_rounds, 0)
+    lines = ["# Stand des Interviews", "", f"Bisher {len(found)} Runden. Höchstens noch {left} Runden, dann endet das "
+             "Interview von selbst.", ""]
+    if left <= 2:
+        lines += ["**Das sind die letzten Runden: Fragen Sie nur noch, was für die Struktur unverzichtbar ist, oder setzen "
+                  "Sie `fertig: true`.**", ""]
+    topics: dict[str, list[int]] = {}
+    for r in found:
+        topics.setdefault(r["topic"], []).append(r["round"])
+    lines += ["## Themen", "", "| Thema | Runden | beantwortet |", "|---|---|---|"]
+    for topic, numbers in topics.items():
+        asked = sum(r["asked"] for r in found if r["topic"] == topic)
+        answered = sum(r["answered"] for r in found if r["topic"] == topic)
+        lines.append(f"| {_cell(topic)} | {', '.join(map(str, numbers))} | {answered} von {asked} |")
+    (p / OVERVIEW).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def answer_round(f: Flow, answers: dict[str, str], end: bool = False) -> None:
+    """Append the round to interview.md. The app keeps the record, not the AI provider.
+    end: the person says that enough was asked; the next pass writes the PRD from what is there."""
     s, p = f.ctx.state, f.ctx.pdir
     iv, runde = s.data["interview"], _read(p / "runde.json")
     lines = ["", f"## Runde {iv['round']}: {runde.get('schritt', '')} ({date.today().isoformat()})", "",
@@ -721,6 +777,10 @@ def answer_round(f: Flow, answers: dict[str, str]) -> None:
         a = _cell(answers.get(q["id"], ""))
         lines.append(f"| {_cell(q['frage'])} | {a or 'offen'} | {'Person' if a else '–'} |")
     lines += ["", f"**Verstanden:** {runde.get('verstanden', '')}", ""]
+    if end:
+        lines += ["**Ende:** Die Person hat das Interview hier beendet. Was noch fehlt, gehört in den Anforderungen unter "
+                  "„Offen“.", ""]
+        iv["ready"] = True
     with open(p / "interview.md", "a", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     iv["pending"] = False

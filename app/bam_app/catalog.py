@@ -86,7 +86,8 @@ def parts_objektliste(pdir: Path, outs: list[Path]) -> Part | None:
 
 SPECS: dict[str, TaskSpec] = {s.id: s for s in (
     TaskSpec(id="interview_runde",
-             inputs=("interview.md", "ablauf.md", "@repo:workflow/interview_fragen.md", "@repo:schemas/runde.schema.json"),
+             inputs=("interview_stand.md?", "interview.md", "ablauf.md", "@repo:workflow/interview_fragen.md",
+                     "@repo:schemas/runde.schema.json"),
              outputs=("runde.json",), check=validators.runde),
     TaskSpec(id="prd",
              inputs=("interview.md", "ablauf.md", "@repo:templates/prd.md=vorlage/prd.md", f"{EXAMPLE}/prd.md=beispiel/prd.md"),

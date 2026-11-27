@@ -57,7 +57,7 @@ MODES = ("adopt", "adapt", "new")
 
 # the shape of an answer, by kind of stop (the server checks the same before it writes; see runs.Runs.answer)
 ANSWERS = {
-    "fragen": '{"answers": {question id: text}}',
+    "fragen": '{"answers": {question id: text}, "ende": true (optional: the person ends the interview)}',
     "freigabe": '{"text": approval sentence or change request}',
     "vorprojekt": '{"pick": project name or null, "mode": "adopt"|"adapt"|"new", "note": text}',
     "senden": '{"link": link of the issue}',
@@ -227,15 +227,17 @@ def _drive(f, put, put_stop, say, ask, login) -> tuple[int, str]:
             ids = [q["id"] for q in stop.data["fragen"]]
 
             def handle(answer, ids=ids):
-                _only(answer, "answers")
+                _only(answer, "answers", "ende")
                 given = answer.get("answers")
                 if not isinstance(given, dict) or set(given) - set(ids):
                     raise Refused("Die Antworten gehören nicht zu den gestellten Fragen.")
-                return {i: _text(given.get(i, ""), 20_000, "Antwort", empty_ok=True) for i in ids}
+                if answer.get("ende", False) not in (True, False):
+                    raise Refused("Die Antwort hat nicht die erwartete Form.")
+                return {i: _text(given.get(i, ""), 20_000, "Antwort", empty_ok=True) for i in ids}, answer.get("ende") is True
 
-            answers = ask(stop, handle)
+            answers, end = ask(stop, handle)
             try:
-                steps.answer_round(f, answers)
+                steps.answer_round(f, answers, end=end)
             except steps.NotReady as e:
                 return 1, str(e)
         elif kind == "freigabe":
