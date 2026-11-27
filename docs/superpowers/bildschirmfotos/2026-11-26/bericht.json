@@ -55,11 +55,10 @@
   "390 /projekt/neu: horizontal overflow False"
  ],
  "problems": [
-  "[1280] failed GET /s/B-gH6Bh8p5q77bBTWpALLg/projekt/neu/ereignisse: net::ERR_ABORTED",
-  "[1280] failed GET /s/B-gH6Bh8p5q77bBTWpALLg/projekt/neu/ereignisse: net::ERR_ABORTED",
+  "[1280] failed GET /s/O3EjIjfsOuiJqy0Vu8PGYA/projekt/neu/ereignisse: net::ERR_ABORTED",
+  "[1280] failed GET /s/O3EjIjfsOuiJqy0Vu8PGYA/projekt/neu/ereignisse: net::ERR_ABORTED",
   "[1280] console error: Loading the stylesheet 'https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Fira+Mono:wght@400;500&display=swap' violates the following Content Security Policy directive: \"style-src 'unsafe-inline'\". Note that 'style-src-elem' was not explicitly set, so 'style-src' is used as a f",
   "[1280] failed GET https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Fira+Mon: csp",
-  "[1280] console error: Permissions policy violation: The Clipboard API has been blocked because of a permissions policy applied to the current document. See https://crbug.com/414348233 for more details.",
-  "[1280] failed GET /s/B-gH6Bh8p5q77bBTWpALLg/projekt/neu/ereignisse: net::ERR_ABORTED"
+  "[1280] failed GET /s/O3EjIjfsOuiJqy0Vu8PGYA/projekt/neu/ereignisse: net::ERR_ABORTED"
  ]
 }

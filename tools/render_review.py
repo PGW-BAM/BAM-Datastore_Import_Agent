@@ -1506,8 +1506,15 @@ EMBED_JS = """
   function height(){var b=document.body,d=document.documentElement;
     return Math.ceil(b?b.getBoundingClientRect().height:d.scrollHeight)}
   function report(){var h=height();if(h!==last){last=h;post({type:"height",height:h})}}
-  [].forEach.call(document.querySelectorAll("button[data-copy]"),function(btn){btn.addEventListener("click",function(){
-    var el=document.querySelector(btn.dataset.copy);post({type:"answer",text:el?el.textContent:""})})});
+  var WAIT=/^\\s*\\(.*\\)\\s*$/;
+  [].forEach.call(document.querySelectorAll("button[data-copy='#out'],button[data-copy='#out-d']"),function(btn){btn.onclick=function(){
+    var el=document.querySelector(btn.dataset.copy), t=el?el.textContent:"";
+    var en=document.documentElement.getAttribute("lang")==="en", open=!t.trim()||WAIT.test(t);
+    if(!open)post({type:"answer",text:t});
+    var o=btn.getAttribute("data-orig")||btn.innerHTML;btn.setAttribute("data-orig",o);
+    btn.textContent=open?(en?"Please answer every part first":"Bitte zuerst alle Teile beantworten")
+      :(en?"Handed over: see below this review page":"Übergeben: siehe unter dieser Prüfseite");
+    setTimeout(function(){btn.innerHTML=o},2500)}});
   function ready(){post({type:"ready"});report();
     try{if(window.ResizeObserver){var ro=new ResizeObserver(report);ro.observe(document.body||document.documentElement)}}catch(e){}
     window.addEventListener("resize",report)}
@@ -1518,12 +1525,39 @@ EMBED_JS = """
 FONTS = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600'
          '&family=Fira+Mono:wght@400;500&display=swap">')
 
+# The embedded page (the app's frame) has no chat to paste into: its answer button hands the text to the app, which shows
+# it as a proposal below the frame. Only the wording differs; the plain page keeps every character.
+EMBED_WORDING = (
+    ("Text kopieren", "Text an die App geben"),
+    ("Copy text", "Hand text to the app"),
+    ("Den kopierten Text fügen Sie im Chat mit dem Agenten ein. Die Seite speichert nichts und schickt nichts ab.",
+     "Der Text erscheint unter dieser Prüfseite als Vorschlag. Dort übernehmen Sie ihn und senden ihn ab; "
+     "diese Seite selbst schickt nichts ab."),
+    ("Paste the copied text into the chat with the agent. The page stores nothing and sends nothing.",
+     "The text appears below this review page as a proposal. Take it over there and send it; "
+     "this page itself sends nothing."),
+    ("Ganz unten entsteht daraus Ihr Text für den Chat.", "Ganz unten entsteht daraus Ihr Antworttext."),
+    ("At the bottom this becomes your reply for the chat.", "At the bottom this becomes your reply text."),
+    ("Markiert: jetzt kopieren (Strg+C) und im Chat einfügen.", "Markiert: jetzt mit Strg+C kopieren."),
+    ("Selected: now copy (Ctrl+C) and paste it into the chat.", "Selected: now copy with Ctrl+C."),
+)
+
+
+def _for_the_app(text: str) -> str:
+    for old, new in EMBED_WORDING:
+        text = text.replace(old, new)
+    return text
+
 
 def page(title: str, body: str, fragment: bool, embedded: bool = False, view: str = "") -> str:
-    """embedded: the page also reports to the page that embeds it (postMessage to window.parent: ready, height, answer)."""
+    """embedded: the page also reports to the page that embeds it (postMessage to window.parent: ready, height, answer),
+    and its wording speaks of the app instead of a chat."""
     extra = f'<script>{EMBED_JS.replace("@@VIEW@@", json.dumps(view))}</script>\n' if embedded else ""
+    js = JS
+    if embedded:
+        body, js = _for_the_app(body), _for_the_app(JS)
     inner = (f'<title>{E(title)}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n{FONTS}\n'
-             f'<style>{CSS.replace("@@BAM_TOKENS@@", load_tokens(), 1)}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{JS}</script>\n{extra}')
+             f'<style>{CSS.replace("@@BAM_TOKENS@@", load_tokens(), 1)}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{js}</script>\n{extra}')
     if fragment:
         return inner
     return ('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'

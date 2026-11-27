@@ -66,7 +66,7 @@ def test_missing_token_file_fails_loudly(tmp_path, monkeypatch):
         rr.page("T", "<p>x</p>", False)
 
 
-def test_embedded_adds_only_a_script(tmp_path):
+def test_embedded_is_the_plain_page_with_the_apps_wording_and_one_script(tmp_path):
     for view in sorted(rr.VIEWS):
         plain = render(tmp_path, view)
         emb = render(tmp_path, view, "--embedded")
@@ -75,9 +75,36 @@ def test_embedded_adds_only_a_script(tmp_path):
         for kind in ("ready", "height", "answer", "ResizeObserver"):
             assert kind in emb
         assert f'var VIEW="{view}";' in emb
-        # the embedded page is the plain page plus exactly one extra script block at the end of the body
+        # the embedded page is the plain page, with the wording for the app, plus exactly one script block at the end
         head, tail = emb.split("<script>" + rr.EMBED_JS.replace("@@VIEW@@", f'"{view}"') + "</script>\n")
-        assert head + tail == plain
+        expected = plain
+        for old, new in rr.EMBED_WORDING:
+            expected = expected.replace(old, new)
+        assert head + tail == expected
+
+
+def test_the_embedded_page_does_not_speak_of_a_chat_or_of_copying_the_answer(tmp_path):
+    """In the app there is no chat to paste into: the frame hands the text to the app, which shows it as a proposal."""
+    seen = ""
+    for view in sorted(rr.VIEWS):
+        plain = render(tmp_path, view)
+        emb = render(tmp_path, view, "--embedded")
+        seen += plain
+        for word in ("Chat", "chat", "Text kopieren", "Copy text", "kopierten Text", "copied text"):
+            assert word not in emb, (view, word)
+    for old, new in rr.EMBED_WORDING:          # the table cannot rot: every old wording is still in some plain page
+        assert old in seen, old
+        assert old != new and "Chat" not in new and "chat" not in new
+
+
+def test_only_the_answer_buttons_hand_a_text_to_the_app():
+    """Other copy buttons of a page (texts for an issue or a mail) must not arrive in the app as the answer, and the
+    placeholder shown while parts are unanswered is not an answer."""
+    js = rr.EMBED_JS
+    assert 'button[data-copy=\\"#out\\"],button[data-copy=\\"#out-d\\"]' in js or "button[data-copy='#out'],button[data-copy='#out-d']" in js
+    assert 'querySelectorAll("button[data-copy]")' not in js
+    assert "Bitte zuerst alle Teile beantworten" in js and "Please answer every part first" in js
+    assert js.index("WAIT.test") < js.index('type:"answer"')
 
 
 def test_embedded_python_parameter(tmp_path):

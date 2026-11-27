@@ -132,6 +132,18 @@ def human_click(locator, page) -> None:
     locator.click()
 
 
+def wait_until(page, script: str, arg=None, timeout: float = 10.0) -> None:
+    """Wait until the function `script` is true in the page, asking from here every 100 ms.
+
+    Not page.wait_for_function: after its first check it polls INSIDE the page with eval, which the app's content
+    policy forbids ("'unsafe-eval' is not an allowed source of script"); it then only passes when the condition already
+    holds at the first look. A single page.evaluate is run by the browser's debugger and needs no eval in the page."""
+    end = time.monotonic() + timeout
+    while not page.evaluate(script, arg):
+        assert time.monotonic() < end, f"not reached within {timeout} s: {script}"
+        page.wait_for_timeout(100)
+
+
 def test_a_walk_through_the_app_in_edge(browser, server):
     started = time.monotonic()
     context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="de-DE")
@@ -158,9 +170,8 @@ def test_a_walk_through_the_app_in_edge(browser, server):
     # the checkpoint: the review page in its frame under /r/, it reports its height and hands over the answer
     frame_element = page.wait_for_selector("iframe#pruefseite", timeout=90_000)
     assert frame_element.get_attribute("src").startswith("/r/") and prefix not in frame_element.get_attribute("src")
-    # predicates are functions, never strings: a string is evaluated with eval, which the app's CSP forbids
-    page.wait_for_function("(least) => document.getElementById('pruefseite').getBoundingClientRect().height > least",
-                           arg=FRAME_START + 50, timeout=30_000)
+    wait_until(page, "(least) => document.getElementById('pruefseite').getBoundingClientRect().height > least",
+               arg=FRAME_START + 50, timeout=30.0)
     proposal = page.locator("#antwort-anzeige-text")
     field = page.locator("#feld-antwort-text")
 
@@ -169,8 +180,7 @@ def test_a_walk_through_the_app_in_edge(browser, server):
     field.fill(own)
     inner = next(f for f in page.frames if "/r/" in f.url)
     inner.evaluate("() => parent.postMessage({source: 'bam-review', type: 'answer', text: 'Gefälscht: A freigegeben'}, '*')")
-    page.wait_for_function("() => document.getElementById('antwort-anzeige-text').textContent.includes('Gefälscht')",
-                           timeout=10_000)
+    wait_until(page, "() => document.getElementById('antwort-anzeige-text').textContent.includes('Gefälscht')")
     assert field.input_value() == own and "Gefälscht: A freigegeben" in proposal.inner_text()
 
     # the frame's real button: a proposal; the page's own button takes it over (asking once, the field has own text)
@@ -180,8 +190,7 @@ def test_a_walk_through_the_app_in_edge(browser, server):
     for i in range(oks.count()):
         oks.nth(i).click()
     frame.locator("button[data-copy]").click()
-    page.wait_for_function("() => /^A freigegeben/.test(document.getElementById('antwort-anzeige-text').textContent.trim())",
-                           timeout=10_000)
+    wait_until(page, "() => /^A freigegeben/.test(document.getElementById('antwort-anzeige-text').textContent.trim())")
     assert field.input_value() == own
     assert page.evaluate("() => document.activeElement.id") != "feld-antwort-text"   # the arrival moves no focus
     take = page.locator("#vorschlag-uebernehmen")

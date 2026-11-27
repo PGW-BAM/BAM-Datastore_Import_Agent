@@ -144,8 +144,10 @@ und Anlegen erscheinen als Halte auf der Projektseite), englische Texte, die Ers
 
 ### Offene Punkte
 
-- Die eingebettete Prüfseite spricht noch vom „Chat mit dem Agenten“ und von „Text kopieren“ (Wortlaut aus
-  Variante 2); in der App übernimmt der Knopf den Text als Vorschlag.
+- (erledigt am 2026-11-27) Die eingebettete Prüfseite sprach vom „Chat mit dem Agenten“ und von „Text kopieren“. In der
+  eingebetteten Fassung heißt der Knopf jetzt „Text an die App geben“; nur die Antwortknöpfe übergeben einen Text, und
+  der Platzhalter für unbeantwortete Teile wird nicht übergeben. Die Prüfseiten von Variante 2 bleiben Zeichen für
+  Zeichen gleich.
 - Ein Klick im selben Augenblick wie ein Scrollen kann im Rahmen der Prüfseite landen statt auf einem Knopf der App
   (der Browser führt den abgeschotteten Rahmen in einem eigenen Prozess). Mit 0,3 Sekunden Abstand tritt es nicht auf.
 - Preise für Modelle über Requesty und Mistral fehlen in `models.yaml`: Die Kostengrenze zählt dort vorsichtig und
