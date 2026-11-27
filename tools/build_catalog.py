@@ -108,12 +108,14 @@ def build(repo: Path) -> dict:
             for c, p in inherited.items() if c not in own_codes
         ]
 
+    # no input and a time limit: started from a program without a console, git once hung for ever behind a new window
     sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=60,
     ).stdout.strip()
     date = subprocess.run(
         ["git", "-C", str(repo), "log", "-1", "--format=%cd", "--date=iso"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
     ).stdout.strip()
     types = sorted(
         (c for c in classes.values() if c["root"]), key=lambda c: (c["root"], c["file"], c["line"])

@@ -410,6 +410,8 @@ def serve(workspace: Path | None = None, *, open_browser: bool = True, say: Call
     Exit code: 0 when the server ran and ended (or a running one was asked for a new window), non-zero when it could not
     start: the launcher reads 0 as "a server was already running"."""
     say = say or _say
+    from ..quiet import no_console_windows
+    no_console_windows()    # the server has no console: nothing it starts may open one (see bam_app/quiet.py)
     try:                # the file log first: whatever fails below, also in settings or create_app, lands in server.log
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         logging.config.dictConfig(log_config(LOG_FILE))

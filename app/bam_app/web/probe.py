@@ -74,6 +74,8 @@ def run(argv: list[str]) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from ..quiet import no_console_windows
+    no_console_windows()                  # a probed program must not open a console window on the person's desktop
     real = sys.stdout
     sys.stdout = sys.stderr               # whatever anything else prints must not spoil the one JSON object
     try:

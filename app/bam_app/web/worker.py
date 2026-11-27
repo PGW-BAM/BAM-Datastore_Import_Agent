@@ -601,6 +601,8 @@ def scrub_environment() -> None:
 
 def main(argv=None) -> int:
     scrub_environment()
+    from ..quiet import no_console_windows
+    no_console_windows()        # no child (git, a tool, a provider's program) may open a console window or read our input
     ap = argparse.ArgumentParser(prog="bam_app.web.worker", description="Arbeitsprozess der Weboberfläche (nicht von Hand starten)")
     ap.add_argument("--workspace", type=Path, required=True)
     ap.add_argument("--provider", choices=app_main.registry.IDS)
