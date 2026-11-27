@@ -38,6 +38,7 @@ MAX_MODELS = 2000           # ids of the model list that list_models() returns
 MAX_ID = 200                # longer ids of the model list are dropped
 MAX_LISTED = 100_000       # entries of the list that are looked at
 PROBE_TIMEOUT = 20          # seconds; the SDK's own default would wait for minutes (and retry)
+MIN_PATIENCE = 60           # seconds the first try of a request gets at least, before it is asked once more
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
@@ -248,6 +249,8 @@ class ApiOpenAI:
             elif cost is None:
                 entry["hinweis"] = (f"Kein Preis für {model}. Für die Kostengrenze gilt der höchste Preis der Tabelle; "
                                     "die Kosten selbst sind unbekannt.")
+            if state.get("repeated"):
+                entry["wiederholt"] = state["repeated"]      # requests that got no answer and were asked once more
             if state["ignored"]:
                 entry["einstellung"] = "nicht erlaubte Einstellung: " + ", ".join(state["ignored"])
             try:
@@ -312,19 +315,38 @@ class ApiOpenAI:
             if task.max_cost and bound() > task.max_cost:
                 return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten."
                             + self._limit_reason(model, state))
-            try:
-                resp = self._options(timeout=remaining, max_retries=0).chat.completions.create(
-                    model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
-            except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
-                if not _is(e, "AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError"):
-                    # a time-out, a lost connection: the request was sent and may have been billed (as the Anthropic
-                    # adapter counts it): the input of the last answer and the largest answer that was allowed
-                    body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
-                    state["in"] += state["last_in"]
-                    state["out"] += _count(extra.get("max_tokens", body.get("max_tokens")))
-                    state["plain"] += 1
-                kind, text = self._classify(e)
-                return done(False, kind, text)
+            # The request is not streamed: nothing arrives until the whole answer is there, so a stalled connection looks
+            # like a model that is still writing. The first try therefore gets a part of the time only, and an answer
+            # that did not come (time-out, lost connection) is asked for once more with the rest (first real start,
+            # 2026-11-27: the router answered two runs in seconds and the third not at all for the whole five minutes).
+            resp, first_try = None, True
+            while resp is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return done(False, ProviderError.TIMEOUT, timeout_text)
+                patience = min(remaining, max(MIN_PATIENCE, task.time_limit / 3)) if first_try else remaining
+                try:
+                    resp = self._options(timeout=patience, max_retries=0).chat.completions.create(
+                        model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
+                except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
+                    if not _is(e, "AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError"):
+                        # a time-out, a lost connection: the request was sent and may have been billed (as the Anthropic
+                        # adapter counts it): the input of the last answer and the largest answer that was allowed
+                        body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
+                        state["in"] += state["last_in"]
+                        state["out"] += _count(extra.get("max_tokens", body.get("max_tokens")))
+                        state["plain"] += 1
+                    again = (first_try and _is(e, "APITimeoutError", "APIConnectionError")
+                             and not (task.max_cost and bound() > task.max_cost))
+                    if again:
+                        first_try = False
+                        state["repeated"] = state.get("repeated", 0) + 1
+                        continue
+                    kind, text = self._classify(e)
+                    if not first_try and kind is ProviderError.TIMEOUT:
+                        text = (f"{_origin(self.base_url)} hat auch beim zweiten Versuch nicht geantwortet (Modell {model}). "
+                                "Das liegt meist am Anbieter: bitte später erneut versuchen oder ein anderes Modell wählen.")
+                    return done(False, kind, text)
             usage = getattr(resp, "usage", None)
             state["last_in"] = _count(getattr(usage, "prompt_tokens", None))
             state["in"] += state["last_in"]

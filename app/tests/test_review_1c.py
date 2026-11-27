@@ -105,13 +105,15 @@ def test_a_request_that_failed_after_it_was_sent_is_counted_pessimistically(tmp_
     for exc, counted in ((openai_sdk.APITimeoutError("x"), True), (openai_sdk.APIConnectionError("x"), True),
                          (RuntimeError("x"), True), (openai_sdk.AuthenticationError("x"), False),
                          (openai_sdk.RateLimitError("x"), False), (openai_sdk.APIStatusError("x"), False)):
-        client = OpenAIClient(ok(1000, 100), exc)
+        again = isinstance(exc, (openai_sdk.APITimeoutError, openai_sdk.APIConnectionError))   # asked once more: lost twice
+        client = OpenAIClient(ok(1000, 100), exc, exc)
         r = ApiOpenAI(client=client, api_key="k", extra={"mittel": {"max_tokens": 500}}).run(stubs.task(tmp_path))
         entry_ = log(r)
-        assert (entry_["input_tokens"], entry_["output_tokens"]) == ((2000, 600) if counted else (1000, 100)), type(exc).__name__
-    client = OpenAIClient(ok(1000, 100), openai_sdk.APITimeoutError("x"))             # no max_tokens set: the input only
+        lost = ((3000, 1100) if again else (2000, 600)) if counted else (1000, 100)
+        assert (entry_["input_tokens"], entry_["output_tokens"]) == lost, type(exc).__name__
+    client = OpenAIClient(ok(1000, 100), openai_sdk.APITimeoutError("x"), openai_sdk.APITimeoutError("x"))   # no max_tokens: the input only
     r = ApiOpenAI(client=client, api_key="k").run(stubs.task(tmp_path))
-    assert (log(r)["input_tokens"], log(r)["output_tokens"]) == (2000, 100)
+    assert (log(r)["input_tokens"], log(r)["output_tokens"]) == (3000, 100)
 
 
 # --- 7: fewer secrets for command-line programs -----------------------------------------------------------------

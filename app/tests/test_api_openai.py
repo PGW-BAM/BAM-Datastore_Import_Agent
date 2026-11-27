@@ -89,7 +89,7 @@ def test_api_errors(tmp_path, sdk):
     for exc, kind in ((sdk.AuthenticationError("x"), ProviderError.NOT_LOGGED_IN), (sdk.RateLimitError("x"), ProviderError.LIMIT),
                       (sdk.APITimeoutError("x"), ProviderError.TIMEOUT), (sdk.APIConnectionError("x"), ProviderError.OTHER),
                       (sdk.APIStatusError("x"), ProviderError.OTHER)):
-        assert ApiOpenAI(client=Client(exc)).run(stubs.task(tmp_path)).error is kind, type(exc).__name__
+        assert ApiOpenAI(client=Client(exc, exc)).run(stubs.task(tmp_path)).error is kind, type(exc).__name__
 
 
 def test_extra_request_fields_per_tier(tmp_path):
@@ -236,3 +236,55 @@ def test_a_slow_answer_that_arrives_late_is_not_followed_by_another_request(tmp_
     client.chat = NS(completions=NS(create=slow))
     r = ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=50))
     assert r.error is ProviderError.TIMEOUT and len(client.requests) == 1
+
+
+# --- an answer that does not come is asked for once more (first real start, 2026-11-27) ---------------------------
+
+class Patient(Client):
+    """Records the time each request was given."""
+
+    def __init__(self, *responses):
+        super().__init__(*responses)
+        self.timeouts = []
+
+    def with_options(self, **kw):
+        self.timeouts.append(kw["timeout"])
+        return self
+
+
+def test_a_request_without_an_answer_is_asked_once_more(tmp_path, sdk):
+    for exc in (sdk.APITimeoutError("x"), sdk.APIConnectionError("x")):
+        client = Patient(exc, reply())
+        r = ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=300))
+        assert r.ok and len(client.requests) == 2, type(exc).__name__
+        assert client.requests[0]["messages"] == client.requests[1]["messages"]
+        assert client.timeouts[0] == 100 and 290 < client.timeouts[1] <= 300      # a third first, then all that is left
+        assert json.loads(r.log.read_text(encoding="utf-8"))["wiederholt"] == 1
+
+
+def test_the_first_try_gets_a_minute_at_least_and_never_more_than_is_left(tmp_path):
+    client = Patient(reply())
+    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=90))
+    assert client.timeouts == [60]
+    client = Patient(reply())
+    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=30))
+    assert 25 < client.timeouts[0] <= 30
+
+
+def test_no_answer_twice_ends_the_run_with_a_sentence_that_helps(tmp_path, sdk):
+    client = Patient(sdk.APITimeoutError("geheim"), sdk.APITimeoutError("geheim"), reply())
+    r = ApiOpenAI(client=client).run(stubs.task(tmp_path))
+    assert r.error is ProviderError.TIMEOUT and len(client.requests) == 2
+    assert "zweiten Versuch" in r.message and "erneut versuchen" in r.message and "geheim" not in r.message
+
+
+def test_what_a_second_try_cannot_mend_is_not_repeated(tmp_path, sdk):
+    for exc in (sdk.AuthenticationError("x"), sdk.RateLimitError("x"), sdk.APIStatusError("x"), RuntimeError("x")):
+        client = Patient(exc, reply())
+        assert not ApiOpenAI(client=client).run(stubs.task(tmp_path)).ok and len(client.requests) == 1, type(exc).__name__
+
+
+def test_a_lost_request_that_uses_up_the_cost_limit_is_not_repeated(tmp_path, sdk):
+    client = Patient(reply([call("liste", {})]), sdk.APITimeoutError("x"), reply())
+    r = ApiOpenAI(client=client, extra={"mittel": {"max_tokens": 4000}}).run(stubs.task(tmp_path, max_cost=0.0001))
+    assert not r.ok and len(client.requests) <= 2
