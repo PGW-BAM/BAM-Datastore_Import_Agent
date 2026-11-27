@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backend, openbis, sizing, standard, tasks, validators
+from . import backend, openbis, settings, sizing, standard, tasks, tiers, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
@@ -91,12 +91,13 @@ def _newest(pdir: Path, kind: str) -> dict | None:
 
 
 def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: openbis.Session | None = None,
-              refresh_standard: Callable[[], standard.Update] | None = None) -> Flow:
+              refresh_standard: Callable[[], standard.Update] | None = None, model_choice: str | None = None) -> Flow:
     pdir = ws.project_dir(name)
     s = State.load(pdir) or State.new(pdir)
     division = ws.load(name)["cfg"].get("division", "")
     ctx = tasks.Ctx(ws=ws, name=name, provider=provider, state=s, profile=profiles.for_division(ws, division),
-                    rule=profiles.provider_rule(ws, division))
+                    rule=profiles.provider_rule(ws, division),
+                    model_choice=model_choice or settings.load().get("model_choice") or tiers.BY_TASK)
     # where each step stands inside; projects taken over from variant 2 start from what is already done
     s.data.setdefault("interview", {"round": 0, "pending": False, "done": _done(s, 2)})
     s.data.setdefault("design", {"done": _done(s, 4)})

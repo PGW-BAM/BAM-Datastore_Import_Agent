@@ -87,6 +87,8 @@ TEXTS: dict[str, str] = {
     "flash.models_no_list": "Es gibt noch keine Modellliste dieses Anbieters. Bitte fragen Sie sie zuerst ab.",
     "flash.models_refused": "Die Modelle wurden nicht gespeichert.",
     "flash.models_saved": "Die Modelle sind gespeichert.",
+    "flash.choice_saved": "Die Modellwahl ist gespeichert. Sie gilt ab dem nächsten Arbeitsschritt.",
+    "flash.choice_refused": "Diese Modellwahl kennt die App nicht.",
     "flash.default_saved": "Die App arbeitet ab jetzt mit diesem Anbieter.",
     "flash.vibe_own": "Vibe bekommt ab jetzt den hier gespeicherten Schlüssel.",
     "flash.vibe_theirs": "Vibe verwendet ab jetzt wieder den Schlüssel, den Sie in Vibe hinterlegt haben.",
@@ -250,6 +252,21 @@ TEXTS: dict[str, str] = {
     "ki.use_preset": "Diesen Zugang verwenden",
     "ki.fetching_models": "Die Liste der Modelle wird abgefragt",
     "ki.models_title": "Modelle je Aufgabe",
+    "ki.choice_title": "Welches Modell arbeitet?",
+    "ki.choice_text": "Die App kennt drei Modelle: für einfache, mittlere und schwierige Aufgaben. Hier legen Sie fest, "
+                      "ob sie je nach Aufgabe wechselt oder immer dasselbe nimmt.",
+    "ki.choice_legend": "Modellwahl",
+    "ki.choice.nach_aufgabe": "Je nach Aufgabe (empfohlen)",
+    "ki.choice.nach_aufgabe_text": "Einfache Aufgaben bekommen das einfache Modell, schwierige das starke. "
+                                   "Das spart Kosten und Zeit.",
+    "ki.choice.leicht": "Immer das einfache Modell",
+    "ki.choice.leicht_text": "Am günstigsten und schnellsten. Bei schwierigen Aufgaben kann das Ergebnis schwächer sein.",
+    "ki.choice.mittel": "Immer das mittlere Modell",
+    "ki.choice.mittel_text": "Ein Mittelweg für alle Aufgaben.",
+    "ki.choice.schwer": "Immer das starke Modell",
+    "ki.choice.schwer_text": "Die beste Qualität bei jeder Aufgabe. Kostet mehr und dauert länger.",
+    "ki.choice_limits": "Die Grenzen für Kosten und Zeit richten sich weiter nach der Aufgabe, nicht nach dem Modell.",
+    "ki.choice_save": "Modellwahl speichern",
     "ki.models_unknown": "Der Anbieter kennt die Modelle nicht, die die App von sich aus nimmt. Bitte wählen Sie unter "
                          "„Modelle je Aufgabe“ aus seiner Liste.",
     "ki.models_text": "Schwierigere Aufgaben bekommen das stärkere Modell. Leer gelassen gilt das Modell, das die App "

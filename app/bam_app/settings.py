@@ -3,6 +3,8 @@
   provider = "claude_cli"            # claude_cli | vibe_cli | api_anthropic | api_openai
   personal_account = true            # CLI providers: use the personal login, keep API keys away from the CLI
   workspace = "D:/BAM_DataStore_Arbeitsordner"   # absolute path of the work folder (a TOML string, so / or '...')
+  model_choice = "nach_aufgabe"      # nach_aufgabe: harder tasks get the stronger model | leicht | mittel | schwer: that
+                                     # tier's model for every task
 
   [claude_cli]
   isolate = false
@@ -65,7 +67,8 @@ NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SECTIONS = {"claude_cli": {"isolate": bool}, "vibe_cli": {"own_key": bool},
             "api_anthropic": {"base_url": str, "key_env": str, "models": dict},
             "api_openai": {"base_url": str, "key_env": str, "extra": dict, "models": dict}}
-TOP_LEVEL = ("provider", "personal_account", "workspace")
+TOP_LEVEL = ("provider", "personal_account", "workspace", "model_choice")
+MODEL_CHOICES = ("nach_aufgabe", "leicht", "mittel", "schwer")      # tiers.MODEL_CHOICES
 MODEL_SECTIONS = ("api_anthropic", "api_openai")     # their "models" table: {tier: model name}
 KEY_SERVICE = "bam_app"
 MAX_KEY = 4096
@@ -178,6 +181,11 @@ def _parse(data: dict, cfg: dict, problems: list[str]) -> tuple[dict, list[str]]
             problems.append("Einstellung „workspace“ muss ein absoluter Pfad (ein Text) zu einem Ordner sein, nicht das "
                             "Hauptverzeichnis eines Laufwerks, ohne „..“, Gerätenamen wie con oder nul und Steuerzeichen; "
                             "sie wird ignoriert.")
+    if "model_choice" in data:
+        if data["model_choice"] in MODEL_CHOICES:
+            cfg["model_choice"] = data["model_choice"]
+        else:
+            problems.append("Einstellung „model_choice“ muss nach_aufgabe, leicht, mittel oder schwer sein. Es gilt: nach Aufgabe.")
     if "personal_account" in data:
         if isinstance(data["personal_account"], bool):
             cfg["personal_account"] = data["personal_account"]

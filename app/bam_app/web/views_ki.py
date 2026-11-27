@@ -404,6 +404,8 @@ def page(request: Request, setup: bool = False):
                    programs=[c for c in cards if c.choice.kind == "program"], current=current,
                    probe_job=job, now=request.app.state.jobs.clock(), notes=notes,
                    problems=(probe or {}).get("problems") or [], division_notes=division_notes(rules),
+                   model_choice=cfg.get("model_choice") or settings.MODEL_CHOICES[0], model_choices=settings.MODEL_CHOICES,
+                   choice_labels=_choice_texts(),
                    setup=setup, tiers=TIERS, tier_labels={tier: t(f"ki.tier.{tier}") for tier in TIERS},
                    ready_default=current is not None and current.ready,
                    # connected but not yet confirmed: the step people miss; offered at the top and on its card
@@ -562,6 +564,30 @@ async def fetch_models(card_id: str, request: Request):
     await form(request)
     _start_models(request, choice, card_id)
     return _see_other(request, card_id)
+
+
+# --- which model works: by task, or one tier's model for everything ---------------------------------------------------
+
+def _choice_texts() -> dict:
+    return {"nach_aufgabe": (t("ki.choice.nach_aufgabe"), t("ki.choice.nach_aufgabe_text")),
+            "leicht": (t("ki.choice.leicht"), t("ki.choice.leicht_text")),
+            "mittel": (t("ki.choice.mittel"), t("ki.choice.mittel_text")),
+            "schwer": (t("ki.choice.schwer"), t("ki.choice.schwer_text"))}
+
+
+@router.post("/ki/modellwahl")
+async def save_model_choice(request: Request):
+    fields = await form(request)
+    value = fields.get("modellwahl", "")
+    if value not in settings.MODEL_CHOICES:
+        flash.put(request, "choice_refused", "fehler")
+        return _see_other(request, "modellwahl")
+    problems = settings.save({"model_choice": value})
+    if problems:
+        flash.put(request, "settings_refused", "fehler", problems)
+    else:
+        flash.put(request, "choice_saved", "erfolg")
+    return _see_other(request, "modellwahl")
 
 
 # --- default, trial run ----------------------------------------------------------------------------------------------

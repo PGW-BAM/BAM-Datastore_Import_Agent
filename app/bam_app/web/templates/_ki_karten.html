@@ -236,3 +236,17 @@
 {% for c in programs %}{% if c.choice.id == "vibe" %}{{ vibe_karte(c) }}{% else %}{{ claude_karte(c) }}{% endif %}{% endfor %}
 </div>
 </section>
+
+<section class="abschnitt" id="karte-modellwahl" aria-labelledby="modellwahl-titel">
+{{ ui.gruppe(t("ki.choice_title"), id="modellwahl-titel") }}
+<p class="hinweis">{{ t("ki.choice_text") }}</p>
+<form method="post" action="{{ url('/ki/modellwahl') ~ q }}">
+  {{ ui.csrf_field() }}
+  {% call ui.wahl(t("ki.choice_legend"), hilfe=t("ki.choice_limits")) %}
+    {% for value in model_choices %}
+      {{ ui.wahl_karte("modellwahl", value, choice_labels[value][0], choice_labels[value][1], checked=(value == model_choice)) }}
+    {% endfor %}
+  {% endcall %}
+  <div class="aktionen">{{ ui.knopf(t("ki.choice_save"), "leise") }}</div>
+</form>
+</section>

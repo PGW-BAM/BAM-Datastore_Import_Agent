@@ -231,7 +231,7 @@ def test_work_folder_names_and_run_file(root, name):
     work = ctx.pdir / ".work"
     assert sorted(p.name for p in work.iterdir()) == ["001-inventar_aus", "002-inventar_aus"]
     info = json.loads((work / "001-inventar_aus" / "lauf.json").read_text(encoding="utf-8"))
-    assert set(info) == {"task", "part", "tier", "provider", "started"}
+    assert set(info) == {"task", "part", "tier", "model_tier", "provider", "started"}
     shutil.rmtree(work / "001-inventar_aus")
     assert run_task(ctx, spec).ok
     assert sorted(p.name for p in work.iterdir()) == ["002-inventar_aus", "003-inventar_aus"]

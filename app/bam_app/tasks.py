@@ -72,6 +72,7 @@ class Ctx:
     profile: profiles.Profile | None = None           # recommendations and glossary for the instructions
     rule: profiles.ProviderRule | None = None         # which providers the division allows (profiles.provider_rule)
     on_event: Callable | None = None
+    model_choice: str = tiers.BY_TASK                 # settings: one tier's model for all tasks, or by task
 
     @property
     def pdir(self) -> Path:
@@ -350,10 +351,12 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
                 shutil.copyfile(ctx.pdir / rel, work / "out" / rel)
     (work / "AUFGABE.md").write_text(_instructions(ctx, spec, part, work), encoding="utf-8")
     turns, cost, seconds = tiers.limits(tier, size)
-    (work / "lauf.json").write_text(json.dumps({"task": spec.id, "part": part.label, "tier": tier, "provider": ctx.provider.id,
+    model_tier = tiers.model_tier(tier, ctx.model_choice)      # whose model works; the limits above stay the task's
+    (work / "lauf.json").write_text(json.dumps({"task": spec.id, "part": part.label, "tier": tier, "model_tier": model_tier,
+                                                "provider": ctx.provider.id,
                                                 "started": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
     task = Task(id=spec.id, part=part.label, workdir=work, instructions=work / "AUFGABE.md", writable=spec.writable,
-                tier=tier, max_turns=turns, max_cost=cost, time_limit=seconds)
+                tier=model_tier, max_turns=turns, max_cost=cost, time_limit=seconds)
     try:
         r = ctx.provider.run(task, ctx.on_event)
     except Exception as e:  # noqa: BLE001 - a failing adapter must not take the app down
