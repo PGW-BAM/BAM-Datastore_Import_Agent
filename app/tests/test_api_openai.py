@@ -89,7 +89,7 @@ def test_api_errors(tmp_path, sdk):
     for exc, kind in ((sdk.AuthenticationError("x"), ProviderError.NOT_LOGGED_IN), (sdk.RateLimitError("x"), ProviderError.LIMIT),
                       (sdk.APITimeoutError("x"), ProviderError.TIMEOUT), (sdk.APIConnectionError("x"), ProviderError.OTHER),
                       (sdk.APIStatusError("x"), ProviderError.OTHER)):
-        assert ApiOpenAI(client=Client(exc, exc)).run(stubs.task(tmp_path)).error is kind, type(exc).__name__
+        assert ApiOpenAI(client=Client(exc, exc, exc)).run(stubs.task(tmp_path)).error is kind, type(exc).__name__
 
 
 def test_extra_request_fields_per_tier(tmp_path):
@@ -238,7 +238,7 @@ def test_a_slow_answer_that_arrives_late_is_not_followed_by_another_request(tmp_
     assert r.error is ProviderError.TIMEOUT and len(client.requests) == 1
 
 
-# --- an answer that does not come is asked for once more (first real start, 2026-11-27) ---------------------------
+# --- streamed answers; a stall is asked for again (first real start, 2026-11-27) ---------------------------------
 
 class Patient(Client):
     """Records the time each request was given."""
@@ -252,39 +252,98 @@ class Patient(Client):
         return self
 
 
-def test_a_request_without_an_answer_is_asked_once_more(tmp_path, sdk):
-    for exc in (sdk.APITimeoutError("x"), sdk.APIConnectionError("x")):
-        client = Patient(exc, reply())
+def chunk(content=None, calls=None, finish=None, usage=None):
+    delta = NS(content=content, tool_calls=calls)
+    return NS(choices=[NS(delta=delta, finish_reason=finish)] if (content or calls or finish) else [], usage=usage)
+
+
+def piece(index, cid=None, name=None, arguments=None):
+    return NS(index=index, id=cid, function=NS(name=name, arguments=arguments))
+
+
+class Stream:
+    """An answer as the server streams it; `fail` is raised after the chunks (the stream breaks off)."""
+
+    def __init__(self, *chunks, fail=None):
+        self.chunks, self.fail, self.closed = list(chunks), fail, False
+
+    def __iter__(self):
+        yield from self.chunks
+        if self.fail is not None:
+            raise self.fail
+
+    def close(self):
+        self.closed = True
+
+
+def test_every_request_is_streamed_and_waits_at_most_idle_seconds_for_data(tmp_path):
+    client = Patient(reply())
+    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=300))
+    assert client.requests[0]["stream"] is True and client.requests[0]["stream_options"] == {"include_usage": True}
+    assert client.timeouts == [api_openai.IDLE]
+    client = Patient(reply())
+    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=30))
+    assert 25 < client.timeouts[0] <= 30                  # never longer than the time that is left
+
+
+def test_a_streamed_answer_is_put_together(tmp_path):
+    task = stubs.task(tmp_path)
+    first = Stream(chunk("Ich ", None), chunk("schreibe."),
+                   chunk(calls=[piece(0, "c1", "schreibe", '{"pfad": "out/prd.md", '), piece(1, "c2", "liste", "{}")]),
+                   chunk(calls=[piece(0, arguments='"inhalt": "# PRD\\n"}')], finish="tool_calls"),
+                   chunk(usage=NS(prompt_tokens=1200, completion_tokens=80)))
+    client = Client(first, Stream(chunk("fertig", finish="stop"), chunk(usage=NS(prompt_tokens=1500, completion_tokens=5))))
+    r = ApiOpenAI(client=client).run(task)
+    assert r.ok and (task.out / "prd.md").read_text(encoding="utf-8") == "# PRD\n" and first.closed
+    sent = client.requests[1]["messages"][2]
+    assert sent["content"] == "Ich schreibe." and [c["id"] for c in sent["tool_calls"]] == ["c1", "c2"]
+    assert sent["tool_calls"][0]["function"]["arguments"] == '{"pfad": "out/prd.md", "inhalt": "# PRD\\n"}'
+    logged = json.loads(r.log.read_text(encoding="utf-8"))
+    assert (logged["input_tokens"], logged["output_tokens"]) == (2700, 85)
+
+
+def test_a_stall_is_asked_for_again_up_to_three_times(tmp_path, sdk):
+    import httpx
+    for broken in (sdk.APITimeoutError("x"), sdk.APIConnectionError("x"), Stream(chunk("Ich"), fail=httpx.ReadTimeout("x")),
+                   Stream(fail=httpx.RemoteProtocolError("x"))):
+        client = Patient(broken, reply())
         r = ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=300))
-        assert r.ok and len(client.requests) == 2, type(exc).__name__
+        assert r.ok and len(client.requests) == 2, broken
         assert client.requests[0]["messages"] == client.requests[1]["messages"]
-        assert client.timeouts[0] == 100 and 290 < client.timeouts[1] <= 300      # a third first, then all that is left
         assert json.loads(r.log.read_text(encoding="utf-8"))["wiederholt"] == 1
 
 
-def test_the_first_try_gets_a_minute_at_least_and_never_more_than_is_left(tmp_path):
-    client = Patient(reply())
-    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=90))
-    assert client.timeouts == [60]
-    client = Patient(reply())
-    ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=30))
-    assert 25 < client.timeouts[0] <= 30
-
-
-def test_no_answer_twice_ends_the_run_with_a_sentence_that_helps(tmp_path, sdk):
-    client = Patient(sdk.APITimeoutError("geheim"), sdk.APITimeoutError("geheim"), reply())
+def test_three_stalls_end_the_run_with_a_sentence_that_helps(tmp_path, sdk):
+    client = Patient(sdk.APITimeoutError("geheim"), sdk.APITimeoutError("geheim"), sdk.APITimeoutError("geheim"), reply())
     r = ApiOpenAI(client=client).run(stubs.task(tmp_path))
-    assert r.error is ProviderError.TIMEOUT and len(client.requests) == 2
-    assert "zweiten Versuch" in r.message and "erneut versuchen" in r.message and "geheim" not in r.message
+    assert r.error is ProviderError.TIMEOUT and len(client.requests) == 3
+    assert "3 Versuche" in r.message and "erneut versuchen" in r.message and "geheim" not in r.message
 
 
-def test_what_a_second_try_cannot_mend_is_not_repeated(tmp_path, sdk):
+def test_what_another_try_cannot_mend_is_not_repeated(tmp_path, sdk):
     for exc in (sdk.AuthenticationError("x"), sdk.RateLimitError("x"), sdk.APIStatusError("x"), RuntimeError("x")):
         client = Patient(exc, reply())
         assert not ApiOpenAI(client=client).run(stubs.task(tmp_path)).ok and len(client.requests) == 1, type(exc).__name__
+    client = Patient(Stream(chunk("x"), fail=ValueError("kaputt")), reply())     # not a lost connection: no repeat
+    assert not ApiOpenAI(client=client).run(stubs.task(tmp_path)).ok and len(client.requests) == 1
 
 
 def test_a_lost_request_that_uses_up_the_cost_limit_is_not_repeated(tmp_path, sdk):
     client = Patient(reply([call("liste", {})]), sdk.APITimeoutError("x"), reply())
     r = ApiOpenAI(client=client, extra={"mittel": {"max_tokens": 4000}}).run(stubs.task(tmp_path, max_cost=0.0001))
     assert not r.ok and len(client.requests) <= 2
+
+
+def test_a_stream_that_runs_past_the_time_limit_ends_the_run(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(api_openai, "time", NS(monotonic=lambda: clock[0]))
+
+    class Slow(Stream):
+        def __iter__(self):
+            for c in [chunk("a"), chunk("b"), chunk("c")]:
+                clock[0] += 40
+                yield c
+
+    client = Client(Slow(), reply())
+    r = ApiOpenAI(client=client).run(stubs.task(tmp_path, time_limit=100))
+    assert r.error is ProviderError.TIMEOUT and len(client.requests) == 1

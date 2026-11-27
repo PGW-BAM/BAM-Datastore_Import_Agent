@@ -125,7 +125,7 @@ def test_settings_can_only_add_the_allowed_request_fields(tmp_path):
     client = Client(reply())
     r = ApiOpenAI(client=client, extra=extra).run(stubs.task(tmp_path))
     sent = client.requests[0]
-    assert r.ok and sent["model"] == "mistral-large-4-0" and sent["messages"] and "timeout" not in sent and "stream" not in sent
+    assert r.ok and sent["model"] == "mistral-large-4-0" and sent["messages"] and "timeout" not in sent and sent["stream"] is True
     assert (sent["temperature"], sent["seed"], sent["top_p"], sent["max_tokens"], sent["extra_body"]) == (0.2, 7, 0.9, 100, {"a": 1})
     note = json.loads(r.log.read_text(encoding="utf-8"))["einstellung"]
     assert note == "nicht erlaubte Einstellung: messages, model, stream, timeout"

@@ -21,6 +21,7 @@ import json
 import math
 import re
 import time
+from types import SimpleNamespace
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -38,13 +39,14 @@ MAX_MODELS = 2000           # ids of the model list that list_models() returns
 MAX_ID = 200                # longer ids of the model list are dropped
 MAX_LISTED = 100_000       # entries of the list that are looked at
 PROBE_TIMEOUT = 20          # seconds; the SDK's own default would wait for minutes (and retry)
-MIN_PATIENCE = 60           # seconds the first try of a request gets at least, before it is asked once more
+IDLE = 90                   # seconds without any data from the server: the request has stalled and is asked again
+TRIES = 3                   # tries of a request that stalled or lost its connection (while time is left)
 INSTALL = "Das Paket openai fehlt: python -m pip install openai"
 KNOWN_FINISH = ("stop", "tool_calls", "function_call")
 WORD = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 SHOWN_ARGUMENTS = 300       # how much of unreadable arguments goes back to the model
 ALLOWED_EXTRA = ("temperature", "top_p", "max_tokens", "seed", "extra_body")   # what a setting may add to a request
-OWN_FIELDS = ("model", "messages", "tools", "tool_choice", "stream", "n")      # fields of the request that extra_body may not carry
+OWN_FIELDS = ("model", "messages", "tools", "tool_choice", "stream", "stream_options", "n")   # fields extra_body may not carry
 MAX_TURN_RESULT = 400_000   # characters of tool results that go back to the model in one turn
 NAME_CHARS = 100            # tool names are cut to this length in the log
 TOO_LONG = ("too long", "context length", "context window", "too many tokens", "maximum context", "context_length")
@@ -75,6 +77,69 @@ def _origin(url) -> str:
 def _is(exc: BaseException, *names: str) -> bool:
     kinds = tuple(k for k in (getattr(openai, n, None) for n in names) if isinstance(k, type))
     return bool(kinds) and isinstance(exc, kinds)
+
+
+class Stalled(Exception):
+    """The stream of an answer broke off or brought no data for IDLE seconds (its cause is not passed on)."""
+
+
+class OutOfTime(Exception):
+    """The time of the task ran out while an answer was still arriving."""
+
+
+def _transport(exc: BaseException) -> bool:
+    """An error of the HTTP layer underneath the SDK (read time-out, connection reset while the stream arrives): the SDK
+    does not wrap those that happen after the answer began."""
+    return any(k.__module__.split(".")[0].startswith("httpx") for k in type(exc).__mro__)
+
+
+def _collect(resp, deadline: float):
+    """The answer as one message. A streamed answer (an iterator of chunks) is put together: text, tool calls by their
+    index, finish reason and the usage of the last chunk. An answer that is not streamed (a test double, a server that
+    ignores stream) is returned as it is."""
+    if hasattr(resp, "choices"):
+        return resp
+    text, calls, finish, usage = [], {}, None, None
+    try:
+        for chunk in resp:
+            if time.monotonic() > deadline:
+                raise OutOfTime()
+            usage = getattr(chunk, "usage", None) or usage
+            for choice in getattr(chunk, "choices", None) or []:
+                finish = getattr(choice, "finish_reason", None) or finish
+                delta = getattr(choice, "delta", None)
+                if delta is None:
+                    continue
+                if isinstance(getattr(delta, "content", None), str):
+                    text.append(delta.content)
+                for piece in getattr(delta, "tool_calls", None) or []:
+                    index = getattr(piece, "index", None)
+                    entry = calls.setdefault(index if isinstance(index, int) else len(calls),
+                                             {"id": None, "name": "", "arguments": ""})
+                    if isinstance(getattr(piece, "id", None), str):
+                        entry["id"] = piece.id
+                    fn = getattr(piece, "function", None)
+                    if isinstance(getattr(fn, "name", None), str):
+                        entry["name"] += fn.name
+                    if isinstance(getattr(fn, "arguments", None), str):
+                        entry["arguments"] += fn.arguments
+    except OutOfTime:
+        raise
+    except Exception as e:      # noqa: BLE001 - the stream broke off; its text is not passed on
+        if _transport(e) or _is(e, "APITimeoutError", "APIConnectionError"):
+            raise Stalled() from None
+        raise
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:   # noqa: BLE001
+                pass
+    tool_calls = [SimpleNamespace(id=c["id"], function=SimpleNamespace(name=c["name"], arguments=c["arguments"]))
+                  for _, c in sorted(calls.items())] or None
+    message = SimpleNamespace(content="".join(text) if text else None, tool_calls=tool_calls)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish)], usage=usage)
 
 
 def _field(obj, name: str):
@@ -146,7 +211,7 @@ class ApiOpenAI:
 
     def _options(self, **kw):
         """client.with_options(...): the SDK builds a new client for it, which reads the environment again.
-        The request is not streamed, so its timeout is the whole wait for the answer: the remaining time of the run."""
+        A run's requests are streamed, so their timeout is the longest wait for the next piece of data (IDLE)."""
         client = self._client()
         with hidden_env(*ENV_NAMES):
             return client.with_options(**kw)
@@ -315,37 +380,45 @@ class ApiOpenAI:
             if task.max_cost and bound() > task.max_cost:
                 return done(False, ProviderError.LIMIT, f"Die Grenze für Kosten ({task.max_cost} USD) ist überschritten."
                             + self._limit_reason(model, state))
-            # The request is not streamed: nothing arrives until the whole answer is there, so a stalled connection looks
-            # like a model that is still writing. The first try therefore gets a part of the time only, and an answer
-            # that did not come (time-out, lost connection) is asked for once more with the rest (first real start,
-            # 2026-11-27: the router answered two runs in seconds and the third not at all for the whole five minutes).
-            resp, first_try = None, True
+            # The answer is streamed: a working server sends data within seconds, however long the answer becomes, so a
+            # server that sends nothing for IDLE seconds has stalled, and the request is asked again, at most TRIES
+            # times while time is left (first real start, 2026-11-27: the router answered most runs in seconds and some
+            # not at all for the whole five minutes; unstreamed, a stall could not be told from a long answer).
+            resp, tries = None, 0
             while resp is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return done(False, ProviderError.TIMEOUT, timeout_text)
-                patience = min(remaining, max(MIN_PATIENCE, task.time_limit / 3)) if first_try else remaining
+                tries += 1
                 try:
-                    resp = self._options(timeout=patience, max_retries=0).chat.completions.create(
-                        model=model, messages=messages, tools=tools, tool_choice="auto", **extra)
+                    stream = self._options(timeout=min(remaining, IDLE), max_retries=0).chat.completions.create(
+                        model=model, messages=messages, tools=tools, tool_choice="auto", stream=True,
+                        stream_options={"include_usage": True}, **extra)
+                    resp = _collect(stream, deadline)
+                except OutOfTime:
+                    return done(False, ProviderError.TIMEOUT, timeout_text)
                 except Exception as e:      # noqa: BLE001 - mapped by class; the text of an SDK exception is not passed on
+                    lost = isinstance(e, Stalled) or _is(e, "APITimeoutError", "APIConnectionError") or _transport(e)
                     if not _is(e, "AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError"):
-                        # a time-out, a lost connection: the request was sent and may have been billed (as the Anthropic
+                        # a stall, a lost connection: the request was sent and may have been billed (as the Anthropic
                         # adapter counts it): the input of the last answer and the largest answer that was allowed
                         body = extra.get("extra_body") if isinstance(extra.get("extra_body"), dict) else {}
                         state["in"] += state["last_in"]
                         state["out"] += _count(extra.get("max_tokens", body.get("max_tokens")))
                         state["plain"] += 1
-                    again = (first_try and _is(e, "APITimeoutError", "APIConnectionError")
-                             and not (task.max_cost and bound() > task.max_cost))
-                    if again:
-                        first_try = False
+                    if lost and tries < TRIES and not (task.max_cost and bound() > task.max_cost):
                         state["repeated"] = state.get("repeated", 0) + 1
                         continue
+                    if lost and _is(e, "APIConnectionError") and not _is(e, "APITimeoutError"):
+                        return done(False, ProviderError.OTHER,
+                                    f"Keine Verbindung zu {_origin(self.base_url)} (nach {tries} Versuchen).")
+                    if lost:
+                        if tries == 1:
+                            return done(False, ProviderError.TIMEOUT, "Die API hat nicht rechtzeitig geantwortet.")
+                        return done(False, ProviderError.TIMEOUT,
+                                    f"{_origin(self.base_url)} hat auf {tries} Versuche nicht geantwortet (Modell {model}). "
+                                    "Das liegt meist am Anbieter: bitte später erneut versuchen oder ein anderes Modell wählen.")
                     kind, text = self._classify(e)
-                    if not first_try and kind is ProviderError.TIMEOUT:
-                        text = (f"{_origin(self.base_url)} hat auch beim zweiten Versuch nicht geantwortet (Modell {model}). "
-                                "Das liegt meist am Anbieter: bitte später erneut versuchen oder ein anderes Modell wählen.")
                     return done(False, kind, text)
             usage = getattr(resp, "usage", None)
             state["last_in"] = _count(getattr(usage, "prompt_tokens", None))
