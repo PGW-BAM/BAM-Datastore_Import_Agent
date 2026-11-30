@@ -466,11 +466,12 @@ TEXTS: dict[str, str] = {
     "projekt.your_answer": "Ihre Antwort",
     "projekt.answer_waiting": "Noch keine. Sie erscheint hier, sobald Sie den Knopf am Ende der Prüfseite verwenden.",
     "projekt.answer_label": "Ihre Antwort (Sie können sie ändern)",
-    "projekt.answer_help": "Zum Beispiel „{gate} freigegeben“ oder Ihre Änderungswünsche in eigenen Worten.",
+    "projekt.answer_help": "Nur für Änderungswünsche, in eigenen Worten. Zum Freigeben genügt das Häkchen unten; das Feld "
+                           "darf dann leer bleiben.",
     "projekt.send_answer": "Antwort senden",
     "projekt.approve_box": "Ich gebe Prüfpunkt {gate} frei",
-    "projekt.approve_box_help": "Nur mit diesem Häkchen gilt Ihre Antwort als Freigabe. Ohne Häkchen gehen Ihre "
-                                "Änderungswünsche an die App. Häkchen und leeres Feld: „{gate} freigegeben“.",
+    "projekt.approve_box_help": "Häkchen setzen und „Antwort senden“: Das ist die Freigabe („{gate} freigegeben“). Ohne Häkchen gehen die "
+                                "Änderungswünsche aus dem Feld an die App, und sie überarbeitet das Ergebnis.",
     "projekt.approve_needs_tick": "Zum Freigeben setzen Sie bitte das Häkchen „Ich gebe Prüfpunkt {gate} frei“.",
     "projekt.approve_tick_with_changes": "Das Häkchen zur Freigabe ist gesetzt, aber Ihr Text enthält Änderungswünsche. "
                                          "Bitte entfernen Sie das Häkchen oder schreiben Sie „{gate} freigegeben“.",

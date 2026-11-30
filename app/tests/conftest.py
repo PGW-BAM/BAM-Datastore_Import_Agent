@@ -70,8 +70,22 @@ def no_real_server_files(tmp_path, monkeypatch):
 
 @pytest.fixture
 def root(tmp_path) -> Path:
-    """Workspace root with projects/synthese, generated/catalog.json and schemas/."""
-    return make_repo(tmp_path / "ws")
+    """Workspace root with projects/synthese, generated/catalog.json and schemas/. Its PRD carries the short table of
+    P1-P8 that the app's PRD task writes (the fixture of the tools predates it), so a replay of it passes the check."""
+    ws = make_repo(tmp_path / "ws")
+    with_principles(ws / "projects" / NAME / "prd.md")
+    return ws
+
+
+PRINCIPLES = (APP / "bam_app" / "prompts" / "prinzipien.md").read_text(encoding="utf-8")
+
+
+def with_principles(prd: Path) -> None:
+    text = prd.read_text(encoding="utf-8")
+    if "| P1 |" not in text:
+        head, _, rest = text.partition("## 2.")
+        title, _, body = rest.partition("\n")
+        prd.write_text(f"{head}## 2.{title}\n\n{PRINCIPLES}{body}", encoding="utf-8")
 
 
 @pytest.fixture

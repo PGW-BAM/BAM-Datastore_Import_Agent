@@ -696,6 +696,14 @@ class Refusal(dict):
     """answer_payload's way of saying no before anything goes to the run: the sentence is in ["sentence"]."""
 
 
+OTHER_GATE_LINE = re.compile(r"\s*([A-E])\s+(?:gesendet|sent)\b.*", re.IGNORECASE)    # never "freigegeben": that one is refused
+
+
+def _other_gate_line(gate: str, line: str) -> bool:
+    m = OTHER_GATE_LINE.fullmatch(line)
+    return bool(m) and m.group(1).upper() != gate.upper()
+
+
 def approval_payload(gate: str, fields: dict) -> tuple[dict, dict]:
     """A checkpoint's answer. An approval needs the person's own tick on this page ("freigeben"), never only a text:
     the text may come from the review page in the frame, which a model had a hand in. A tick with an empty text is
@@ -704,10 +712,13 @@ def approval_payload(gate: str, fields: dict) -> tuple[dict, dict]:
     text = fields.get("text", "")
     ticked = fields.get("freigeben") == "ja"
     keep = {"text": text}
+    # a status line of another checkpoint ("D gesendet: <link>", from an older review page) is no change request:
+    # sent as one, it only made the app build the same result again
+    text = "\n".join(line for line in text.splitlines() if not _other_gate_line(gate, line)).strip()
     if ticked and not text.strip():
         text = f"{gate} freigegeben"
     approval = is_approval(gate, text)
-    if approval and not ticked:
+    if (approval or not text.strip()) and not ticked:
         return Refusal(sentence=t("projekt.approve_needs_tick", gate=gate)), keep
     if ticked and not approval:
         return Refusal(sentence=t("projekt.approve_tick_with_changes", gate=gate)), keep

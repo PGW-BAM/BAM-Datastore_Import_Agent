@@ -99,9 +99,11 @@ def test_the_embedded_page_does_not_speak_of_a_chat_or_of_copying_the_answer(tmp
 
 def test_only_the_answer_buttons_hand_a_text_to_the_app():
     """Other copy buttons of a page (texts for an issue or a mail) must not arrive in the app as the answer, and the
-    placeholder shown while parts are unanswered is not an answer."""
+    placeholder shown while parts are unanswered is not an answer. The sending part D of the request page is removed
+    in the app: the app has its own step for sending, after C, and "D gesendet" in the answer of C led to a loop."""
     js = rr.EMBED_JS
-    assert 'button[data-copy=\\"#out\\"],button[data-copy=\\"#out-d\\"]' in js or "button[data-copy='#out'],button[data-copy='#out-d']" in js
+    assert "querySelectorAll(\"button[data-copy='#out']\")" in js and "#out-d" not in js
+    assert 'getElementById("send")' in js and "removeChild(send)" in js
     assert 'querySelectorAll("button[data-copy]")' not in js
     assert "Bitte zuerst alle Teile beantworten" in js and "Please answer every part first" in js
     assert js.index("WAIT.test") < js.index('type:"answer"')

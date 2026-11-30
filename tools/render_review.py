@@ -845,9 +845,9 @@ def view_antrag(m: Model) -> str:
     n = len(m.missing)
     header = f"""<header class="hero">{hero_top(m, "Prüfpunkte C und D · Antrag prüfen und senden", "Checkpoints C and D · Review and send the request")}
 <p class="lead">{t("Das geht an den BAM Data Store: ein Issue bei bam-masterdata und eine Mail an datastore@bam.de. Prüfen Sie zuerst, "
-                   "ob nur beantragt wird, was es wirklich noch nicht gibt. Danach öffnet sich unten der Teil zum Senden.",
+                   "ob nur beantragt wird, was es wirklich noch nicht gibt. Erst nach Ihrer Freigabe folgt das Senden.",
                    "This goes to the BAM Data Store: an issue at bam-masterdata and a mail to datastore@bam.de. First check that only "
-                   "what really does not exist yet is requested. Then the sending part opens at the bottom.")}</p>
+                   "what really does not exist yet is requested. Sending follows only after your approval.")}</p>
 <ol class="ask"><li>{t("Ist jeder neue Typ wirklich nötig, oder reicht ein vorhandener mit ein, zwei Feldern mehr?", "Is every new type really needed, or would an existing one with one or two more fields do?")}</li>
 <li>{t("Stimmen Feldnamen, Einheiten und Auswahlbegriffe, auf Deutsch und auf Englisch?", "Are field names, units and choice terms right, in German and in English?")}</li>
 <li>{t("Ist der Antrag so kurz wie möglich?", "Is the request as short as possible?")}</li></ol>
@@ -1541,7 +1541,8 @@ EMBED_JS = """
     return Math.ceil(b?b.getBoundingClientRect().height:d.scrollHeight)}
   function report(){var h=height();if(h!==last){last=h;post({type:"height",height:h})}}
   var WAIT=/^\\s*\\(.*\\)\\s*$/;
-  [].forEach.call(document.querySelectorAll("button[data-copy='#out'],button[data-copy='#out-d']"),function(btn){btn.onclick=function(){
+  var send=document.getElementById("send");if(send)send.parentNode.removeChild(send);
+  [].forEach.call(document.querySelectorAll("button[data-copy='#out']"),function(btn){btn.onclick=function(){
     var el=document.querySelector(btn.dataset.copy), t=el?el.textContent:"";
     var en=document.documentElement.getAttribute("lang")==="en", open=!t.trim()||WAIT.test(t);
     if(!open)post({type:"answer",text:t});

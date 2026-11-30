@@ -57,14 +57,14 @@ TABLE = (Path(validators.__file__).parent / "prompts" / "prinzipien.md").read_te
 
 
 def test_prd_from_the_fixture(d):
-    text = (d.pdir / "prd.md").read_text(encoding="utf-8")
+    text = (d.pdir / "prd.md").read_text(encoding="utf-8")         # the fixture of conftest carries the table
     write(d, "ablauf.md", "# Ablauf\n\n| Nr. | Schritt | Was |\n|---|---|---|\n| 01 | Einwaage / Weighing | wiegen |\n")
     write(d, "prd.md", text)
+    assert validators.prd(d) == []
+    write(d, "prd.md", text.replace(TABLE, "", 1))
     assert validators.prd(d) == ["prd.md: Abschnitt 2 braucht die Tabelle aus in/prinzipien.md; es fehlt "
                                  "P1, P2, P3, P4, P5, P6, P7, P8"]
-    write(d, "prd.md", text.replace("Strukturprinzipien\n", f"Strukturprinzipien\n\n{TABLE}\n", 1))
-    assert validators.prd(d) == []
-    write(d, "prd.md", text.replace("Strukturprinzipien\n", f"Strukturprinzipien\n\n{TABLE.replace('| P5 |', '| X |')}\n", 1))
+    write(d, "prd.md", text.replace("| P5 |", "| X |", 1))
     assert validators.prd(d) == ["prd.md: Abschnitt 2 braucht die Tabelle aus in/prinzipien.md; es fehlt P5"]
     write(d, "prd.md", "# PRD: <Titel> (<Fachbereich>)\n\n## 1. Ziel\n")
     errors = validators.prd(d)

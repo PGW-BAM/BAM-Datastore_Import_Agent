@@ -530,6 +530,10 @@ def test_the_frame_shows_the_open_review_page_under_r_never_under_the_prefix(sit
     ("Bitte Abschnitt 3 ändern", "", "Bitte Abschnitt 3 ändern", ""),                      # a change request as before
     ("  a FREIGEGEBEN. ", "", None, "Häkchen"),                                            # what the core counts as one
     ("B freigegeben", "ja", None, "Änderungswünsche"),                                     # another checkpoint's words
+    ("D gesendet: https://x/1\nA freigegeben", "ja", "A freigegeben", ""),                 # the sending line of an older page
+    ("D gesendet", "ja", "A freigegeben", ""),                                             # is no change request: no loop
+    ("D gesendet", "", None, "Häkchen"),
+    ("", "", None, "Häkchen"),                                                             # nothing at all: say what is missing
 ])
 def test_an_approval_needs_the_tick_of_the_page_itself(site, text, ticked, sent, refusal):
     app, c, token, runs, root = site
@@ -639,7 +643,7 @@ def test_without_script_the_answer_field_is_empty_and_says_what_to_type(site):
     app, c, token, runs, root = site
     runs.waiting(kit.NEW, stop("freigabe", 4, gate="B", data={"shown": {}}))
     html = page(c, app)
-    assert "„B freigegeben“ oder Ihre Änderungswünsche" in html and '></textarea>' in html
+    assert "Nur für Änderungswünsche" in html and "(„B freigegeben“)" in html and '></textarea>' in html
     assert 'id="antwort-anzeige" hidden' in html
 
 

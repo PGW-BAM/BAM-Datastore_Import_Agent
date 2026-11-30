@@ -62,11 +62,7 @@ class Script:
 
     def prd(self, task):
         self._copy(task, "prd.md")
-        text = (task.out / "prd.md").read_text(encoding="utf-8")
-        table = (task.inp / "prinzipien.md").read_text(encoding="utf-8")
-        head, _, rest = text.partition("## 2.")
-        title, _, body = rest.partition("\n")
-        self._write(task, "prd.md", f"{head}## 2.{title}\n\n{table}{body}")
+        assert (task.inp / "prinzipien.md").read_text(encoding="utf-8") in (task.out / "prd.md").read_text(encoding="utf-8")
         self._write(task, "ablauf.md", "# Ablauf\n\n| Nr. | Schritt | Was passiert |\n|---|---|---|\n| 01 | Einwaage / Weighing | wiegen |\n")
 
     def inventar_auswertung(self, task):
