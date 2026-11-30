@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -512,6 +513,38 @@ def test_the_real_worker_goes_on_after_an_answer_and_offers_the_review_page(root
         p.proc.stdin.close()
         assert p.read("end")["code"] == 130
     finally:
+        p.proc.kill()
+        p.proc.stderr.close()
+
+
+def test_the_real_worker_answers_a_sign_in_while_it_reads_its_input(root, tmp_path):
+    """Windows: a DLL that is loaded while the reader thread waits in a read of the stdin pipe waited for that read, for
+    ever: the sign-in imports pybis (numpy, pandas) and the run stood at "arbeitet". A sign-in to a port where nothing
+    listens has to come back refused within seconds."""
+    kit.new_project(root)
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(APP)!r})\n"
+        "from bam_app import steps\n"
+        "from bam_app.web import worker\n"
+        "assert 'numpy' not in sys.modules\n"
+        "steps.advance = lambda f: steps.Stop('openbis', 'Bitte anmelden', data={'action': 'lesen', "
+        "'instance': 'https://127.0.0.1:9'})\n"
+        "sys.exit(worker.main(sys.argv[1:]))\n", encoding="utf-8")
+    replay = replay_folder(root, tmp_path)
+    p = Process([str(wrapper), "--workspace", str(root), "--replay", str(replay), "--offline", kit.NEW], environment(tmp_path))
+    watchdog = threading.Timer(120, p.proc.kill)
+    watchdog.start()
+    try:
+        stop = p.read("openbis")
+        p.write({"type": "answer", "seq": stop["seq"], "token": "kein-echtes-token"})
+        again = p.read("openbis")
+        assert again["error"] and "kein-echtes-token" not in json.dumps(again)
+        p.proc.stdin.close()
+        assert p.read("end")["code"] == 130
+    finally:
+        watchdog.cancel()
         p.proc.kill()
         p.proc.stderr.close()
 

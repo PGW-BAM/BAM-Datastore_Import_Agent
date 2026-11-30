@@ -601,6 +601,18 @@ def scrub_environment() -> None:
         os.environ.pop(key, None)
 
 
+def _preload() -> None:
+    """Load pybis (and with it numpy and pandas) before the reader thread starts.
+
+    On Windows a DLL whose runtime looks at the standard handles while it loads waits for a read of stdin that another
+    thread has begun: the pipe is opened for synchronous I/O. The server writes only after an answer, so the sign-in
+    (the first import of pybis) waited for ever and the run stood at "arbeitet". Loaded here, nothing reads stdin yet."""
+    try:
+        import pybis  # noqa: F401
+    except Exception:  # noqa: BLE001 - without pybis the sign-in says so itself
+        pass
+
+
 def main(argv=None) -> int:
     scrub_environment()
     from ..quiet import no_console_windows
@@ -622,11 +634,15 @@ def main(argv=None) -> int:
     emit = _Emitter(sys.stdout.buffer)
     out = _SayOut(emit)
     sys.stdout = out                    # from here on nothing the core prints can reach the protocol
+    try:
+        emit({"type": "hello", "project": a.name, "pid": os.getpid()})
+    except Cancelled:
+        return 130                      # the server is gone already
+    _preload()
     reader = _Input(sys.stdin.buffer)
     emit.reader = reader
     code, text = 70, ""
     try:
-        emit({"type": "hello", "project": a.name, "pid": os.getpid()})
         out.hold()
         code, text = _prepare_and_run(a, out, emit, reader, Sequence(a.first_seq))
     except (Cancelled, KeyboardInterrupt):
