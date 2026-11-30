@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import backend, tiers, validators
+from . import backend, i18n, tiers, validators
 from . import profile as profiles
 from .providers.base import Provider, ProviderError, RunResult, Task
 from .state import FILE as STATE_FILE
@@ -77,6 +77,11 @@ class Ctx:
     @property
     def pdir(self) -> Path:
         return self.ws.project_dir(self.name)
+
+    @property
+    def language(self) -> str:
+        """de or en, from project.yaml (design 2026-11-30); read each time, so a run never keeps an old value."""
+        return i18n.project_language(self.ws, self.name)
 
 
 @dataclass
@@ -319,6 +324,8 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
         lines += ["## Überarbeitung", "", "Der bisherige Stand liegt unter out/. Der Anlass der Überarbeitung steht in "
                   "in/revision.md. Ändern Sie nur, was dafür nötig ist.", ""]
     lines += ["## Regeln", "", read("_regeln.md"), ""]
+    if ctx.language == "en":         # a German project gets no section: its AUFGABE.md stays as it was
+        lines += ["## Sprache der Ergebnisse", "", read("_sprache_en.md"), ""]
     rec = profiles.recommendations_md(ctx.profile)
     if rec:
         lines += ["## Empfehlungen des Fachbereichs", "", rec, ""]

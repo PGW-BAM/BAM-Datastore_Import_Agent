@@ -1,4 +1,4 @@
-"""The German texts of the interface, looked up by key (spec 9, plan rule 4). English can follow by a second dictionary.
+"""The texts of the interface, looked up by key (spec 9, plan rule 4): German here, English in texts_en.py.
 
 t("key", name=value) fills {name} placeholders. A missing key shows the key in brackets, and a test fails for every key
 that a template or a module of this package uses without having it here.
@@ -364,6 +364,13 @@ TEXTS: dict[str, str] = {
 
     # --- the project page ---
     "projekt.back": "Alle Projekte",
+    "neues.language": "Sprache / Language",
+    "neues.language_help": "Gilt für das ganze Projekt: Oberfläche, Fragen, Dokumente und Prüfseiten. Namen stehen immer in "
+                           "beiden Sprachen. / Applies to the whole project; names are always given in both languages.",
+    "neues.language_de": "Deutsch",
+    "neues.language_en": "English",
+    "neues.language_rule": "Bitte wählen Sie Deutsch oder English.",
+    "projekt.language": "Sprache Deutsch",
     "projekt.meta": "Kurzname {name} · Fachbereich {division}",
     "projekt.size": "Projektgröße: {size} (gezählt: {measured})",
     "projekt.size.klein": "klein",
@@ -628,8 +635,15 @@ TEXTS: dict[str, str] = {
 }
 
 
+from .. import i18n  # noqa: E402
+from .texts_en import TEXTS_EN  # noqa: E402
+
+BY_LANGUAGE = {"de": TEXTS, "en": TEXTS_EN}
+
+
 def t(key: str, **values) -> str:
-    text = TEXTS.get(key)
+    """The text in the language of the current page (bam_app.i18n: the project's language, else German)."""
+    text = BY_LANGUAGE[i18n.current()].get(key) or TEXTS.get(key)
     if text is None:
         return f"[{key}]"
     try:

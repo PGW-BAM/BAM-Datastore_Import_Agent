@@ -11,7 +11,7 @@
 {% endblock %}
 {% block band %}
   {% if cfg.get("title_en") %}<p class="lead">{{ cfg.get("title_en") }}</p>{% endif %}
-  <p class="meta">{{ t("projekt.meta", name=name, division=division or t("projekt.division_none")) }}{% if size %} · {{ t("projekt.size", size=size["class"], measured=size["measured"]) }}{% endif %}</p>
+  <p class="meta">{{ t("projekt.meta", name=name, division=division or t("projekt.division_none")) }}{% if size %} · {{ t("projekt.size", size=size["class"], measured=size["measured"]) }}{% endif %} · {{ t("projekt.language") }}</p>
   <p class="meta">{{ where }}</p>
 {% endblock %}
 {% block leiste %}{{ ui.schritte(steps, t("projekt.steps_label"), legende=True) }}{% endblock %}

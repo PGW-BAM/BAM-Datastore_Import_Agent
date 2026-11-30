@@ -29,6 +29,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Request
 from starlette.responses import StreamingResponse
 
+from .. import i18n
 from .. import profile as profiles
 from .. import settings
 from ..providers import registry
@@ -76,6 +77,7 @@ def project_or_404(request: Request, name: str) -> Workspace:
         known = False
     if not known:
         raise HTTPException(404)
+    i18n.set_current(i18n.project_language(ws, name))      # the pages of a project speak its language (bam_app.i18n)
     return ws
 
 
@@ -491,12 +493,15 @@ async def new_save(request: Request):
     choice = fields.get("instanz_wahl", "").strip()
     if choice:
         values["instanz"] = choice
+    language = fields.get("sprache", "de").strip() or "de"      # the language of the whole run (bam_app.i18n)
     inventory_raw = fields.get("inventar", "")[:5_000]
-    keep = {**values, "instanz_wahl": choice, "inventar": inventory_raw}
+    keep = {**values, "instanz_wahl": choice, "inventar": inventory_raw, "sprache": language[:5]}
     errors: dict[str, list[str]] = {}
     for key in REQUIRED:
         if not values[key]:
             errors.setdefault(key, []).append(t("neues.required"))
+    if language not in i18n.LANGUAGES:
+        errors.setdefault("sprache", []).append(t("neues.language_rule"))
     if values["kurzname"] and not NAME_RE.fullmatch(values["kurzname"]):
         errors.setdefault("kurzname", []).append(t("neues.name_rule"))
     for key, label in (("space", "Space"), ("projektcode", "Projektcode")):
@@ -508,7 +513,7 @@ async def new_save(request: Request):
         try:
             ws.create_project(values["kurzname"], title=values["titel"], title_en=values["titel_en"],
                               division=values["fachbereich"], instance=values["instanz"], space=values["space"],
-                              project=values["projektcode"],
+                              project=values["projektcode"], language=language,
                               inventory_projects=[x.strip() for x in inventory_raw.splitlines() if x.strip()])
         except FileExistsError:
             errors["kurzname"] = [t("neues.exists")]

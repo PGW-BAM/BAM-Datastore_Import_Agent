@@ -118,12 +118,17 @@ def _schema(path: Path, name: str) -> Errors:
     return [f"{Path(path).name}: {'/'.join(str(x) for x in e.absolute_path) or '(oben)'}: {_say(e)}" for e in found]
 
 
-def _headings(path: Path, headings: tuple[str, ...]) -> Errors:
+def _headings(path: Path, headings: tuple[str | tuple[str, ...], ...]) -> Errors:
+    """Each heading must be there; a tuple names the same section in German and English (either one counts)."""
     text, errors = _text(path)
     if errors:
         return errors
-    return [f"{Path(path).name}: Abschnitt „{h}“ fehlt" for h in headings
-            if not re.search(rf"(?m)^#{{1,3}}\s*{re.escape(h)}\s*$", text)]
+    missing = []
+    for h in headings:
+        names = (h,) if isinstance(h, str) else h
+        if not any(re.search(rf"(?m)^#{{1,3}}\s*{re.escape(n)}\s*$", text) for n in names):
+            missing.append(f"{Path(path).name}: Abschnitt „{' / '.join(names)}“ fehlt")
+    return missing
 
 
 @_validator
@@ -162,7 +167,12 @@ def prd(d: RunDirs) -> Errors:
 
 @_validator
 def inventory_md(d: RunDirs) -> Errors:
-    return _headings(d.out / "inventory.md", ("Stand", "Standard-Typen", "Altbestand", "Geräte", "Vergebene Codes"))
+    return _headings(d.out / "inventory.md", INVENTORY_HEADINGS)
+
+
+# German or English (the language of the project, design 2026-11-30; prompts/_sprache_en.md names the English ones)
+INVENTORY_HEADINGS = (("Stand", "Status"), ("Standard-Typen", "Standard types"), ("Altbestand", "Legacy"),
+                      ("Geräte", "Instruments"), ("Vergebene Codes", "Assigned codes"))
 
 
 # --------------------------------------------------------------------------------------------

@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backend, inventar, openbis, settings, sizing, standard, tasks, tiers, validators
+from . import backend, i18n, inventar, openbis, settings, sizing, standard, tasks, tiers, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
@@ -36,10 +36,12 @@ SOURCES = {4: ("prd.md", "ablauf.md"), 5: ("design.json",), 6: ("design.json", "
 PRD_CHANGED = ("Die Anforderungen (in/prd.md, in/ablauf.md, in/requirements.json) wurden nach der letzten Freigabe geändert. "
                "Passen Sie die Struktur an den neuen Stand an und ändern Sie nur, was dafür nötig ist.")
 ISSUES = "https://github.com/BAMresearch/bam-masterdata/issues/"
-FIRST_ROUND = {"fertig": False, "schritt": "Ablauf in eigenen Worten", "verstanden": "", "fragen": [{
-    "id": "ablauf",
-    "frage": "Beschreiben Sie Ihren Ablauf in Stichpunkten: Welche Schritte gibt es, in welcher Reihenfolge, "
-             "und worum dreht er sich (Probe, Charge, Bauteil …)?"}]}
+def first_round(lang: str = i18n.DEFAULT) -> dict:
+    """The first round of the interview: the person's own words, asked in the language of the project."""
+    return {"fertig": False, "schritt": i18n.msg("first.topic", lang), "verstanden": "",
+            "fragen": [{"id": "ablauf", "frage": i18n.msg("first.question", lang)}]}
+
+
 # After this many rounds the interview ends without asking the AI again; what is still open goes into the PRD as open.
 # (First real start, 2026-11-27: the AI never said "fertig" and began again with step 01 after 28 rounds.)
 MAX_ROUNDS = 30
@@ -119,6 +121,11 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
         s.data.pop("asked", None)
     s.data["provider"] = {"id": provider.id}
     return Flow(ctx=ctx, user=user, session=session, refresh_standard=refresh_standard)
+
+
+def _m(f: Flow, key: str, **values) -> str:
+    """A text for the person in the language of the project."""
+    return i18n.msg(key, f.ctx.language, **values)
 
 
 def _division(f: Flow) -> str:
@@ -353,7 +360,7 @@ def _s2(f: Flow) -> Stop | None:
         iv["done"] = False                           # the PRD or the flow is gone: both are written again from the interview
         _unshow(f, "A")
     if iv["done"]:
-        return _page(f, "A", "Bitte prüfen Sie die Anforderungen: Stimmt der Ablauf, fehlt etwas?")
+        return _page(f, "A", _m(f, "gate.A"))
     if not (p / "ablauf.md").is_file():              # an input of the tasks of this step: the starter file again
         starter = (backend.REPO / "templates" / "ablauf.md").read_text(encoding="utf-8")
         (p / "ablauf.md").write_text(starter.replace("<name>", f.ctx.name), encoding="utf-8")
@@ -362,18 +369,17 @@ def _s2(f: Flow) -> Stop | None:
             return Stop("fragen", data=_plain_round(_read(p / "runde.json")))
         except Unreadable:                           # the questions are gone: they are asked again, never an error to repair
             if iv["round"] <= 1:
-                (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
+                (p / "runde.json").write_text(json.dumps(first_round(f.ctx.language), ensure_ascii=False), encoding="utf-8")
                 iv.update(round=1, pending=True)
-                return Stop("fragen", data=FIRST_ROUND)
+                return Stop("fragen", data=first_round(f.ctx.language))
             iv.update(round=iv["round"] - 1, pending=False)       # the AI is asked for this round again
     if iv["round"] == 0:
-        (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
+        (p / "runde.json").write_text(json.dumps(first_round(f.ctx.language), ensure_ascii=False), encoding="utf-8")
         iv.update(round=1, pending=True)
-        return Stop("fragen", data=FIRST_ROUND)
+        return Stop("fragen", data=first_round(f.ctx.language))
     if not iv.get("ready") and iv["round"] >= MAX_ROUNDS:
         iv["ready"] = True
-        f.notes.append(f"Das Interview endet nach {MAX_ROUNDS} Runden. Was noch offen ist, steht in den Anforderungen "
-                       "unter „Offen“.")
+        f.notes.append(_m(f, "interview.max", n=MAX_ROUNDS))
     if not iv.get("ready"):                          # ready: the interview is complete, only the PRD is missing
         write_overview(p, iv["round"])
         stop = _task(f, "interview_runde")
@@ -388,7 +394,7 @@ def _s2(f: Flow) -> Stop | None:
     if stop:
         return stop
     iv["done"] = True
-    return _page(f, "A", "Bitte prüfen Sie die Anforderungen: Stimmt der Ablauf, fehlt etwas?")
+    return _page(f, "A", _m(f, "gate.A"))
 
 
 def _inventory_ok(prj: dict) -> bool:
@@ -437,8 +443,7 @@ def _s3(f: Flow) -> Stop | None:
             return Stop("fehler", "Die Einstellungen des Projekts passen nicht zu openBIS:\n" + "\n".join(problems)
                         + f"\nBitte in {f.ctx.pdir / 'project.yaml'} korrigieren und dann weiterarbeiten.")
         if f.session is None:
-            return _need_session(f, "lesen", "Bitte melden Sie sich an openBIS an, damit die App den Stand der Instanz lesen kann. "
-                                             "Gelesen werden nur Typen und die Projekte aus den Einstellungen, keine Messdaten.")
+            return _need_session(f, "lesen", _m(f, "login.read"))
         res = _openbis(f, "lesen")
         if isinstance(res, Stop):
             return res
@@ -477,7 +482,7 @@ def _s4(f: Flow) -> Stop | None:
     if s.gate("B") == "freigegeben":
         s.step_done(4, f"Variante {s.data['gates']['B'].get('variant') or _read(p / 'design.json').get('variant', '')}")
         return None
-    question = "Bitte prüfen Sie die Struktur: Würde jemand im Labor die Serientabelle so lesen wollen?"
+    question = _m(f, "gate.B")
     if s.data["design"]["done"] and not (p / "design.json").is_file():
         s.data["design"] = {"done": False}           # the structure is gone: it is designed again
         _unshow(f, "B")
@@ -492,8 +497,7 @@ def _s4(f: Flow) -> Stop | None:
     if s.data.get("precedent") is None:
         found = profiles.precedents(f.ctx.ws, _division(f), f.ctx.profile, exclude=f.ctx.name)
         if found:
-            return Stop("vorprojekt", "Im Fachbereich gibt es Projekte mit freigegebener Struktur. Möchten Sie eine davon "
-                                      "übernehmen, anpassen oder neu entwerfen?", data={"precedents": found})
+            return Stop("vorprojekt", _m(f, "precedent"), data={"precedents": found})
         s.data["precedent"] = {"project": None, "mode": "new", "note": ""}
     extra = _precedent_extra(f)
     if extra is None:                                # the model project is gone: offer the choice again
@@ -570,10 +574,9 @@ def _s6(f: Flow) -> Stop | None:
         _made(f, 6)
         s.data["request"]["built"] = True
     if s.gate("C") != "freigegeben":
-        return _page(f, "C", "Bitte prüfen Sie den Antrag: Ist jedes neue Element wirklich neu, oder reicht ein vorhandenes?")
+        return _page(f, "C", _m(f, "gate.C"))
     if s.gate("D") != "freigegeben":
-        return Stop("senden", "Bitte senden Sie den Antrag selbst: Issue bei bam-masterdata anlegen, dann die Mail an "
-                              "datastore@bam.de. Tragen Sie danach den Link des Issues ein.",
+        return Stop("senden", _m(f, "send"),
                     gate="D", page=p / "review" / "antrag.html",
                     data={"issue": str(p / "request" / "issue.md"), "mail": str(p / "request" / "mail.txt"),
                           "url": ISSUES + "new"})
@@ -586,7 +589,7 @@ def _s7(f: Flow) -> Stop | None:
     if _done(s, 7):
         return None
     if f.session is None:
-        return _need_session(f, "pruefen", "Bitte melden Sie sich an openBIS an. Die App prüft, ob alles Beantragte angelegt ist.")
+        return _need_session(f, "pruefen", _m(f, "login.check"))
     res = _openbis(f, "pruefen")
     if isinstance(res, Stop):
         return res
@@ -606,8 +609,7 @@ def _s7(f: Flow) -> Stop | None:
         if stop:
             return stop
         s.data["delivery"] = admin
-    return Stop("admin", "Auf der Instanz fehlt noch etwas, das nur das Data-Store-Team anlegen kann. Eine Nachfrage für "
-                         "das Issue liegt bereit.", data={"missing": admin, "followup": str(p / "request" / "nachfrage.md")})
+    return Stop("admin", _m(f, "admin"), data={"missing": admin, "followup": str(p / "request" / "nachfrage.md")})
 
 
 def _rights(f: Flow) -> Stop | None:
@@ -659,7 +661,7 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
     if not b["dryrun"]:
         _read(p / "structure.json")              # a broken list is named here; the bridge's own text does not say which file
         if f.session is None:
-            return _need_session(f, "trockenlauf", "Bitte melden Sie sich an openBIS an. Der Trockenlauf zeigt, was angelegt würde, und ändert nichts.")
+            return _need_session(f, "trockenlauf", _m(f, "login.dryrun"))
         stop = _rights(f)
         if stop:
             return stop
@@ -677,9 +679,9 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
         s.data.pop("asked", None)
         b["dryrun"] = True
     if s.gate("E") != "freigegeben":
-        return _page(f, "E", "Bitte prüfen Sie den Trockenlauf: richtige Instanz, richtiger Space, genau das Erwartete?")
+        return _page(f, "E", _m(f, "gate.E"))
     if f.session is None:
-        return _need_session(f, "anlegen", "Bitte melden Sie sich an openBIS an, um die Struktur anzulegen.")
+        return _need_session(f, "anlegen", _m(f, "login.create"))
     stop = _rights(f)                            # again: the person may have signed in anew, as someone else
     if stop:
         return stop
@@ -688,8 +690,7 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
         prj = f.ctx.ws.load(f.ctx.name)
         where = f"/{prj['cfg']['space']}/{prj['cfg']['project']}".upper()
         s.data["asked"] = plan
-        return Stop("openbis", f"{b['dryrun_count']} Einträge auf {prj['instance']} in {where} anlegen? Angelegt wird "
-                               "nur, was fehlt; nichts wird geändert oder gelöscht.",
+        return Stop("openbis", _m(f, "confirm", count=b['dryrun_count'], instance=prj['instance'], where=where),
                     data={"action": "anlegen", "confirm": True, "instance": prj["instance"], "space": prj["cfg"]["space"],
                           "project": where, "count": b["dryrun_count"], "plan": plan})
     s.data.pop("asked", None)
@@ -737,7 +738,7 @@ def advance(f: Flow) -> Stop:
             if stop is None or stop.kind != "fehler":
                 stop = Stop("fehler", "Der Stand des Projekts (status.json) ließ sich nicht speichern. Ist die Datei in "
                                       "einem anderen Programm geöffnet?")
-    return stop or Stop("fertig", "Alle Schritte sind erledigt. Die Struktur steht auf der Instanz.")
+    return stop or Stop("fertig", _m(f, "done"))
 
 
 # --------------------------------------------------------------------------------------------

@@ -71,6 +71,13 @@
   },
   "datamodel": {
    "type": "string"
+  },
+  "language": {
+   "description": "language of the run for people (app): de (default when missing) or en; names stay bilingual",
+   "enum": [
+    "de",
+    "en"
+   ]
   }
  }
 }

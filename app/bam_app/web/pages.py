@@ -10,6 +10,7 @@ from pathlib import Path
 import jinja2
 from starlette.responses import HTMLResponse, RedirectResponse
 
+from .. import i18n
 from .texts import t
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -56,7 +57,8 @@ def render(request, template: str, status: int = 200, **context) -> HTMLResponse
     """A page of the app. The form token of the session is `csrf` in every template (a hidden field _csrf, or the meta tag)."""
     state = request.scope.get("state") or {}
     cfg = request.app.state.config
-    values = {"csrf": state.get("csrf", ""), "workspace": cfg.workspace, "project": None, "division": None}
+    values = {"csrf": state.get("csrf", ""), "workspace": cfg.workspace, "project": None, "division": None,
+              "lang": i18n.current()}
     values.update(context)
     html = request.app.state.jinja.get_template(template).render(**values)
     return HTMLResponse(html, status_code=status)
@@ -66,7 +68,7 @@ def error_response(app, scope: dict, status: int, error_id: str | None = None) -
     code = status if status in KNOWN_ERRORS else None
     message = t(f"error.{status}") if code else t("error.other")
     html = app.state.jinja.get_template("error.html").render(
-        csrf=_state(scope).get("csrf", ""), workspace=app.state.config.workspace, project=None, division=None,
+        csrf=_state(scope).get("csrf", ""), workspace=app.state.config.workspace, project=None, division=None, lang=i18n.current(),
         status=status, message=message, error_id=error_id)
     return HTMLResponse(html, status_code=status)
 
