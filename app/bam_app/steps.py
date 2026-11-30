@@ -359,7 +359,7 @@ def _s2(f: Flow) -> Stop | None:
         (p / "ablauf.md").write_text(starter.replace("<name>", f.ctx.name), encoding="utf-8")
     if iv["pending"]:
         try:
-            return Stop("fragen", data=_read(p / "runde.json"))
+            return Stop("fragen", data=_plain_round(_read(p / "runde.json")))
         except Unreadable:                           # the questions are gone: they are asked again, never an error to repair
             if iv["round"] <= 1:
                 (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
@@ -382,7 +382,7 @@ def _s2(f: Flow) -> Stop | None:
         runde = _read(p / "runde.json")
         if not runde.get("fertig"):
             iv.update(round=iv["round"] + 1, pending=True)
-            return Stop("fragen", runde.get("verstanden", ""), data=runde)
+            return Stop("fragen", runde.get("verstanden", ""), data=_plain_round(runde))
         iv["ready"] = True
     stop = _task(f, "prd")
     if stop:
@@ -748,6 +748,22 @@ def _cell(text: str) -> str:
     return " ".join((text or "").split()).replace("|", "/")
 
 
+SUGGESTION_PREFIX = re.compile(r"^\s*(?:vorschlag|suggestion)\s*:\s*", re.IGNORECASE)
+
+
+def plain_suggestion(text: str) -> str:
+    """A suggestion without a leading "Vorschlag:". Taken over, it is the person's answer, and later tasks must not
+    read it as something nobody confirmed."""
+    return SUGGESTION_PREFIX.sub("", text or "", count=1)
+
+
+def _plain_round(runde: dict) -> dict:
+    """The round as it is asked: every suggestion without a leading "Vorschlag:"."""
+    fragen = [dict(q, vorschlag=plain_suggestion(q["vorschlag"])) if isinstance(q, dict) and isinstance(q.get("vorschlag"), str)
+              else q for q in runde.get("fragen") or []]
+    return {**runde, "fragen": fragen} if "fragen" in runde else runde
+
+
 def rounds(text: str) -> list[dict]:
     """The rounds recorded in interview.md: number, topic and how many of its questions were answered. The examples of
     the starter file (a date of "<Datum>") are no rounds."""
@@ -801,7 +817,7 @@ def answer_round(f: Flow, answers: dict[str, str], end: bool = False) -> None:
     lines = ["", f"## Runde {iv['round']}: {runde.get('schritt', '')} ({date.today().isoformat()})", "",
              "| Frage | Antwort | Quelle |", "|---|---|---|"]
     for q in runde["fragen"]:
-        a = _cell(answers.get(q["id"], ""))
+        a = _cell(plain_suggestion(answers.get(q["id"], "")))
         lines.append(f"| {_cell(q['frage'])} | {a or 'offen'} | {'Person' if a else '–'} |")
     lines += ["", f"**Verstanden:** {runde.get('verstanden', '')}", ""]
     if end:

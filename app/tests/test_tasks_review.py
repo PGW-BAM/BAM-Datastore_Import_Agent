@@ -85,6 +85,45 @@ def test_broken_review_output_becomes_a_hint(root, name):
     assert res.ok and res.hints[0]["art"] == "hinweis" and "kein gültiges Ergebnis" in res.hints[0]["text"]
 
 
+def counted_ctx(root, name, bad):
+    """Each structure run writes its number; the check rejects the numbers in bad. The review always finds FEHLER."""
+    runs = []
+
+    def handler(task):
+        if task.id == "gegenpruefung":
+            (task.out / "befunde.json").write_text(json.dumps({"befunde": [FEHLER, HINWEIS]}), encoding="utf-8")
+        else:
+            runs.append(task)
+            (task.out / "entwurf.md").write_text(str(len(runs)), encoding="utf-8")
+        return None
+
+    def check(dirs):
+        return ["Form kaputt"] if int((dirs.out / "entwurf.md").read_text(encoding="utf-8")) in bad else []
+
+    ws = Workspace(root)
+    state = State.new(ws.project_dir(name))
+    state.data["size"] = {"class": "mittel"}
+    spec = TaskSpec(id="struktur", inputs=("prd.md",), outputs=("entwurf.md",), check=check)
+    return Ctx(ws=ws, name=name, provider=FakeProvider(handler), state=state), spec
+
+
+def test_the_review_gets_its_correction_even_when_the_checks_used_all_of_theirs(root, name):
+    ctx, spec = counted_ctx(root, name, bad={1, 2})
+    res = run_task(ctx, spec)
+    assert res.ok and (ctx.pdir / "entwurf.md").read_text(encoding="utf-8") == "4"
+    assert [t.id for t in ctx.provider.calls] == ["struktur"] * 3 + ["gegenpruefung", "struktur"]
+    assert res.hints == [HINWEIS] and tasks.OPEN_FINDINGS not in res.notes
+
+
+def test_a_correction_of_the_review_that_breaks_a_check_leaves_the_checked_result_and_the_finding(root, name):
+    ctx, spec = counted_ctx(root, name, bad={1, 2, 4})
+    res = run_task(ctx, spec)
+    assert res.ok and (ctx.pdir / "entwurf.md").read_text(encoding="utf-8") == "3"
+    assert tasks.OPEN_FINDINGS in res.notes
+    assert res.hints[0]["art"] == "fehler" and "Entscheidung fehlt" in res.hints[0]["text"] and res.hints[1] == HINWEIS
+    assert ctx.state.data["notes"]["struktur"] == res.hints
+
+
 def test_provider_failure_in_the_review_takes_nothing_over(root, name):
     ctx = make_ctx(root, name, "mittel", RunResult(ok=False, error=ProviderError.TIMEOUT, message="Zeit abgelaufen"))
     res = run_task(ctx, SPEC)

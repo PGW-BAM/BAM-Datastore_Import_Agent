@@ -447,10 +447,11 @@ TEXTS: dict[str, str] = {
     # stops
     "projekt.refused": "Die Antwort wurde nicht angenommen",
     "projekt.fragen_title": "Fragen zu Ihrem Ablauf",
-    "projekt.fragen_text": "Beantworten Sie, was Sie wissen. Ein leeres Feld bleibt als offene Frage stehen; die App fragt "
-                           "später nach.",
-    "projekt.suggestion": "Vorschlag",
-    "projekt.take_suggestion": "Vorschlag übernehmen",
+    "projekt.fragen_text": "Beantworten Sie, was Sie wissen. Steht im Feld grau eine mögliche Antwort, übernehmen Sie sie "
+                           "mit der Tab-Taste und ändern sie bei Bedarf. Ein leeres Feld bleibt als offene Frage stehen; "
+                           "die App fragt später nach.",
+    "projekt.suggestion": "Mögliche Antwort",
+    "projekt.take_suggestion": "Übernehmen (Tab)",
     "projekt.send_answers": "Antworten senden",
     "projekt.end_interview": "Senden und Interview beenden",
     "projekt.end_interview_help": "Genug gefragt? Dann schreibt die KI die Anforderungen aus dem, was Sie bisher gesagt "

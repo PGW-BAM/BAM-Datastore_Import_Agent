@@ -433,6 +433,15 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
     return errors, [b for b in found if b["art"] == "hinweis"]
 
 
+OPEN_FINDINGS = ("Die Gegenprüfung hat Bedenken gemeldet, die die Korrektur nicht ausräumen konnte. Das geprüfte Ergebnis "
+                 "ist übernommen; die Bedenken stehen bei den Hinweisen. Bitte sehen Sie sie vor der Freigabe an.")
+
+
+def _open_finding(error: str) -> dict:
+    """An error of the review that stays open: shown at the gate like a hint, marked as an error."""
+    return {"art": "fehler", "stelle": "", "regel": "", "text": error}
+
+
 def _leftovers(pdir: Path, spec: TaskSpec) -> list[str]:
     """Files a takeover that was cut off (power, crash) left next to the files of this task."""
     found = []
@@ -619,6 +628,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
         part = spec.next_part(ctx.pdir, outs) if split else None
 
     fixes, reviewed = 0, False
+    fallback: tuple[Path, list[dict]] | None = None     # a checked result whose review found something: kept for the gate
     while True:
         final = outs[-1]
         errors = [f"{o}: Datei fehlt" for o in spec.outputs if not (final / o).is_file()]
@@ -630,18 +640,29 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
                 return _stop(res, str(e))
             except Exception as e:  # noqa: BLE001 - a faulty check must not take the app down
                 return _stop(res, f"Interner Fehler in der Prüfung von „{spec.id}“ ({type(e).__name__}: {e}).")
+        from_review = False
         if not errors and not reviewed and tiers.needs_review(spec.id, size):
             reviewed = True   # once per task: after a correction only the deterministic checks run again
             verdict = _review(ctx, spec, final, tier, size, res, extra, feedback, revision)
             if verdict is None:
                 return None
             errors, res.hints = verdict
+            if errors:      # a second opinion, not a check: one correction of its own, and the person decides the rest
+                from_review = True
+                fallback = (final, [_open_finding(e) for e in errors] + res.hints)
+        if not errors and fallback is not None and final is not fallback[0]:
+            res.hints = [h for h in fallback[1] if h.get("art") == "hinweis"]      # the corrected result is the one taken over
         if not errors:
             break
-        if fixes == MAX_FIXES:
-            res.errors = errors
-            return None
-        fixes += 1
+        if not from_review and fixes == MAX_FIXES:
+            if fallback is None:
+                res.errors = errors
+                return None
+            final, res.hints = fallback       # the correction broke a check: the checked result goes to the gate instead
+            res.notes.append(OPEN_FINDINGS)
+            break
+        if not from_review:
+            fixes += 1
         out = _run_once(ctx, spec, Part("Korrektur", FIX_NOTE), tier, size, res, feedback=feedback,
                         revision=revision, seed=final,
                         extra={**(extra or {}), "pruefung.md": "\n".join(f"- {e}" for e in errors)})

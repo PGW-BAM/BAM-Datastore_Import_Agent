@@ -4,7 +4,7 @@
 //   reloads, unless the person has typed into an answer form: then a quiet bar "Es gibt Neues" offers to reload.
 // - every button that sends a form is disabled after the first click (the server is safe without it: each answer
 //   carries the seq of the question it belongs to);
-// - "Vorschlag übernehmen" puts the suggestion into its field, "Kopieren" copies a block;
+// - "Übernehmen", or Tab in an empty answer field, puts the suggestion into its field; "Kopieren" copies a block;
 // - the elapsed time of running work counts on.
 (function () {
   "use strict";
@@ -37,6 +37,14 @@
       field.value = source.textContent;
       typed = true;
       field.focus();
+    });
+    // Tab in an empty field takes the suggestion over and goes on to the next question; the button is out of the
+    // tab order, so that Tab, Tab, Tab answers question after question. Shift+Tab only goes back.
+    field.addEventListener("keydown", function (event) {
+      if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) { return; }
+      if (field.value.trim() !== "") { return; }
+      field.value = source.textContent;
+      typed = true;
     });
   });
 

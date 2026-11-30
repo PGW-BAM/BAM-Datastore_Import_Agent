@@ -349,7 +349,8 @@ def test_questions_become_one_form_with_suggestions(site):
         "kaputt", {"frage": "ohne id"}]}))
     html = page(c, app)
     assert 'name="antwort-0"' in html and 'name="antwort-1"' in html and 'name="antwort-2"' not in html
-    assert 'placeholder="Analysenwaage"' in html and 'data-vorschlag="vorschlag-1"' in html and "Vorschlag übernehmen" in html
+    assert 'placeholder="Analysenwaage"' in html and 'data-vorschlag="vorschlag-1"' in html and "Übernehmen (Tab)" in html
+    assert ">Vorschlag" not in html and 'tabindex="-1"' in html
     assert emphasised(html) == 1 and "Antworten senden" in html and hidden(html, "seq") == "2"
     post(c, app, token, "/projekt/neu/antwort", seq="2", **{"antwort-0": "Wir wiegen.", "antwort-1": "", "antwort-9": "x"})
     assert runs.answers == [("neu", {"answers": {"ablauf": "Wir wiegen.", "waage": ""}}, 2)]

@@ -16,7 +16,7 @@
       {% if q.vorschlag %}
       <div class="vorschlag"><span class="vorschlag-titel">{{ t("projekt.suggestion") }}</span>
         <span class="vorschlag-text" id="vorschlag-{{ q.i }}">{{ q.vorschlag }}</span>
-        <button type="button" class="knopf knopf-link knopf-klein" data-vorschlag="vorschlag-{{ q.i }}" data-ziel="feld-antwort-{{ q.i }}" hidden>{{ t("projekt.take_suggestion") }}</button></div>
+        <button type="button" class="knopf knopf-link knopf-klein" data-vorschlag="vorschlag-{{ q.i }}" data-ziel="feld-antwort-{{ q.i }}" tabindex="-1" hidden>{{ t("projekt.take_suggestion") }}</button></div>
       {% endif %}
     </div>
     {% endfor %}

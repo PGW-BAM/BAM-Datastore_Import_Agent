@@ -39,6 +39,16 @@ def test_interview_starts_with_the_persons_own_words(root):
     assert (third.kind, third.gate) == ("freigabe", "A") and third.page.name == "prd.html"
 
 
+def test_a_taken_over_suggestion_is_the_persons_answer_without_the_word_vorschlag(root):
+    flow = kit.make_flow(root)
+    steps.advance(flow)
+    steps.answer_round(flow, {"ablauf": "Vorschlag: Einwaage, Synthese"})
+    assert "| Einwaage, Synthese | Person |" in (flow.ctx.pdir / "interview.md").read_text(encoding="utf-8")
+    round_ = {"fragen": [{"id": "f1", "frage": "Welche Waage?", "vorschlag": "Vorschlag:  Analysenwaage"}]}
+    assert steps._plain_round(round_)["fragen"][0]["vorschlag"] == "Analysenwaage"
+    assert steps.plain_suggestion("Der Vorschlag: bleibt") == "Der Vorschlag: bleibt"
+
+
 def test_without_a_session_the_flow_asks_for_openbis(root):
     flow = kit.make_flow(root)
     stop = kit.drive(flow, stop_at="openbis")
