@@ -20,6 +20,29 @@ from . import backend
 
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{1,40}")
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+CODE_RE = re.compile(r"[A-Z0-9_.\-]+")      # what openBIS accepts as the code of a space or project
+
+
+def code_error(value: str, label: str) -> str:
+    """'' for a code openBIS accepts, else a sentence. The name shown in openBIS may differ from the code
+    ("7.2 PGERARDS" shown, a code without the blank): the first read then fails with "illegal characters"."""
+    if CODE_RE.fullmatch(value or ""):
+        return ""
+    return (f"{label} „{value}“ ist kein gültiger openBIS-Code: erlaubt sind nur Großbuchstaben, Ziffern, Unterstrich, "
+            "Bindestrich und Punkt, keine Leerzeichen. Bitte den Code so eintragen, wie openBIS ihn im Pfad zeigt "
+            "(zum Beispiel /7.2_MEIN_SPACE/MEIN_PROJEKT), nicht den angezeigten Namen.")
+
+
+def code_problems(cfg: dict) -> list[str]:
+    """The sentences for every space, project and inventory path of project.yaml that openBIS would refuse."""
+    problems = [e for e in (code_error(str(cfg.get("space") or ""), "Space"),
+                            code_error(str(cfg.get("project") or ""), "Projektcode")) if e]
+    for path in cfg.get("inventory_projects") or []:
+        parts = str(path).strip("/").split("/")
+        if len(parts) != 2 or not str(path).startswith("/") or not all(CODE_RE.fullmatch(p) for p in parts):
+            problems.append(f"Inventar-Projekt „{path}“: erwartet wird /SPACE/PROJEKT aus openBIS-Codes (Großbuchstaben, "
+                            "Ziffern, Unterstrich, Bindestrich, Punkt; keine Leerzeichen).")
+    return problems
 STARTER_FILES = ("interview.md", "ablauf.md")   # everything else in templates/ the app writes when its step comes
 
 
@@ -112,7 +135,7 @@ class Workspace:
             "inventory_projects": [_text(p, "inventory_projects").rstrip("/").upper() for p in inventory_projects],
             "bam_masterdata": f"{backend.STANDARD_REF} (noch nicht geprüft)",
         }
-        problems = backend.schema_errors(cfg, "project")
+        problems = code_problems(cfg) + backend.schema_errors(cfg, "project")
         if problems:
             raise ValueError("Die Angaben zum Projekt passen nicht: " + "; ".join(problems))
         self.projects_dir.mkdir(parents=True, exist_ok=True)

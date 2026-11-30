@@ -34,7 +34,7 @@ from .. import settings
 from ..providers import registry
 from ..providers.base import is_link
 from ..state import ROWS, State, StateError
-from ..workspace import NAME_RE, Locked, Workspace
+from ..workspace import NAME_RE, Locked, Workspace, code_error
 from . import flash
 from .pages import redirect, render
 from .security import form, sandboxed_document
@@ -499,6 +499,10 @@ async def new_save(request: Request):
             errors.setdefault(key, []).append(t("neues.required"))
     if values["kurzname"] and not NAME_RE.fullmatch(values["kurzname"]):
         errors.setdefault("kurzname", []).append(t("neues.name_rule"))
+    for key, label in (("space", "Space"), ("projektcode", "Projektcode")):
+        problem = values[key] and code_error(values[key].upper(), label)
+        if problem:
+            errors.setdefault(key, []).append(problem)
     general: list[str] = []
     if not errors:
         try:

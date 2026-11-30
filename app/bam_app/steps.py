@@ -26,7 +26,7 @@ from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
 from .state import GATE_FILES, GATES, NothingToApprove, State, is_approval, sha
-from .workspace import Workspace
+from .workspace import Workspace, code_problems
 
 VIEW = {"A": "prd", "B": "struktur", "C": "antrag", "E": "trockenlauf"}
 REDO = {"A": "prd", "B": "struktur", "C": "abgleich", "E": "objektliste"}   # task that takes a change request
@@ -412,6 +412,10 @@ def _s3(f: Flow) -> Stop | None:
         return None
     prj = f.ctx.ws.load(f.ctx.name)
     if not _inventory_ok(prj):
+        problems = code_problems(prj["cfg"])
+        if problems:                 # before the sign-in: openBIS would refuse the read anyway
+            return Stop("fehler", "Die Einstellungen des Projekts passen nicht zu openBIS:\n" + "\n".join(problems)
+                        + f"\nBitte in {f.ctx.pdir / 'project.yaml'} korrigieren und dann weiterarbeiten.")
         if f.session is None:
             return _need_session(f, "lesen", "Bitte melden Sie sich an openBIS an, damit die App den Stand der Instanz lesen kann. "
                                              "Gelesen werden nur Typen und die Projekte aus den Einstellungen, keine Messdaten.")
