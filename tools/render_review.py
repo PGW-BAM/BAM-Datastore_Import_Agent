@@ -790,12 +790,23 @@ def view_antrag(m: Model) -> str:
         own = [w for w in ck.get("warning_texts", []) if w not in inh]
         check_html = (f'<p><b>{ck["errors"]}</b> {t("Fehler", "errors")} · <b>{ck["warnings"]}</b> {t("Warnungen", "warnings")}'
                       f'{" · " + t("alle Warnungen stammen aus dem BAM-Standard selbst", "all warnings come from the BAM standard itself") if not own else ""}</p>'
-                      + ("<ul>" + "".join(f"<li>{E(w)}</li>" for w in own) + "</ul>" if own else ""))
+                      + ("<p>" + t("Diese Warnungen betreffen den Antrag:", "These warnings concern the request:") + "</p><ul>"
+                         + "".join(f"<li>{E(w)}</li>" for w in own) + "</ul>" if own else "")
+                      + (f'<details><summary>{t(f"Die {len(inh)} Warnungen aus dem BAM-Standard ansehen", f"Show the {len(inh)} warnings from the BAM standard")}</summary>'
+                         f'<p>{t("Sie entstehen an Typen, die der Standard selbst so vorgibt (z. B. das Feld $ANNOTATIONS_STATE oder Felder, die schon EXPERIMENTAL_STEP hat). Der Antrag ändert daran nichts, und Sie müssen nichts tun.", "They arise from types the standard itself defines this way (e.g. the field $ANNOTATIONS_STATE or fields that EXPERIMENTAL_STEP already has). The request changes nothing about them, and nothing is needed from you.")}</p>'
+                         "<ul>" + "".join(f"<li>{E(w)}</li>" for w in inh) + "</ul></details>" if inh else ""))
     else:
         check_html = te("Der checker ist für diesen Entwurf nicht gelaufen.", "The checker has not run for this draft.")
     body.append(f'<section aria-labelledby="a6">{section_head("7", "a6", "Automatische Prüfung", "Automatic check")}'
-                f'<p>{t("Der checker von bam-masterdata prüft Codes, Beschreibungen und Sektionen nach den BAM-Regeln.", "The bam-masterdata checker validates codes, descriptions and sections against the BAM rules.")}</p>'
-                f'<div class="card">{check_html}</div>'
+                f'<p>{t("Der checker von bam-masterdata prüft Codes, Beschreibungen und Sektionen nach den BAM-Regeln. Das ist nur zur Information: Fehler würde die App selbst zurückweisen.", "The bam-masterdata checker validates codes, descriptions and sections against the BAM rules. This is for information only: the app itself would send errors back.")}</p>'
+                f'<div class="card">{check_html}</div></section>')
+
+    # 8 terms
+    body.append(f'<section aria-labelledby="a7">{section_head("8", "a7", "Begriffe in beiden Sprachen", "Terms in both languages")}'
+                f'<p>{t("Stimmen die Namen der neuen Typen, Felder und Auswahlbegriffe oben (Abschnitte 2 bis 4) auf Deutsch und auf Englisch? "
+                        "Schreiben Sie bei „ändern“ die gewünschten Begriffe dazu, z. B. „alter Begriff → neuer Begriff“.",
+                        "Are the names of the new types, fields and choice terms above (sections 2 to 4) right in German and in English? "
+                        "With “change”, write the terms you want, e.g. “old term → new term”.")}</p>'
                 f'{feedback("begriffe", "Begriffe Deutsch / Englisch", "Terms German / English")}</section>')
 
     # answer C

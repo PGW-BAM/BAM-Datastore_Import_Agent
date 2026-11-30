@@ -83,6 +83,19 @@ def test_prd_page_a_and_markdown_versions(tmp_path):
     assert "(empfohlen / recommended)" in (tmp_path / "struktur.md").read_text(encoding="utf-8")
 
 
+def test_the_request_page_lists_every_warning_and_asks_about_terms_apart_from_the_check(tmp_path):
+    out = tmp_path / "antrag.html"
+    assert rr.main(["fb72_welded_fatigue", "antrag", "--out", str(out)]) == 0
+    html = out.read_text(encoding="utf-8")
+    check = html.split("Automatische Prüfung")[1].split("</section>")[0]
+    terms = html.split("Begriffe in beiden Sprachen")[1].split("</section>")[0]
+    assert 'class="fb"' not in check and 'data-item="begriffe"' in terms       # the check is information only
+    m = rr.Model(ROOT, "fb72_welded_fatigue")
+    texts = ((m.request or {}).get("checker") or {}).get("warning_texts", [])
+    for w in texts:                                                           # every warning is there to read
+        assert rr.E(w) in check, w
+
+
 def test_markdown_reader():
     blocks = rr.md_blocks("Text **fett**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- x\n- y\n\n1. eins\n   weiter\n")
     assert [b[0] for b in blocks] == ["p", "table", "ul", "ol"]
