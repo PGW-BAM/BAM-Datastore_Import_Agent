@@ -601,16 +601,24 @@ def scrub_environment() -> None:
         os.environ.pop(key, None)
 
 
-def _preload() -> None:
-    """Load pybis (and with it numpy and pandas) before the reader thread starts.
+def _private_input():
+    """The input pipe of the server as a stream only this process reads; the standard input becomes NUL.
 
-    On Windows a DLL whose runtime looks at the standard handles while it loads waits for a read of stdin that another
-    thread has begun: the pipe is opened for synchronous I/O. The server writes only after an answer, so the sign-in
-    (the first import of pybis) waited for ever and the run stood at "arbeitet". Loaded here, nothing reads stdin yet."""
-    try:
-        import pybis  # noqa: F401
-    except Exception:  # noqa: BLE001 - without pybis the sign-in says so itself
-        pass
+    Windows: the pipe is opened for synchronous I/O, and while the reader thread waits in a read of it, everything else
+    that touches the same pipe waits for that read, and the server writes only after an answer. That was: a DLL whose
+    runtime looks at the standard handles while it loads (numpy at the sign-in: the run stood at "arbeitet"), and every
+    child that inherits the standard handles (the search of the file tools: each call ran into its time limit). The
+    copy is not inherited, and the standard handles name NUL."""
+    private = os.dup(0)                              # not inheritable
+    nul = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nul, 0)
+    os.close(nul)
+    if sys.platform == "win32":                      # a GUI program (pythonw) does not update the handle with dup2
+        import ctypes
+        import msvcrt
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))      # STD_INPUT_HANDLE
+    sys.stdin = open(os.devnull, encoding="utf-8")
+    return os.fdopen(private, "rb")
 
 
 def main(argv=None) -> int:
@@ -638,8 +646,7 @@ def main(argv=None) -> int:
         emit({"type": "hello", "project": a.name, "pid": os.getpid()})
     except Cancelled:
         return 130                      # the server is gone already
-    _preload()
-    reader = _Input(sys.stdin.buffer)
+    reader = _Input(_private_input())
     emit.reader = reader
     code, text = 70, ""
     try:

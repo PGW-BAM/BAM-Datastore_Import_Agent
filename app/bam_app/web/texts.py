@@ -357,7 +357,7 @@ TEXTS: dict[str, str] = {
     "neues.code_help": "Großbuchstaben, Ziffern und Unterstrich, zum Beispiel AG_NANO.",
     "neues.inventory": "Inventar-Projekte (freiwillig)",
     "neues.inventory_help": "Wo die Geräte und Chemikalien Ihres Fachbereichs liegen, ein Eintrag je Zeile, zum Beispiel "
-                            "/BAM_EQUIPMENT/7_2_EQUIPMENT_OPEN.",
+                            "/BAM_EQUIPMENT/7.2_EQUIPMENT_OPEN, genau wie der Pfad in openBIS.",
     "neues.required": "Bitte ausfüllen.",
     "neues.write_failed": "Der Projektordner ließ sich nicht anlegen. Haben Sie Schreibrechte im Arbeitsordner?",
     "neues.create": "Projekt anlegen",

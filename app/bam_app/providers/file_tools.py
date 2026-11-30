@@ -13,11 +13,12 @@ So they hold the boundary themselves:
 
 from __future__ import annotations
 
-import multiprocessing
-import multiprocessing.connection
+import json
 import os
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -207,33 +208,38 @@ def _lies(task: Task, pfad: str, ab: int = 1, zeilen: int = READ_LINES, spalte: 
     return "\n".join(rows + [f"(Zeilen {ab} bis {end} von {len(lines)})"] + ([CAP_NOTE] if cut else []))
 
 
-def _search(pattern: str, paths: list[str], root: str, limits: tuple[int, int], conn) -> None:
-    """Runs in a child process (started with "spawn", so this must be importable): a pattern that backtracks
-    for minutes holds the GIL and cannot be interrupted in the process of the app, but a child can be killed.
-    Sends (hit lines, whether the hit limit was reached)."""
+def _find(pattern: str, paths: list[str], root: str, limits: tuple[int, int]) -> tuple[list[str], bool]:
+    """The hit lines, and whether the hit limit was reached. Runs in the child of _suche."""
     max_hits, line_chars = limits
     hits: list[str] = []
-    reached = False
-    try:
-        rx = re.compile(pattern)
-        for name in paths:
-            path = Path(name)
-            try:
-                lines = _lines(path) or []
-            except OSError:
-                continue
-            for n, line in enumerate(lines, 1):
-                if rx.search(line):
-                    shown = line[:line_chars] + (" … (gekürzt)" if len(line) > line_chars else "")
-                    hits.append(f"{path.relative_to(root).as_posix()}:{n}: {shown}")
-                    if len(hits) == max_hits:
-                        reached = True
-                        break
-            if reached:
-                break
-        conn.send((hits, reached))
-    finally:
-        conn.close()
+    rx = re.compile(pattern)
+    for name in paths:
+        path = Path(name)
+        try:
+            lines = _lines(path) or []
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            if rx.search(line):
+                shown = line[:line_chars] + (" … (gekürzt)" if len(line) > line_chars else "")
+                hits.append(f"{path.relative_to(root).as_posix()}:{n}: {shown}")
+                if len(hits) == max_hits:
+                    return hits, True
+    return hits, False
+
+
+def _search_child() -> None:
+    """The child: the search as JSON on its input, the result as JSON on its output."""
+    pattern, paths, root, limits = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    sys.stdout.buffer.write(json.dumps(_find(pattern, paths, root, tuple(limits))).encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+# A pattern that backtracks for minutes holds the GIL and cannot be interrupted in the process of the app, but a child
+# can be killed. A plain child that loads only this module: a "spawn" child of multiprocessing loads the main module
+# again, which is the whole app in the web worker (20 s on a machine with a virus scanner, longer than the time limit).
+_CHILD = "import sys; sys.path.insert(0, sys.argv[1]); from bam_app.providers.file_tools import _search_child; _search_child()"
+_PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
 
 
 def _suche(task: Task, muster: str, pfad: str = "in") -> str:
@@ -250,34 +256,32 @@ def _suche(task: Task, muster: str, pfad: str = "in") -> str:
         paths = _files(start)
     else:
         raise ToolError(f"„{pfad}“ gibt es nicht.")
-    ctx = multiprocessing.get_context("spawn")
-    mine, theirs = ctx.Pipe(duplex=False)
-    child = ctx.Process(target=_search, args=(muster, [str(p) for p in paths], str(root), (MAX_HITS, LINE_CHARS), theirs),
-                        daemon=True)
-    result, job = None, None
+    request = json.dumps([muster, [str(p) for p in paths], str(root), [MAX_HITS, LINE_CHARS]]).encode("utf-8")
+    child = subprocess.Popen([sys.executable, "-I", "-X", "utf8", "-c", _CHILD, _PACKAGE_ROOT], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    job, result, late = None, None, False
     try:
-        child.start()
         job = kill_with_me(child)      # Windows: the child ends with the app, also when the app is killed hard
-        theirs.close()               # so that the end of the child shows as end of file
         try:
-            # wait for the answer or for the end of the child, whichever comes first (a child that dies at its
-            # start must not make the model wait the whole time)
-            multiprocessing.connection.wait([mine, child.sentinel], SEARCH_SECONDS)
-            if mine.poll(0.5):
-                result = mine.recv()
-        except (EOFError, OSError):
+            out, _ = child.communicate(request, timeout=SEARCH_SECONDS)
+            if child.returncode == 0:
+                result = json.loads(out.decode("utf-8"))
+        except subprocess.TimeoutExpired:
+            late = True
+        except (OSError, ValueError):
             result = None
-        if result is None and child.is_alive():
-            raise ToolError("Die Suche dauert zu lange. Bitte ein einfacheres Muster verwenden "
-                            "(keine verschachtelten Wiederholungen).")
     finally:
-        mine.close()
-        theirs.close()
-        if child.is_alive():
+        if child.poll() is None:
             child.kill()
-        if child.pid is not None:
-            child.join()
+        try:
+            child.communicate(timeout=10)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
         close_job(job)
+    if late:
+        raise ToolError("Die Suche dauert zu lange. Bitte ein einfacheres Muster verwenden "
+                        "(keine verschachtelten Wiederholungen).")
     if result is None:
         raise ToolError("Die Suche ist fehlgeschlagen.")
     hits, reached = result

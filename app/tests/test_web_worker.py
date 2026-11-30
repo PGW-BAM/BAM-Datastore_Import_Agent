@@ -549,6 +549,37 @@ def test_the_real_worker_answers_a_sign_in_while_it_reads_its_input(root, tmp_pa
         p.proc.stderr.close()
 
 
+def test_the_search_of_the_file_tools_works_while_the_worker_reads_its_input(tmp_path):
+    """The search runs in a child process. A child that inherited the stdin pipe on which the reader waits did not
+    start: every search of an API model ran into its time limit, and the task ended after 15 rounds without a file."""
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "inventory.json").write_text('{"code": "TESTING_MACHINE"}\n', encoding="utf-8")
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(
+        "import json, sys, threading, time\n"
+        f"sys.path.insert(0, {str(APP)!r})\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "from bam_app.providers import file_tools\n"
+        "from bam_app.web import worker\n"
+        "if __name__ == '__main__':\n"
+        "    stream = worker._private_input()\n"
+        "    threading.Thread(target=stream.readline, daemon=True).start()\n"
+        "    time.sleep(0.5)\n"
+        f"    task = SimpleNamespace(workdir=Path({str(tmp_path)!r}))\n"
+        "    text, error = file_tools.execute(task, 'suche', {'muster': 'TESTING_MACHINE'})\n"
+        "    print(json.dumps([text, error]), flush=True)\n", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-X", "utf8", str(wrapper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=environment(tmp_path))
+    try:
+        text, error = json.loads(p.stdout.readline())      # the pipe stays open: the reader waits the whole time
+        assert not error and "TESTING_MACHINE" in text, text
+    finally:
+        p.kill()
+        p.stdin.close()
+        p.stderr.close()
+
+
 def test_the_real_worker_refuses_a_project_that_does_not_exist(root, tmp_path):
     p = Process(["-m", "bam_app.web.worker", "--workspace", str(root), "--replay", str(tmp_path), "--offline", "gibt_es_nicht"],
                 environment(tmp_path))

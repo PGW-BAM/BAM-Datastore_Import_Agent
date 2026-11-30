@@ -225,6 +225,15 @@ def design(d: RunDirs) -> Errors:
         items = data.get(key, [])
         if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
             return [f"design.json: {key} muss eine Liste von Objekten sein"]
+    cfg = _cfg(d)
+    layout = data.get("layout") if isinstance(data.get("layout"), dict) else {}
+    space = f"/{cfg['space']}".upper()
+    for label, want in (("layout.space", space), ("layout.project", f"{space}/{cfg['project']}".upper())):
+        if str(layout.get(label.split(".")[1]) or "").upper() != want:     # a model took the space of the example
+            errors.append(f"design.json: „{label}“ muss „{want}“ sein (aus project.yaml), dort steht "
+                          f"„{layout.get(label.split('.')[1])}“. Bitte auch die Skizze in design.md anpassen.")
+    if errors:
+        return errors
     root, name = _scratch(d, ("design.json",))
     return backend.check_project(root, name, ("design",), ("design",))[0]
 

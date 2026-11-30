@@ -5,6 +5,7 @@ Sie entwerfen, wie der Ablauf in openBIS abgebildet wird. Jeder Wert, jede Datei
 3. Schreiben Sie out/design.json nach in/design.schema.json. Ein vollständiges Beispiel aus einem anderen Fachgebiet: in/beispiel/design.json.
    - `variants`: zwei bis vier Möglichkeiten, denselben Ablauf abzubilden, genau eine mit `"recommended": true`. Je Variante Name und Kurzbeschreibung in beiden Sprachen, die verwendeten Muster, Form, Kennzahlen, Vor- und Nachteile. Widerspricht eine Variante dem PRD, steht das bei den Nachteilen.
    - `variant`: die ausgearbeitete Variante, zuerst die empfohlene.
+   - `layout.space` und `layout.project` genau aus in/project.yaml: `"/<space>"` und `"/<space>/<project>"`. Das Beispiel hat einen anderen Space.
    - Hauptobjekt zuerst in `layout.per_specimen`, mit `name_de` und `name_en`.
    - Schritt-Objekte nur, wo Gerät, Zeitraum, Person und Dateien zusammengehören. Mehrere Ablaufschritte am selben Arbeitsplatz: ein Objekt mit je einer Sektion.
    - Feld „Next step“ am Hauptobjekt und ein Ablaufplan-Objekt vom Typ `GENERAL_PROTOCOL`.

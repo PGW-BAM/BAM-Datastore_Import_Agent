@@ -49,6 +49,16 @@ def test_design_from_the_fixture(d):
     assert validators.design(d) == []
 
 
+def test_a_design_with_another_space_than_the_project_is_sent_back(d):
+    """A model took a space it made up (/SCHWEISSTECHNIK): checkpoint B would have shown it."""
+    data = json.loads((d.pdir / "design.json").read_text(encoding="utf-8"))
+    data["layout"]["space"], data["layout"]["project"] = "/SCHWEISSTECHNIK", "/SCHWEISSTECHNIK/AG_NANO"
+    (d.out / "design.json").write_text(json.dumps(data), encoding="utf-8")
+    (d.out / "design.md").write_text("x", encoding="utf-8")
+    errors = validators.design(d)
+    assert len(errors) == 2 and all("project.yaml" in e and "/TEST_SPACE" in e for e in errors)
+
+
 def test_design_without_recommendation(d):
     data = json.loads((d.pdir / "design.json").read_text(encoding="utf-8"))
     for v in data["variants"]:

@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backend, openbis, settings, sizing, standard, tasks, tiers, validators
+from . import backend, inventar, openbis, settings, sizing, standard, tasks, tiers, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
@@ -406,6 +406,26 @@ def _inventory_ok(prj: dict) -> bool:
     return fresh and {p.upper() for p in inv.get("read_projects", [])} == set(prj["read_projects"])
 
 
+def _digest(f: Flow, prj: dict) -> Stop | None:
+    """inventar_kurz.md from the export and the catalog. An inventory project that the instance does not have is an
+    error here: openBIS answers it with nothing, and the structure would be designed without any device."""
+    inv = _read(prj["inventory"])
+    cfg = prj["cfg"]
+    own = f"/{cfg['space']}/{cfg['project']}".upper()
+    gone = [p for p in inventar.missing_projects(inv) if p.upper() != own]
+    if gone:
+        rows = []
+        for p in gone:
+            near = inventar.similar_projects(p, inv)
+            rows.append(f"- {p}" + (f": gemeint vielleicht {' oder '.join(near)}?" if near else ""))
+        return Stop("fehler", "Diese Inventar-Projekte gibt es auf der Instanz nicht:\n" + "\n".join(rows)
+                    + f"\nBitte unter inventory_projects in {f.ctx.pdir / 'project.yaml'} korrigieren und dann "
+                      "weiterarbeiten (die App liest die Instanz dann neu).")
+    catalog = _read(f.ctx.ws.root / "generated" / "catalog.json")
+    (f.ctx.pdir / "inventar_kurz.md").write_text(inventar.digest(inv, catalog, own), encoding="utf-8")
+    return None
+
+
 def _s3(f: Flow) -> Stop | None:
     s = f.ctx.state
     if _done(s, 3):
@@ -424,6 +444,9 @@ def _s3(f: Flow) -> Stop | None:
             return res
         if res[0] != 0:
             return Stop("fehler", res[1])
+    stop = _digest(f, prj)
+    if stop:
+        return stop
     stop = _task(f, "inventar_auswertung")
     if stop:
         return stop
