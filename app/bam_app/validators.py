@@ -155,6 +155,10 @@ def prd(d: RunDirs) -> Errors:
         errors += [f"prd.md: Platzhalter {p} ist noch nicht ersetzt" for p in ("<Titel>", "<Fachbereich>", "<Datum>") if p in text]
         if not re.search(FILLED_ROW, text):
             errors.append("prd.md: Abschnitt 3 braucht die Ablauftabelle mit mindestens einer ausgefüllten Zeile „| 01 | Schritt | …“")
+        principles = re.search(r"(?ms)^##\s*2\.[^\n]*\n(.*?)(?=^##\s|\Z)", text)
+        absent = [f"P{n}" for n in range(1, 9) if not principles or not re.search(rf"(?m)^\|\s*P{n}\s*\|", principles.group(1))]
+        if absent:
+            errors.append(f"prd.md: Abschnitt 2 braucht die Tabelle aus in/prinzipien.md; es fehlt {', '.join(absent)}")
     if ablauf is not None and not re.search(FILLED_ROW, ablauf):
         errors.append("ablauf.md: die Tabelle braucht mindestens eine ausgefüllte Zeile „| 01 | Schritt | …“")
     return errors

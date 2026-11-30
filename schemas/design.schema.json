@@ -269,6 +269,14 @@
        "source": {
         "type": "string",
         "description": "'main <PROPERTY>' (or 'specimen <PROPERTY>') for the main object, '<ENDING> <PROPERTY>' for another object per main object (ENDING = end of its code_pattern, e.g. TEST for S1-01-TEST)"
+       },
+       "examples": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+         "type": "string"
+        },
+        "description": "Optional: up to three fictitious values of this column, one per example row, shown on the review page before structure.json exists"
        }
       }
      }

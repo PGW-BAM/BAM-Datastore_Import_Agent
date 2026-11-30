@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -52,10 +53,19 @@ def test_findings(d):
     assert validators.findings(d)
 
 
+TABLE = (Path(validators.__file__).parent / "prompts" / "prinzipien.md").read_text(encoding="utf-8")
+
+
 def test_prd_from_the_fixture(d):
-    (d.out / "prd.md").write_text((d.pdir / "prd.md").read_text(encoding="utf-8"), encoding="utf-8")
+    text = (d.pdir / "prd.md").read_text(encoding="utf-8")
     write(d, "ablauf.md", "# Ablauf\n\n| Nr. | Schritt | Was |\n|---|---|---|\n| 01 | Einwaage / Weighing | wiegen |\n")
+    write(d, "prd.md", text)
+    assert validators.prd(d) == ["prd.md: Abschnitt 2 braucht die Tabelle aus in/prinzipien.md; es fehlt "
+                                 "P1, P2, P3, P4, P5, P6, P7, P8"]
+    write(d, "prd.md", text.replace("Strukturprinzipien\n", f"Strukturprinzipien\n\n{TABLE}\n", 1))
     assert validators.prd(d) == []
+    write(d, "prd.md", text.replace("Strukturprinzipien\n", f"Strukturprinzipien\n\n{TABLE.replace('| P5 |', '| X |')}\n", 1))
+    assert validators.prd(d) == ["prd.md: Abschnitt 2 braucht die Tabelle aus in/prinzipien.md; es fehlt P5"]
     write(d, "prd.md", "# PRD: <Titel> (<Fachbereich>)\n\n## 1. Ziel\n")
     errors = validators.prd(d)
     assert any("Abschnitt 3" in e for e in errors) and any("<Titel>" in e for e in errors)
@@ -111,7 +121,7 @@ def test_unfinished_round_needs_a_question(d):
 
 
 def test_empty_template_row_does_not_count_as_a_workflow(d):
-    body = "\n".join(f"## {n}. Abschnitt\n\nText\n" for n in range(1, 10))
+    body = "\n".join(f"## {n}. Abschnitt\n\n{TABLE if n == 2 else 'Text'}\n" for n in range(1, 10))
     write(d, "prd.md", "# PRD: Test (FB 0.0)\n\n" + body + "\n| Nr. | Schritt |\n|---|---|\n| 01 | | | | |\n")
     write(d, "ablauf.md", "| Nr. | Schritt |\n|---|---|\n| 01 | | | |\n")
     problems = validators.prd(d)

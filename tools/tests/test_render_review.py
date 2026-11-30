@@ -23,6 +23,22 @@ def test_struktur_page_renders_fb72(tmp_path):
     assert html.count('class="fb"') == 7  # build-up, steps, 2 forms, table, lists, terms
 
 
+def test_before_step_8_the_series_table_shows_the_examples_of_the_design():
+    m = rr.Model(ROOT, "fb72_welded_fatigue")
+    m.structure = {}
+    cols = m.design["layout"]["series_table"]
+    html = rr.view_struktur(m)
+    assert "nur zur Information" in html and "structure.json (fiktiv)" not in html
+    assert 'data-item="tabelle"' not in html and not rr.series_values_shown(m)     # nothing to see, nothing to confirm
+    cols[0]["examples"] = ["S1-01", "S1-02", "S1-03"]
+    cols[1]["examples"] = ["Bruch <b>"]
+    html = rr.view_struktur(m)
+    assert "erfundene Beispiele aus dem Entwurf" in html and "S1-03" in html and "Bruch &lt;b&gt;" in html
+    assert 'data-item="tabelle"' in html and rr.series_values_shown(m)
+    table = html.split("So sieht die Serientabelle aus")[1].split("</table>")[0]
+    assert table.count("<tr>") == 4          # the head and three example rows
+
+
 def test_fragment_has_no_document_wrapper(tmp_path):
     out = tmp_path / "f.html"
     rr.main(["fb72_welded_fatigue", "struktur", "--fragment", "--out", str(out)])

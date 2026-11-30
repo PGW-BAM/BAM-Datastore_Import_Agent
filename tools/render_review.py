@@ -327,6 +327,15 @@ def object_card(m: Model, ot: dict, role_kind: str) -> str:
             f'{"".join(parts)}{more}</article>')
 
 
+def series_values_shown(m) -> bool:
+    """Whether the series table of checkpoint B shows values: example objects of structure.json, or examples of the
+    design. Without values it is shown for information only and asks for no verdict."""
+    main = ((m.design.get("layout") or {}).get("per_specimen") or [{}])[0].get("type")
+    objects = (m.structure or {}).get("objects", [])
+    return (any(o.get("type") == main for o in objects) if main else False) or any(
+        isinstance(c.get("examples"), list) and c["examples"] for c in (m.design.get("layout") or {}).get("series_table", []))
+
+
 def feedback(item_id: str, label_de: str, label_en: str) -> str:
     return (f'<div class="fb" data-item="{E(item_id)}" data-label-de="{E(label_de)}" data-label-en="{E(label_en)}">'
             f'<span class="fb-q">{te(label_de, label_en)}:</span>'
@@ -612,12 +621,25 @@ def view_struktur(m: Model) -> str:
     head = "".join(f"<th>{m._note(Name(de(c['column'])[1] if '//' in c['column'] else '', de(c['column'])[0]), 'c:' + c['column']).html('th')}</th>"
                    for c in cols_)
     rows_ = "".join("<tr>" + "".join(f"<td>{E(cell(c['source'], sp))}</td>" for c in cols_) + "</tr>" for sp in specimens)
-    if not specimens:
-        rows_ = (f'<tr><td colspan="{max(len(cols_), 1)}">{t("Beispielzeilen folgen, sobald structure.json mit Beispielobjekten steht (Schritt 8).", "Example rows follow once structure.json with example objects exists (step 8).")}</td></tr>')
+    drafted = max((len(c.get("examples") or []) for c in cols_ if isinstance(c.get("examples"), list)), default=0)
+    if specimens:
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind Beispieldaten aus structure.json (fiktiv).",
+                  "This is the table you see when you open a series. The values are example data from structure.json (fictitious).")
+    elif drafted:       # before step 8: the example values the structure design gives per column
+        rows_ = "".join("<tr>" + "".join(
+            f"<td>{E(str(c['examples'][i]) if isinstance(c.get('examples'), list) and i < len(c['examples']) else '–')}</td>"
+            for c in cols_) + "</tr>" for i in range(drafted))
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind erfundene Beispiele aus dem Entwurf; "
+                  "sie zeigen nur, wie die Spalten gefüllt aussehen.",
+                  "This is the table you see when you open a series. The values are made-up examples from the design; "
+                  "they only show what the filled columns look like.")
+    else:
+        rows_ = (f'<tr><td colspan="{max(len(cols_), 1)}">{t("Noch keine Beispielwerte. Die Spalten stehen hier nur zur Information; ohne Werte wird hierzu nichts abgefragt.", "No example values yet. The columns are shown for information only; without values nothing is asked here.")}</td></tr>')
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht: eine Zeile je Hauptobjekt, diese Spalten.",
+                  "This is the table you see when you open a series: one row per main object, these columns.")
     body.append(f"""<section aria-labelledby="h4s">{section_head("5", "h4s", "So sieht die Serientabelle aus", "What the series table looks like")}
-<p>{t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind Beispieldaten aus structure.json (fiktiv).",
-      "This is the table you see when you open a series. The values are example data from structure.json (fictitious).")}</p>
-<div class="tbl"><table><thead><tr>{head}</tr></thead><tbody>{rows_}</tbody></table></div>{feedback("tabelle", "Serientabelle", "Series table")}</section>""")
+<p>{intro}</p>
+<div class="tbl"><table><thead><tr>{head}</tr></thead><tbody>{rows_}</tbody></table></div>{feedback("tabelle", "Serientabelle", "Series table") if specimens or drafted else ""}</section>""")
 
     # 6 vocabularies
     vcards = []
@@ -1269,7 +1291,8 @@ def md_struktur(m: Model) -> str:
                  + " · ".join(("**" + m.term_name(code, x["code"]).text + "**") if x["code"] in new else m.term_name(code, x["code"]).text
                               for x in v["terms"]))
     L.append("")
-    L += md_answer("B", ["Variante", "Aufbau", "Zuordnung der Schritte", "Felder je Objekt", "Serientabelle", "Auswahllisten", "Begriffe"],
+    table = ["Serientabelle"] if series_values_shown(m) else []
+    L += md_answer("B", ["Variante", "Aufbau", "Zuordnung der Schritte", "Felder je Objekt", *table, "Auswahllisten", "Begriffe"],
                    f" (Variante {rec['id'] if rec else ''})" if vs else "")
     return "\n".join(L)
 

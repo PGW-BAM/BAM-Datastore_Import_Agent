@@ -78,7 +78,7 @@ def test_other_agents_design_renders(tmp_path):
     assert rr.main(["demo", "struktur", "--repo", str(repo), "--out", str(out)]) == 0
     html = out.read_text(encoding="utf-8")
     for part in ("Klebprobe", "Adhesive joint specimen", "Klebelänge [mm]", "Messdaten", "Klebung vermessen",
-                 "Adhäsionsbruch", "Beispielzeilen folgen", "Name",  # "Name" comes from the parent type in the catalog
+                 "Adhäsionsbruch", "nur zur Information", "Name",  # "Name" comes from the parent type in the catalog
                  "Zugversuche an Klebverbindungen", "Tensile tests on adhesive joints", "FB 5.1",  # heading from project.yaml
                  "Alles an der Probe / Everything on the specimen", "(empfohlen)", "(recommended)", 'data-shown="A"'):
         assert part in html, part
