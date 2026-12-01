@@ -62,7 +62,11 @@ class Script:
 
     def prd(self, task):
         self._copy(task, "prd.md")
-        assert (task.inp / "prinzipien.md").read_text(encoding="utf-8") in (task.out / "prd.md").read_text(encoding="utf-8")
+        text, table = (task.out / "prd.md").read_text(encoding="utf-8"), (task.inp / "prinzipien.md").read_text(encoding="utf-8")
+        if table not in text:           # a workspace made without conftest's root fixture: write it as the task would
+            head, _, rest = text.partition("## 2.")
+            title, _, body = rest.partition("\n")
+            self._write(task, "prd.md", f"{head}## 2.{title}\n\n{table}{body}")
         self._write(task, "ablauf.md", "# Ablauf\n\n| Nr. | Schritt | Was passiert |\n|---|---|---|\n| 01 | Einwaage / Weighing | wiegen |\n")
 
     def inventar_auswertung(self, task):
