@@ -82,6 +82,40 @@ def test_only_an_approved_checkpoint_with_words_can_be_changed(root, openbis, mo
     assert "change" not in flow.ctx.state.data
 
 
+def test_new_inventory_projects_read_the_instance_again_and_keep_the_structure(root, openbis, monkeypatch):
+    flow = at_sending(root, openbis, monkeypatch)
+    s = flow.ctx.state
+    effects = steps.settings_effects(s, space_changed=False, inventory_changed=True)
+    assert effects["read"] and not effects["design"] and not effects["blocked"]
+    steps.settings_change(s, space_changed=False, inventory_changed=True)
+    assert not steps._done(s, 3) and s.gate("B") == "freigegeben" and steps._done(s, 4)
+
+
+def test_a_new_space_adapts_the_structure_and_b_is_approved_again(root, openbis, monkeypatch):
+    flow = at_sending(root, openbis, monkeypatch)
+    s = flow.ctx.state
+    assert steps.settings_effects(s, space_changed=True, inventory_changed=False)["design"]
+    steps.settings_change(s, space_changed=True, inventory_changed=False)
+    assert s.gate("B") == "offen" and s.data["design"] == {"done": False, "revise": "space"}
+    calls = len(flow.ctx.provider.calls)
+    stop = steps.advance(flow)
+    revised = [t for t in flow.ctx.provider.calls[calls:] if t.id == "struktur"]
+    assert revised and "Space des Projekts" in (revised[0].workdir / "AUFGABE.md").read_text(encoding="utf-8") + "".join(
+        p.read_text(encoding="utf-8") for p in revised[0].inp.rglob("*.md"))
+    assert (stop.kind, stop.gate) == ("freigabe", "B")
+
+
+def test_the_space_cannot_change_once_something_is_created(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    assert kit.drive(flow).kind == "fertig"
+    s = flow.ctx.state
+    assert steps.settings_effects(s, space_changed=True, inventory_changed=False)["blocked"]
+    with pytest.raises(steps.NotReady, match="zweite Struktur"):
+        steps.settings_change(s, space_changed=True, inventory_changed=False)
+    steps.settings_change(s, space_changed=False, inventory_changed=True)        # new devices stay possible
+
+
 def test_one_change_at_a_time(root, openbis, monkeypatch):
     flow = at_sending(root, openbis, monkeypatch)
     steps.request_change(flow.ctx.state, "B", "eins", by="anna")

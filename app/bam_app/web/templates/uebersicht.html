@@ -18,6 +18,16 @@
     (t("overview.inventory"), inventory | join(", ") if inventory else "–"),
     (t("overview.standard"), cfg.get("bam_masterdata") or "–"),
   ], t("overview.project")) }}
+{{ ui.notizen(notes) }}
+{% call ui.mehr(t("settings.open"), offen=settings_open, id="einstellungen") %}
+  <p class="hinweis">{{ t("settings.text") }}</p>
+  <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/einstellungen/pruefen') }}">
+    {{ ui.csrf_field() }}
+    {{ ui.feld("space", t("settings.space"), value=values.get("space", ""), hilfe=t("settings.space_help")) }}
+    {{ ui.textfeld("inventar", t("settings.inventory"), value=values.get("inventar", ""), hilfe=t("settings.inventory_help"), rows=3) }}
+    <div class="aktionen">{{ ui.knopf(t("look.change_check"), "leise") }}</div>
+  </form>
+{% endcall %}
 
 {{ ui.gruppe(t("overview.checkpoints"), id="ue-pruefpunkte") }}
 <div class="tabelle"><table>

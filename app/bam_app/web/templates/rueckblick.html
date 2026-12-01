@@ -26,6 +26,19 @@
   {% else %}
   {{ ui.notiz("hinweis", text=t("look.no_page")) }}
   {% endif %}
+  {% if answers %}
+  {{ ui.gruppe(t("look.answers_title"), id="antworten") }}
+  <p class="hinweis">{{ t("look.answers_text") }}</p>
+  {% for r in answers %}
+  {% call ui.mehr(t("look.answers_round", round=r.round, topic=r.topic)) %}
+    <dl class="antworten">{% for item in r["items"] %}
+      <dt>{{ item.q }}</dt>
+      <dd>{% if item.a %}{{ item.a }}{% else %}<span class="hinweis">{{ t("look.fix_open") }}</span>{% endif %}
+        {% if not pending %}<a class="antwort-korrigieren" href="{{ url('/projekt/' ~ name ~ '/rueckblick/A') }}?korrektur={{ item.key }}#aendern">{{ t("look.fix") }}</a>{% endif %}</dd>
+    {% endfor %}</dl>
+  {% endcall %}
+  {% endfor %}
+  {% endif %}
   {% if not pending %}
   {% call ui.mehr(t("look.change_open"), offen=values.get("aenderung"), id="aendern") %}
     <p class="hinweis">{{ t("look.change_text") }}</p>

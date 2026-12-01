@@ -81,6 +81,43 @@ def _not_here(request: Request, name: str, gate: str):
     return redirect(request, f"/projekt/{name}")
 
 
+ROUND = re.compile(r"^## (?:Runde|Round) (\d+): (.*?)(?: \(\d{4}-\d{2}-\d{2}\))?\s*$")
+OPEN_ANSWERS = ("", "offen", "open")
+
+
+def _answers(pdir) -> list[dict]:
+    """The rounds of interview.md as the app wrote them (steps.answer_round): question, answer, source."""
+    try:
+        text = (pdir / "interview.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    rounds, current = [], None
+    for line in text.splitlines():
+        m = ROUND.match(line)
+        if line.startswith("## "):
+            current = {"round": int(m.group(1)), "topic": m.group(2).strip(), "items": []} if m else None
+            if current:
+                rounds.append(current)
+            continue
+        if current is None or not line.startswith("| "):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 3 or cells[0] in ("Frage", "Question", "") or set(cells[0]) <= set("-"):
+            continue
+        answer = "" if cells[1].lower() in OPEN_ANSWERS else cells[1]
+        current["items"].append({"key": f"{current['round']}.{len(current['items']) + 1}", "q": cells[0], "a": answer})
+    return [r for r in rounds if r["items"]]
+
+
+def _prefill(answers: list[dict], key: str) -> str:
+    """The change text for "korrigieren": which answer, what it was; the person writes what is right."""
+    for r in answers:
+        for item in r["items"]:
+            if item["key"] == key:
+                return t("look.fix_prefill", q=item["q"], a=item["a"] or t("look.fix_open"), round=r["round"])
+    return ""
+
+
 @router.get("/projekt/{name}/rueckblick/{gate}")
 def look(name: str, gate: str, request: Request):
     ws = project_or_404(request, name)
@@ -92,11 +129,15 @@ def look(name: str, gate: str, request: Request):
     values: dict = {}
     for n in notes:
         values.update(n.values)
+    answers = _answers(ws.project_dir(name)) if gate == "A" else []
+    fix = request.query_params.get("korrektur", "")
+    if fix and not values.get("aenderung"):
+        values["aenderung"] = _prefill(answers, fix)
     project, division = _title(ws, name)
     pending = state.data.get("change") if isinstance(state.data.get("change"), dict) else None
     return render(request, "rueckblick.html", project=project, division=division, name=name, gate=gate, mode="look",
                   approval=_approval(state, gate), frame_src=_look_frame(request, ws, name, gate),
-                  notes=notes, values=values, stand=_stamp(state, gate), pending=pending)
+                  notes=notes, values=values, stand=_stamp(state, gate), pending=pending, answers=answers)
 
 
 @router.post("/projekt/{name}/rueckblick/{gate}/pruefen")
@@ -116,7 +157,7 @@ async def check(name: str, gate: str, request: Request):
     project, division = _title(ws, name)
     return render(request, "rueckblick.html", project=project, division=division, name=name, gate=gate, mode="confirm",
                   approval=_approval(state, gate), frame_src="", notes=[], values={"aenderung": text},
-                  stand=_stamp(state, gate), effects=_effects(state, gate), pending=None)
+                  stand=_stamp(state, gate), effects=_effects(state, gate), pending=None, answers=[])
 
 
 @router.post("/projekt/{name}/rueckblick/{gate}/aendern")
@@ -162,6 +203,110 @@ async def change(name: str, gate: str, request: Request):
         flash.put(request, "look_noted", "hinweis", [t("look.noted_start")])
         return redirect(request, f"/projekt/{name}")
     flash.put(request, "look_noted", "erfolg", [t("look.noted", gate=gate)])
+    return redirect(request, f"/projekt/{name}")
+
+
+# --- the settings: space and inventory projects -----------------------------------------------------------------------
+
+def _settings_stamp(ws, name: str) -> str:
+    try:
+        raw = (ws.project_dir(name) / "project.yaml").read_bytes()
+    except OSError:
+        raw = b""
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _settings_fields(fields: dict) -> tuple[str, list[str], dict]:
+    space = fields.get("space", "")[:200]
+    lines = fields.get("inventar", "")[:5_000]
+    return space, [x for x in lines.splitlines() if x.strip()], {"space": space, "inventar": lines}
+
+
+def _differs(old: dict, new: dict) -> tuple[bool, bool]:
+    space = _str(old.get("space")).upper() != new["space"]
+    inventory = [_str(p).rstrip("/").upper() for p in (old.get("inventory_projects") or [])] != new["inventory_projects"]
+    return space, inventory
+
+
+@router.post("/projekt/{name}/einstellungen/pruefen")
+async def settings_check(name: str, request: Request):
+    """The confirmation of new settings: what they set going. Nothing is written."""
+    from .. import steps
+    ws = project_or_404(request, name)
+    fields = await form(request)
+    space, inventory, keep = _settings_fields(fields)
+
+    def back(code: str, kind: str, sentences):
+        flash.put(request, code, kind, sentences, values=keep)
+        return redirect(request, f"/projekt/{name}/uebersicht#einstellungen")
+
+    try:
+        old, new, problems = ws.settings_candidate(name, space, inventory)
+    except (OSError, ValueError) as e:
+        return back("settings_refused", "fehler", [str(e)])
+    if problems:
+        return back("settings_refused", "fehler", problems)
+    space_changed, inventory_changed = _differs(old, new)
+    if not (space_changed or inventory_changed):
+        return back("settings_same", "hinweis", [t("settings.same")])
+    state, _ = load_state(ws, name)
+    effects = steps.settings_effects(state or State.new(ws.project_dir(name)), space_changed, inventory_changed)
+    if effects["blocked"]:
+        return back("settings_refused", "fehler", [t("settings.blocked")])
+    project, division = _title(ws, name)
+    return render(request, "einstellungen.html", project=project, division=division, name=name, old=old, new=new,
+                  space_changed=space_changed, inventory_changed=inventory_changed, effects=effects,
+                  later=[t(f"muster.cp{g}") for g in effects["later"]], values=keep, stand=_settings_stamp(ws, name))
+
+
+@router.post("/projekt/{name}/einstellungen/aendern")
+async def settings_change(name: str, request: Request):
+    """The confirmed settings: project.yaml and the state under the project lock; then the run starts."""
+    from .. import steps
+    ws = project_or_404(request, name)
+    fields = await form(request)
+    space, inventory, keep = _settings_fields(fields)
+
+    def refuse(sentence):
+        flash.put(request, "settings_refused", "fehler", [sentence], values=keep)
+        return redirect(request, f"/projekt/{name}/uebersicht#einstellungen")
+
+    if fields.get("bestaetigt") != "ja":
+        return refuse(t("look.not_confirmed"))
+    runs = runs_of(request.app)
+    view = view_of(request.app, name)
+    if view is not None and view.status in ("starting", "working"):
+        return refuse(t("look.running"))
+    if view is not None and view.status == "waiting":
+        runs.cancel(name, wait=True)
+    started = False
+    try:
+        with ws.lock(name, getpass.getuser()):
+            if fields.get("stand", "") != _settings_stamp(ws, name):
+                return refuse(t("look.stale"))
+            old, new, problems = ws.settings_candidate(name, space, inventory)
+            if problems:
+                return refuse("; ".join(problems))
+            space_changed, inventory_changed = _differs(old, new)
+            state = State.load(ws.project_dir(name))
+            if state is not None:          # the state first, in memory: what may not change is refused before anything is written
+                steps.settings_change(state, space_changed, inventory_changed)
+            ws.update_settings(name, space, inventory)
+            if state is not None:
+                state.save()
+                started = True
+    except Locked:
+        return refuse(t("look.locked"))
+    except (steps.NotReady, ValueError) as e:
+        return refuse(str(e))
+    except OSError:
+        return refuse(t("look.failed"))
+    if started:
+        try:
+            runs.start(name)
+        except (ValueError, OSError):
+            pass
+    flash.put(request, "settings_saved", "erfolg", [t("settings.saved")])
     return redirect(request, f"/projekt/{name}")
 
 
@@ -226,7 +371,12 @@ def overview(name: str, request: Request):
                            "date": _str(entry.get("date")), "note": _str(entry.get("note"))})
     project, division = _title(ws, name)
     inventory = cfg.get("inventory_projects") if isinstance(cfg.get("inventory_projects"), list) else []
-    return render(request, "uebersicht.html", project=project, division=division, name=name, cfg=cfg,
+    notes = flash.take(request)
+    values = {"space": _str(cfg.get("space")), "inventar": "\n".join(_str(x) for x in inventory)}
+    for n in notes:
+        values.update(n.values)
+    return render(request, "uebersicht.html", project=project, division=division, name=name, cfg=cfg, notes=notes,
+                  values=values, settings_open=any(n.code.startswith("settings") for n in notes),
                   inventory=[_str(x) for x in inventory], state_problem=problem, gates=gates, steps_done=steps_done,
                   workflow=_workflow(pdir), design=_design(pdir),
                   pending=state.data.get("change") if state is not None and isinstance(state.data.get("change"), dict) else None)

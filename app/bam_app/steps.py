@@ -516,7 +516,8 @@ def _s4(f: Flow) -> Stop | None:
         s.data["precedent"] = None
         return _s4(f)
     revise = bool(s.data["design"].get("revise")) and (p / "design.json").is_file()
-    stop = _task(f, "struktur", extra=extra, revision=PRD_CHANGED if revise else None)   # revise what is there
+    why = SPACE_CHANGED if s.data["design"].get("revise") == "space" else PRD_CHANGED
+    stop = _task(f, "struktur", extra=extra, revision=why if revise else None)   # revise what is there
     if stop:
         return stop
     _made(f, 4)
@@ -1005,6 +1006,40 @@ def request_change(s: State, gate: str, text: str, by: str) -> None:
             raise ValueError(_e("err.change_empty"))
         s.data["change"] = {"gate": gate, "text": text, "by": by, "date": date.today().isoformat()}
         s.log(_e("log.change_after", gate=gate, text=" ".join(text.split())[:300]))
+
+
+SPACE_CHANGED = ("Der Space des Projekts wurde in in/project.yaml geändert. Passen Sie layout.space, layout.project und "
+                 "die Skizze in design.md an den neuen Ort an und ändern Sie sonst nichts.")
+
+
+def settings_effects(s: State, space_changed: bool, inventory_changed: bool) -> dict:
+    """What a change of the space or the inventory projects sets going, for the confirmation page.
+
+    read: the instance is read again (step 3, with a sign-in). design: the structure is adapted to the new space and
+    checkpoint B is approved anew. blocked: what is already created on the instance is in the old space; the space can
+    no longer change. sent: as in change_effects."""
+    designed = bool((s.data.get("design") or {}).get("done")) or (s.pdir / "design.json").is_file()
+    d = s.data["gates"].get("D") or {}
+    return {"read": space_changed or inventory_changed, "design": space_changed and designed,
+            "later": [g for g in "CDE" if s.gate(g) == "freigegeben"] if space_changed and designed else [],
+            "sent": d.get("note", "") if space_changed and designed and s.gate("D") == "freigegeben" else "",
+            "blocked": space_changed and _done(s, 8)}
+
+
+def settings_change(s: State, space_changed: bool, inventory_changed: bool) -> None:
+    """After project.yaml got a new space or new inventory projects (the caller holds the lock and saves): the instance
+    is read again, and a structure that exists is adapted to the new space. The rest follows by _follow_sources."""
+    with i18n.use(s.language):
+        if space_changed and _done(s, 8):
+            raise NotReady(_e("err.space_created"))
+        if space_changed or inventory_changed:
+            s.data["steps"].pop("3", None)
+        if space_changed and ((s.data.get("design") or {}).get("done") or (s.pdir / "design.json").is_file()):
+            s.data["steps"].pop("4", None)
+            s.data["design"] = {"done": False, "revise": "space"}
+            s.data["gates"].pop("B", None)
+            s.data.setdefault("shown", {}).pop("B", None)
+        s.log(_e("log.settings_changed"))
 
 
 def _apply_change(f: Flow) -> Stop | None:

@@ -158,6 +158,30 @@ class Workspace:
             raise
         return pdir
 
+    def settings_candidate(self, name: str, space: str, inventory_projects: list[str]) -> tuple[dict, dict, list[str]]:
+        """(old cfg, new cfg, problems) for a change of the space and the inventory projects. Nothing is written."""
+        path = self.project_dir(name) / "project.yaml"
+        old = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(old, dict):
+            raise ValueError("project.yaml: ganz oben muss eine Zuordnung stehen")
+        new = dict(old)
+        new["space"] = (space or "").strip().upper()
+        new["inventory_projects"] = [p.strip().rstrip("/").upper() for p in inventory_projects if p and p.strip()]
+        return old, new, code_problems(new) + backend.schema_errors(new, "project")
+
+    def update_settings(self, name: str, space: str, inventory_projects: list[str]) -> tuple[dict, dict]:
+        """Write the new space and inventory projects into project.yaml (the caller holds the project lock). The file is
+        replaced in one step; every other setting stays as it was. Returns (old cfg, new cfg)."""
+        old, new, problems = self.settings_candidate(name, space, inventory_projects)
+        if problems:
+            raise ValueError("Die Angaben zum Projekt passen nicht: " + "; ".join(problems))
+        path = self.project_dir(name) / "project.yaml"
+        tmp = path.with_name(f".project.yaml.{uuid.uuid4().hex[:8]}")
+        tmp.write_text("# Projekt-Einstellungen, angelegt von der App. Keine Zugangsdaten hier eintragen.\n"
+                       + yaml.safe_dump(new, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        os.replace(tmp, path)
+        return old, new
+
     def locked_by(self, name: str) -> dict | None:
         """Who holds the lock, or None. A lock file that cannot be read (crash while writing) still counts as a lock."""
         path = self.project_dir(name) / ".lock"

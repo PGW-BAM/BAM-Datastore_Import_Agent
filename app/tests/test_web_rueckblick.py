@@ -37,6 +37,11 @@ def site(root):
                                     "| 01 | Einwaage / Weighing | wiegen |\n", encoding="utf-8")
     (pdir / "review" / "embedded").mkdir(parents=True)
     (pdir / "review" / "embedded" / "prd.html").write_text(PAGE, encoding="utf-8")
+    (pdir / "interview.md").write_text(
+        "# Interview\n\n## Runde 1: Ablauf in eigenen Worten (2026-11-27)\n\n| Frage | Antwort | Quelle |\n|---|---|---|\n"
+        "| Beschreiben Sie Ihren Ablauf. | Einwaage, Synthese | Person |\n\n"
+        "## Runde 2: 01 Einwaage / Weighing (2026-11-27)\n\n| Frage | Antwort | Quelle |\n|---|---|---|\n"
+        "| Welche Waage benutzen Sie? | Analysenwaage | Person |\n| Wie genau? | offen | – |\n", encoding="utf-8")
     s = State.new(pdir)
     s.approve("A", by="anna", text="A freigegeben")
     s.step_done(2, "prd.md")
@@ -147,6 +152,56 @@ def test_no_look_back_at_what_is_not_approved_or_has_no_page(site, gate):
     app, c, token, runs, pdir = site
     r = c.get(url(app, f"/projekt/{kit.NEW}/rueckblick/{gate}"), follow_redirects=False)
     assert r.status_code == (404 if gate in "DZ" else 303)
+
+
+def test_the_answers_of_the_interview_are_shown_at_a_and_a_correction_prefills_the_change(site):
+    app, c, token, runs, pdir = site
+    before = status(pdir)
+    html = get(c, app, f"/projekt/{kit.NEW}/rueckblick/A")
+    assert "Ihre Antworten im Interview" in html and "Welche Waage benutzen Sie?" in html and "Analysenwaage" in html
+    assert "(nicht beantwortet)" in html and "Runde 2: 01 Einwaage / Weighing" in html
+    assert "?korrektur=2.1#aendern" in html
+    html = get(c, app, f"/projekt/{kit.NEW}/rueckblick/A?korrektur=2.1")
+    field = re.search(r'<textarea[^>]*name="aenderung"[^>]*>([^<]*)</textarea>', html).group(1)
+    assert "„Welche Waage benutzen Sie?“ (Runde 2) korrigieren" in field and "Bisher: „Analysenwaage“" in field
+    assert "<details" in html.split('id="aendern"')[0][-200:] and 'id="aendern" open' in html
+    assert status(pdir) == before                                       # prefilling is still only looking
+
+
+def settings(c, app, token, **fields):
+    return post(c, app, token, f"/projekt/{kit.NEW}/einstellungen/pruefen", **fields)
+
+
+def test_new_settings_are_confirmed_first_then_written_and_the_instance_is_read_again(site):
+    app, c, token, runs, pdir = site
+    yaml_before, state_before = (pdir / "project.yaml").read_bytes(), status(pdir)
+    r = settings(c, app, token, space="TEST_SPACE", inventar="/BAM_EQUIPMENT/7.2_EQUIPMENT_OPEN")
+    assert r.status_code == 200 and "Projekteinstellungen ändern" in r.text and "liest die Instanz neu" in r.text
+    assert (pdir / "project.yaml").read_bytes() == yaml_before and status(pdir) == state_before
+    stand = re.search(r'name="stand" value="([^"]+)"', r.text).group(1)
+    r = post(c, app, token, f"/projekt/{kit.NEW}/einstellungen/aendern", space="TEST_SPACE",
+             inventar="/BAM_EQUIPMENT/7.2_EQUIPMENT_OPEN", stand=stand, bestaetigt="ja")
+    assert r.headers["location"].endswith(f"/projekt/{kit.NEW}")
+    import yaml
+    cfg = yaml.safe_load((pdir / "project.yaml").read_text(encoding="utf-8"))
+    assert cfg["inventory_projects"] == ["/BAM_EQUIPMENT/7.2_EQUIPMENT_OPEN"] and cfg["title"]          # the rest stays
+    assert "Projekteinstellungen geändert" in " ".join(e["text"] for e in State.load(pdir).data["log"])
+    assert runs.started == [(kit.NEW, None)]
+
+
+@pytest.mark.parametrize("space, inventar, sentence", [
+    ("7.2 PGERARDS", "", "kein gültiger openBIS-Code"),
+    ("TEST_SPACE", "", "dieselben wie bisher"),
+])
+def test_settings_that_cannot_be_used_or_change_nothing_are_not_offered_for_confirmation(site, space, inventar, sentence):
+    app, c, token, runs, pdir = site
+    import yaml
+    cfg = yaml.safe_load((pdir / "project.yaml").read_text(encoding="utf-8"))
+    inventar = inventar or "\n".join(cfg.get("inventory_projects") or [])
+    r = settings(c, app, token, space=space, inventar=inventar)
+    assert r.status_code == 303 and r.headers["location"].endswith("/uebersicht#einstellungen")
+    html = c.get(r.headers["location"]).text
+    assert sentence in html and 'id="einstellungen" open' in html
 
 
 def test_the_overview_shows_what_is_decided(site):

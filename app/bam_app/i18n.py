@@ -166,6 +166,8 @@ ERRORS: dict[str, dict[str, str]] = {
         "err.c_not_approved": "Prüfpunkt C ist noch nicht freigegeben.",
         "err.change_gate": "Ändern lässt sich nur ein freigegebener Prüfpunkt (A, B, C oder E); {gate} ist es nicht.",
         "err.change_empty": "Bitte beschreiben Sie, was sich ändern soll.",
+        "err.space_created": "Auf der Instanz ist schon angelegt, im bisherigen Space. Ein anderer Space würde eine "
+                             "zweite Struktur anlegen; der Space lässt sich deshalb nicht mehr ändern.",
         "err.change_pending": "Für Prüfpunkt {gate} ist schon eine Änderung vorgemerkt. Sie wird beim nächsten "
                               "„Weiterarbeiten“ ausgeführt.",
         "err.reconnect": "Bitte Verbindung prüfen und erneut versuchen.",
@@ -269,6 +271,8 @@ ERRORS: dict[str, dict[str, str]] = {
         "err.c_not_approved": "Checkpoint C is not approved yet.",
         "err.change_gate": "Only an approved checkpoint (A, B, C or E) can be changed; {gate} is not.",
         "err.change_empty": "Please describe what should change.",
+        "err.space_created": "Objects have already been created on the instance, in the previous space. Another space "
+                             "would create a second structure; the space can therefore no longer change.",
         "err.change_pending": "A change is already noted for checkpoint {gate}. It is carried out at the next "
                               "“Continue”.",
         "err.reconnect": "Please check the connection and try again.",
@@ -356,6 +360,7 @@ STATUS: dict[str, dict[str, str]] = {
         "log.change_requested": "◆ {gate}: Änderung verlangt, {task} überarbeitet",
         "log.change_after": "◆ {gate}: Änderung nach der Freigabe bestätigt: {text}",
         "log.change_done": "◆ {gate}: Freigabe zurückgenommen, {task} überarbeitet",
+        "log.settings_changed": "Projekteinstellungen geändert (Space oder Inventar-Projekte); der Ist-Stand wird neu gelesen",
         "log.not_sent": "◆ D: nicht gesendet (Vorführung ohne Issue)",
         "done.not_sent": "nicht gesendet (Vorführung ohne Issue)",
         "log.request_sent": "◆ D: Antrag gesendet, {link}",
@@ -406,6 +411,7 @@ STATUS: dict[str, dict[str, str]] = {
         "log.change_requested": "◆ {gate}: change requested, {task} revised",
         "log.change_after": "◆ {gate}: change after the approval confirmed: {text}",
         "log.change_done": "◆ {gate}: approval withdrawn, {task} revised",
+        "log.settings_changed": "Project settings changed (space or inventory projects); the state of the instance is read again",
         "log.not_sent": "◆ D: not sent (demonstration without an issue)",
         "done.not_sent": "not sent (demonstration without an issue)",
         "log.request_sent": "◆ D: request sent, {link}",
