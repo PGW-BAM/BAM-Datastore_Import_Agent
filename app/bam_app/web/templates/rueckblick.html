@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{#- Looking back at an approved checkpoint (mode "look"), and the confirmation of a change (mode "confirm").
+    Nothing on the first page changes the project; only the button of the second page does. -#}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = (division or t("projekt.division_none")) ~ " · " ~ name %}
+{% set heading = t("look.title", gate=gate) if mode == "look" else t("look.confirm_title", gate=gate) %}
+{% block title %}{{ t("look.title", gate=gate) }} - {{ project }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}{% if frame_src %}<script src="/static/pruefseite.js" defer></script>{% endif %}{% endblock %}
+{% block band %}
+  <p class="meta">{{ t("look.approved_by", date=approval.date or "–", by=approval.by or "–") }}{% if approval.variant %} · {{ t("look.variant", v=approval.variant) }}{% endif %}</p>
+{% endblock %}
+{% block main %}
+<div class="projekt-oben">
+  {{ ui.link_knopf(t("look.back"), url("/projekt/" ~ name), "link", klein=True) }}
+  {{ ui.link_knopf(t("overview.open"), url("/projekt/" ~ name ~ "/uebersicht"), "link", klein=True) }}
+</div>
+{{ ui.notizen(notes) }}
+
+{% if mode == "look" %}
+  {{ ui.notiz("hinweis", t("look.only_look"), text=t("look.only_look_text")) }}
+  {% if pending %}{{ ui.notiz("vorsicht", text=t("look.pending", gate=pending.get("gate", ""))) }}{% endif %}
+  {% if frame_src %}
+  <div class="pruefrahmen"><iframe id="pruefseite" class="pruefseite" sandbox="allow-scripts" title="{{ t('look.frame_title', gate=gate) }}" src="{{ frame_src }}"></iframe></div>
+  <p class="hinweis">{{ t("projekt.frame_links") }}</p>
+  {% else %}
+  {{ ui.notiz("hinweis", text=t("look.no_page")) }}
+  {% endif %}
+  {% if not pending %}
+  {% call ui.mehr(t("look.change_open"), offen=values.get("aenderung"), id="aendern") %}
+    <p class="hinweis">{{ t("look.change_text") }}</p>
+    <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/rueckblick/' ~ gate ~ '/pruefen') }}">
+      {{ ui.csrf_field() }}
+      {{ ui.textfeld("aenderung", t("look.change_label"), value=values.get("aenderung", ""), hilfe=t("look.change_help"), rows=5) }}
+      <div class="aktionen">{{ ui.knopf(t("look.change_check"), "leise") }}</div>
+    </form>
+  {% endcall %}
+  {% endif %}
+
+{% else %}
+  {% call ui.naechster(t("look.confirm_title", gate=gate), t("look.confirm_text"), breit=True) %}
+    {{ ui.kopieren(t("look.your_change"), values.get("aenderung", ""), "aenderung-text") }}
+    <div class="halt-text">
+      {% if effects.steps or effects.gates %}
+      <p>{{ t("look.effects_lead") }}</p>
+      <ul>
+        {% if effects.steps %}<li>{{ t("look.effects_steps", steps=effects.steps | join(", ")) }}</li>{% endif %}
+        {% if effects.gates %}<li>{{ t("look.effects_gates", gates=effects.gates | join(", ")) }}</li>{% endif %}
+      </ul>
+      {% else %}
+      <p>{{ t("look.effects_none") }}</p>
+      {% endif %}
+      <p>{{ t("look.effects_same") }}</p>
+    </div>
+    {% if effects.sent %}{{ ui.notiz("vorsicht", text=t("look.effects_sent", note=effects.sent)) }}{% endif %}
+    {% if effects.created %}{{ ui.notiz("vorsicht", text=t("look.effects_created")) }}{% endif %}
+    <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/rueckblick/' ~ gate ~ '/aendern') }}">
+      {{ ui.csrf_field() }}<input type="hidden" name="aenderung" value="{{ values.get('aenderung', '') }}">
+      <input type="hidden" name="stand" value="{{ stand }}"><input type="hidden" name="bestaetigt" value="ja">
+      <div class="aktionen">{{ ui.knopf(t("look.confirm_yes"), "gefahr") }}
+        {{ ui.link_knopf(t("look.confirm_no"), url("/projekt/" ~ name ~ "/rueckblick/" ~ gate), "link") }}</div>
+    </form>
+  {% endcall %}
+{% endif %}
+{% endblock %}

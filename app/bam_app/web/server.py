@@ -36,7 +36,8 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from .. import backend, settings
 from .. import workspace as workspace_module
-from . import flash, jobs, pages, review_docs, views_ki, views_muster, views_projekt, views_setup, views_start
+from . import (flash, jobs, pages, review_docs, views_ki, views_muster, views_projekt, views_rueckblick, views_setup,
+               views_start)
 from . import security
 from .runs import Runs
 from .security import SESSION_COOKIE, Gate, SecurityMiddleware
@@ -46,7 +47,8 @@ STATE_FILE = Path.home() / ".bam_app" / "server.json"
 LOG_FILE = Path.home() / ".bam_app" / "server.log"
 LOG_BYTES = 1024 * 1024
 STATIC = Path(__file__).parent / "static"
-ROUTERS = [views_start.router, views_projekt.router, views_setup.router, views_ki.router, views_muster.router, jobs.router]
+ROUTERS = [views_start.router, views_projekt.router, views_rueckblick.router, views_setup.router, views_ki.router,
+           views_muster.router, jobs.router]
 IDLE_LIMIT = 12 * 3600.0        # a working day: sleeping tabs (Edge, Chrome's Memory Saver) stop pulsing for hours
 CLOCK_JUMP = 60.0               # seconds more than two watcher ticks may differ before the clock is taken to have jumped
 LOG = logging.getLogger("bam_app.web")

@@ -15,14 +15,16 @@
   var shown = document.getElementById("antwort-anzeige-text");
   var when = document.getElementById("vorschlag-zeit");
   var take = document.getElementById("vorschlag-uebernehmen");
-  if (!frame || !block || !shown) { return; }
+  if (!frame) { return; }
+  // without the proposal block (the look back at an approved checkpoint) only the height is taken, never a text
+  var answers = !!(block && shown);
   var PLACEHOLDER = "(erscheint, sobald alle Teile beantwortet sind)";
   var MAX = 50000;
   var proposal = "";
   var label = take ? take.textContent : "";
   var asking = false;
   // the block is there from the start: an arrival changes a text in place (aria-live) and moves neither focus nor view
-  block.hidden = false;
+  if (answers) { block.hidden = false; }
 
   function reset() {
     asking = false;
@@ -54,7 +56,7 @@
       if (!isFinite(h)) { return; }
       frame.style.height = Math.min(20000, Math.max(200, Math.round(h))) + "px";
     } else if (data.type === "answer") {
-      if (typeof data.text !== "string" || data.text.length > MAX) { return; }
+      if (!answers || typeof data.text !== "string" || data.text.length > MAX) { return; }
       var text = data.text.trim();
       if (!text || text === PLACEHOLDER) { return; }
       proposal = text;

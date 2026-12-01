@@ -18,6 +18,7 @@
 {% block main %}
 <div class="projekt-oben">
   {{ ui.link_knopf(t("projekt.back"), url("/"), "link", klein=True) }}
+  {{ ui.link_knopf(t("overview.open"), overview, "link", klein=True) }}
   <div class="neues-leiste" id="neues" role="status" hidden><span>{{ t("projekt.news") }}</span>
     <button type="button" class="knopf knopf-leise knopf-klein" data-neu-laden>{{ t("projekt.reload") }}</button></div>
 </div>

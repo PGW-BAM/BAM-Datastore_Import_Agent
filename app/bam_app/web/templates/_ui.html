@@ -40,6 +40,8 @@
   <span><i class="legende-marke" aria-hidden="true"></i>{{ t("steps.state.wartend") }}</span>
   <span><i class="legende-marke offen" aria-hidden="true"></i>{{ t("steps.state.offen") }}</span>
   <span><i class="legende-marke frei" aria-hidden="true"></i>{{ t("steps.state.frei") }}</span>
+  {% set ns = namespace(look=false) %}{% for item in items %}{% if item.get("href") %}{% set ns.look = true %}{% endif %}{% endfor %}
+  {% if ns.look %}<span>{{ t("steps.look_hint") }}</span>{% endif %}
 </p>
 {% endif %}
 </nav>

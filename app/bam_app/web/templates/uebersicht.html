@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{#- What has been decided so far, on one page. Read only. -#}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = (division or t("projekt.division_none")) ~ " · " ~ name %}
+{% set heading = t("overview.title") %}
+{% block title %}{{ t("overview.title") }} - {{ project }} - {{ t("app.name") }}{% endblock %}
+{% block band %}<p class="meta">{{ project }}</p>{% endblock %}
+{% block main %}
+<div class="projekt-oben">{{ ui.link_knopf(t("look.back"), url("/projekt/" ~ name), "link", klein=True) }}</div>
+{% if state_problem %}{{ ui.notiz("fehler", t("projekt.state_unreadable"), saetze=[state_problem]) }}{% endif %}
+{% if pending %}{{ ui.notiz("vorsicht", text=t("look.pending", gate=pending.get("gate", ""))) }}{% endif %}
+
+{{ ui.gruppe(t("overview.project"), id="ue-projekt") }}
+{{ ui.fakten([
+    (t("overview.instance"), cfg.get("instance") or "–"),
+    (t("overview.place"), "/" ~ (cfg.get("space") or "–") ~ "/" ~ (cfg.get("project") or "–")),
+    (t("overview.inventory"), inventory | join(", ") if inventory else "–"),
+    (t("overview.standard"), cfg.get("bam_masterdata") or "–"),
+  ], t("overview.project")) }}
+
+{{ ui.gruppe(t("overview.checkpoints"), id="ue-pruefpunkte") }}
+<div class="tabelle"><table>
+  <thead><tr><th scope="col">{{ t("overview.checkpoint") }}</th><th scope="col">{{ t("overview.state") }}</th>
+    <th scope="col">{{ t("overview.when_who") }}</th><th scope="col">{{ t("overview.answer") }}</th><th scope="col"></th></tr></thead>
+  <tbody>{% for g in gates %}
+    {% set status_key = "overview.status." ~ g.status %}
+    <tr><td><b>{{ g.gate }}</b> {{ g.title }}</td><td>{{ t(status_key) }}</td>
+      <td>{% if g.date %}{{ g.date }}{% if g.by %} · {{ g.by }}{% endif %}{% else %}–{% endif %}</td>
+      <td>{{ g.text or "–" }}{% if g.note %}<br><small>{{ g.note }}</small>{% endif %}</td>
+      <td>{% if g.look %}<a href="{{ g.look }}">{{ t("overview.look") }}</a>{% endif %}</td></tr>
+  {% endfor %}</tbody></table></div>
+
+{{ ui.gruppe(t("overview.workflow"), id="ue-ablauf") }}
+{% if workflow %}
+<div class="tabelle"><table><thead><tr><th scope="col">{{ t("overview.no") }}</th><th scope="col">{{ t("overview.step") }}</th></tr></thead>
+  <tbody>{% for w in workflow %}<tr><td>{{ w.no }}</td><td>{{ w.name }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="hinweis">{{ t("overview.not_yet") }}</p>{% endif %}
+
+{{ ui.gruppe(t("overview.structure"), id="ue-struktur") }}
+{% if design.variant or design.collections or design.per_specimen %}
+{{ ui.fakten([
+    (t("overview.variant"), design.variant or "–"),
+    (t("overview.collections"), design.collections | join(", ") if design.collections else "–"),
+    (t("overview.per_main"), design.per_specimen | join(", ") if design.per_specimen else "–"),
+    (t("overview.new_types"), design.new_types | join(", ") if design.new_types else "–"),
+  ], t("overview.structure")) }}
+{% else %}<p class="hinweis">{{ t("overview.not_yet") }}</p>{% endif %}
+
+{{ ui.gruppe(t("overview.steps"), id="ue-schritte") }}
+<div class="tabelle"><table><thead><tr><th scope="col">#</th><th scope="col">{{ t("overview.step") }}</th>
+  <th scope="col">{{ t("overview.state") }}</th><th scope="col">{{ t("overview.result") }}</th></tr></thead>
+  <tbody>{% for s in steps_done %}<tr><td>{{ s.n }}</td><td>{{ s.title }}</td>
+    <td>{% if s.done %}{{ t("overview.done") }}{% if s.date %} · {{ s.date }}{% endif %}{% else %}{{ t("overview.open_step") }}{% endif %}</td>
+    <td>{{ s.note or "–" }}</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

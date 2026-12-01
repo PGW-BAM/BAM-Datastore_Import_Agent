@@ -37,7 +37,7 @@ from ..providers.base import is_link
 from ..state import ROWS, State, StateError
 from ..workspace import NAME_RE, Locked, Workspace, code_error
 from . import flash
-from .pages import redirect, render
+from .pages import redirect, render, url
 from .security import form, sandboxed_document
 from .texts import TEXTS, t
 
@@ -150,8 +150,12 @@ def _closed(state: State, n: int) -> bool:
     return isinstance(entry, dict) and entry.get("state") in ("done", "skipped")
 
 
-def step_items(state: State | None, open_gate: str | None = None) -> list[dict]:
-    """The 8 steps and 5 checkpoints for ui.schritte."""
+LOOK_GATES = ("A", "B", "C", "E")      # steps.CHANGEABLE: the checkpoints with a review page that can be looked at again
+LOOK_SEQ = -1                          # the seq of a look-back page in the review store (views_rueckblick)
+
+
+def step_items(state: State | None, open_gate: str | None = None, link=None) -> list[dict]:
+    """The 8 steps and 5 checkpoints for ui.schritte. link(gate): the address of the look back at an approved checkpoint."""
     items = []
     current = state.step if state is not None else 1
     finished = state is not None and state.finished
@@ -168,8 +172,18 @@ def step_items(state: State | None, open_gate: str | None = None) -> list[dict]:
             st = gate_state(state, row) if state is not None else "wartend"
             if open_gate == row:
                 st = "offen"
-            items.append({"mark": row, "label": t(f"muster.cp{row}"), "state": st, "checkpoint": True})
+            item = {"mark": row, "label": t(f"muster.cp{row}"), "state": st, "checkpoint": True}
+            if link is not None and row in LOOK_GATES and open_gate != row and _approved(state, row):
+                item["href"] = link(row)
+            items.append(item)
     return items
+
+
+def _approved(state: State | None, gate: str) -> bool:
+    try:
+        return state is not None and state.gate(gate) == "freigegeben"
+    except Exception:  # noqa: BLE001 - a file that cannot be hashed: no look back offered
+        return False
 
 
 def first_open_gate(state: State | None) -> str | None:
@@ -577,7 +591,8 @@ def project_page(name: str, request: Request):
     title = cfg.get("title") or name
     division = cfg.get("division") or ""
     return render(request, "projekt.html", project=title, division=division, name=name, cfg=cfg, state_problem=problem,
-                  steps=step_items(state, open_gate), size=_size(state), where=problem or where(state),
+                  steps=step_items(state, open_gate, link=lambda g: url(request, f"/projekt/{name}/rueckblick/{g}")),
+                  size=_size(state), where=problem or where(state), overview=url(request, f"/projekt/{name}/uebersicht"),
                   block=block, halt=halt, confirm=confirm, running=running, ending=ending,
                   end=_end(view) if view is not None and view.status == "ended" else None,
                   finished=state is not None and state.finished, providers=provider_options(),
@@ -831,7 +846,7 @@ def review_document(app, token: str):
     from starlette.responses import Response
     store = app.state.review_docs
     doc = store.get(token)
-    if doc is not None:
+    if doc is not None and doc.seq != LOOK_SEQ:      # a look-back page belongs to no stop: it lives its 15 minutes
         stop = _open_freigabe(view_of(app, doc.project))
         if stop is None or stop.get("seq") != doc.seq:
             store.drop(doc.project)
