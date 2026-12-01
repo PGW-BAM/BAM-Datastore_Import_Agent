@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import cli, openbis, settings, sizing, standard, steps
+from . import cli, i18n, openbis, settings, sizing, standard, steps
 from . import profile as profiles
 from .providers import registry
 from .providers.base import Task, remove_tree
@@ -203,8 +203,8 @@ def _size(ws: Workspace, name: str, direction: str, reason: str) -> int:
             print(str(e))
             return 2
         s.data["size"] = new
-        s.deviate("Projektgröße", old["measured"], new["class"], reason)
-        s.log(f"Projektgröße von {old['class']} auf {new['class']} gesetzt: {reason}")
+        s.deviate(i18n.msg("dev.size", s.language), old["measured"], new["class"], reason)
+        s.log(i18n.msg("log.size_set", s.language, old=old["class"], new=new["class"], reason=reason))
         s.save()
     print(f"Projektgröße: {new['class']} (gezählt: {new['measured']})")
     return 0

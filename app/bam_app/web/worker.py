@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import __main__ as app_main
-from .. import backend, cli, openbis, standard, steps
+from .. import backend, cli, i18n, openbis, standard, steps
 from .. import profile as profiles
 from ..providers.base import is_link
 from ..providers.fake import FakeProvider, replay
@@ -577,6 +577,7 @@ def _prepare_and_run(a, out: _SayOut, emit: _Emitter, reader: _Input, seq: Seque
                     if code is not None:
                         return code
                 flow = steps.open_flow(ws, name, provider, user=user, refresh_standard=refresh)
+                i18n.set_current(flow.ctx.language)  # the sign-in below speaks the project's language too
                 out.flow = flow
                 out.release()
                 reader.interrupt_ok = True       # from here a closed input interrupts a step that works

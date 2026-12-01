@@ -69,3 +69,17 @@ dieses Projekts: Oberfläche der Projektseiten, Interviewfragen und Vorschläge,
 - Lauf mit dem Fake-Anbieter: englisches Projekt bis Prüfpunkt A, Fragen/PRD englisch, Freigabe „A approved“.
 - render_review: englisches Projekt → `lang="en"`, englischer Ablaufkopf wird gelesen.
 - Ganze Suite grün (bis auf die zwei bekannten Fehlschläge dieses Rechners).
+
+## Nachtrag 2026-12-01: Fehlertexte, STATUS.md, Seiten ohne Projekt
+
+- **Fehlertexte des Kerns:** Fehler-Stopps, Hinweise und Ablehnungen aus `steps`, `tasks` und `openbis` (Anmeldung,
+  Schutzprüfungen vor dem Anlegen) kommen aus `i18n.ERRORS`. Die öffentlichen Schritte (`advance`, `answer_round`,
+  `choose_precedent`, `decide`, `sent`) setzen die Projektsprache für alles darunter. Der Worker setzt sie für die
+  Anmeldung. Unverändert bleiben: Meldungen des KI-Anbieters, der Werkzeuge aus Variante 2 und von openBIS sowie die
+  Prüfbefunde, die an die KI zurückgehen.
+- **STATUS.md:** Rahmen, Schritt- und Prüfpunktnamen, Zustände, Abweichungen und die Verlaufseinträge, die die App
+  schreibt, folgen der Projektsprache (`i18n.STATUS`). Einträge werden in der Sprache gespeichert, die beim Schreiben
+  galt. Zitate der Person bleiben wörtlich. Die Zustandswerte in `status.json` bleiben deutsch (Logik).
+- **Seiten ohne Projekt:** `language = "de"|"en"` in `config.toml`. Die Middleware setzt die Sprache je Anfrage, eine
+  Projektseite überschreibt sie. Der Umschalter „English / Deutsch“ steht im Kopf aller Seiten ohne Projekt
+  (`POST /sprache`). Die Einstellung ist auch die Vorauswahl beim Anlegen eines Projekts. Standard: Deutsch.

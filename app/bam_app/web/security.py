@@ -23,6 +23,7 @@ from typing import Callable
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import Response
+from .. import i18n, settings
 
 SESSION_COOKIE = "bam_session"
 TICKET_SECONDS = 60
@@ -357,6 +358,8 @@ class SecurityMiddleware:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             return
+        # the pages that belong to no project speak the language of the settings; a project page sets its own
+        i18n.set_current(settings.load().get("language"))
         state = {"started": False}
         path = scope["path"]
         head = scope["method"] == "HEAD"

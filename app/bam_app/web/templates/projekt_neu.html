@@ -20,8 +20,8 @@
                liste="fachbereiche" if divisions else "", autocomplete="off") }}
     {% if divisions %}<datalist id="fachbereiche">{% for d in divisions %}<option value="{{ d }}"></option>{% endfor %}</datalist>{% endif %}
     {% call ui.wahl(t("neues.language"), hilfe=(errors.get("sprache") or [t("neues.language_help")]) | join(" ")) %}
-      {{ ui.wahl_karte("sprache", "de", t("neues.language_de"), lang="de", checked=values.get("sprache", "de") != "en") }}
-      {{ ui.wahl_karte("sprache", "en", t("neues.language_en"), lang="en", checked=values.get("sprache") == "en") }}
+      {{ ui.wahl_karte("sprache", "de", t("neues.language_de"), lang="de", checked=values.get("sprache", lang) != "en") }}
+      {{ ui.wahl_karte("sprache", "en", t("neues.language_en"), lang="en", checked=values.get("sprache", lang) == "en") }}
     {% endcall %}
   </div>
   {% endcall %}

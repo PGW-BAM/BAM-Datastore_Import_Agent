@@ -178,3 +178,71 @@ def test_the_review_page_reads_the_english_workflow_table():
     step = secs[0]["steps"][0]
     assert (step["name"], step["data"], step["equipment"], step["files"]) == (
         "Einwaage / Weighing", "Masse / Mass [mg]", ["Waage / Balance"], ["Log (CSV)"])
+
+
+# --- error texts of the core ------------------------------------------------------------------------------------------
+
+
+def _english(root):
+    ws = kit.new_project(root)
+    path = ws.project_dir(kit.NEW) / "project.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "language: en\n", encoding="utf-8")
+    return kit.make_flow(root, kit.Script(ws.project_dir("synthese")))
+
+
+def test_an_english_project_gets_english_errors(root):
+    flow = _english(root)
+    with pytest.raises(ValueError, match=r"^This is not a link to an issue"):
+        steps.sent(flow, "https://example.org/1")
+    with pytest.raises(steps.NotReady, match=r"^There is no current review page for checkpoint A"):
+        steps.decide(flow, "A", "A approved")
+    with pytest.raises(ValueError, match=r"^The project “x” is not one of the choices"):
+        steps.choose_precedent(flow, "x", "adopt")
+    assert i18n.current() == "de"            # the language of a step ends with the step
+
+
+def test_a_german_project_keeps_its_german_errors(root):
+    flow = kit.make_flow(root, kit.Script(Workspace(root).project_dir("synthese")))
+    with pytest.raises(ValueError, match=r"^Das ist kein Link auf ein Issue"):
+        steps.sent(flow, "https://example.org/1")
+
+
+def test_the_sign_in_speaks_the_language_of_the_project():
+    from bam_app import openbis
+    with i18n.use("en"), pytest.raises(openbis.LoginError, match=r"^To sign in, the app needs a token"):
+        openbis.login("https://example.org/openbis", token="", user=None, password=None)
+    with pytest.raises(openbis.LoginError, match=r"^Zur Anmeldung braucht"):
+        openbis.login("https://example.org/openbis", token="", user=None, password=None)
+
+
+def test_every_error_text_of_the_core_comes_from_the_dictionary():
+    """No German sentence for the person written straight into Stop(...), NotReady(...) or the sign-in any more."""
+    import inspect
+
+    from bam_app import openbis
+    for module in (steps, openbis):
+        src = inspect.getsource(module)
+        found = re.findall(r'(?:Stop\("fehler",|NotReady\(|NotAllowed\(|LoginError\(|SessionExpired\()\s*f?"[A-Za-zÄÖÜ{][^"]*', src)
+        assert found == [], (module.__name__, found)
+
+
+# --- STATUS.md --------------------------------------------------------------------------------------------------------
+
+
+def test_status_md_and_the_history_speak_the_language_of_the_project(root):
+    flow = _english(root)
+    steps.advance(flow)
+    steps.answer_round(flow, {"ablauf": "Weighing"})
+    flow.ctx.state.log("◆ A: A approved")                     # a quote stays as it was typed
+    flow.ctx.state.save()
+    md = (flow.ctx.pdir / "STATUS.md").read_text(encoding="utf-8")
+    assert "Written by the app" in md and "| # | Step | State | Date | Result / note |" in md
+    assert "Load the standard" in md and "PRD approved" in md and "## History" in md and "◆ A: A approved" in md
+    assert not re.search(r"\b(erledigt|offen|freigegeben|Verlauf|Schritt|Standard laden|vorhanden)\b", md), md
+
+
+def test_status_md_of_a_german_project_is_unchanged(root):
+    flow = kit.make_flow(root, kit.Script(Workspace(root).project_dir("synthese")))
+    steps.advance(flow)
+    md = (flow.ctx.pdir / "STATUS.md").read_text(encoding="utf-8")
+    assert "Geschrieben von der App" in md and "| # | Schritt | Stand | Datum | Ergebnis / Notiz |" in md and "## Verlauf" in md
