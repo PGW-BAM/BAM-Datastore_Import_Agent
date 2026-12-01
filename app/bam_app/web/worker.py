@@ -60,7 +60,7 @@ ANSWERS = {
     "fragen": '{"answers": {question id: text}, "ende": true (optional: the person ends the interview)}',
     "freigabe": '{"text": approval sentence or change request}',
     "vorprojekt": '{"pick": project name or null, "mode": "adopt"|"adapt"|"new", "note": text}',
-    "senden": '{"link": link of the issue}',
+    "senden": '{"link": link of the issue} or {"ohne_issue": true} (showing the app: nothing is sent)',
     "openbis": '{"token": ...} or {"user": ..., "password": ...} to sign in; {"confirm": true, "plan": ...} or '
                '{"confirm": false} to confirm',
 }
@@ -279,6 +279,10 @@ def _drive(f, put, put_stop, say, ask, login) -> tuple[int, str]:
                 return 1, str(e)
         elif kind == "senden":
             def handle(answer):
+                if answer.get("ohne_issue") is True:      # showing the app: go on without sending anything
+                    _only(answer, "ohne_issue")
+                    steps.not_sent(f)
+                    return True
                 _only(answer, "link")
                 link = _text(answer.get("link"), 2_000, "Link")
                 try:

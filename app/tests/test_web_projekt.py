@@ -417,6 +417,10 @@ def test_sending_shows_blocks_to_copy_a_new_tab_link_and_takes_the_link(site):
     assert emphasised(html) == 1 and "Link speichern" in html
     post(c, app, token, "/projekt/neu/antwort", seq="8", link=" https://github.com/BAMresearch/bam-masterdata/issues/42 ")
     assert runs.answers == [("neu", {"link": "https://github.com/BAMresearch/bam-masterdata/issues/42"}, 8)]
+    assert "Ohne Issue weiter (Vorführung)" in html and "nicht gesendet" in html
+    runs.waiting(kit.NEW, stop("senden", 9, data={"issue": "i", "mail": "m", "url": "https://github.com/BAMresearch/bam-masterdata/issues/new"}))
+    post(c, app, token, "/projekt/neu/antwort", seq="9", ohne_issue="ja", link="egal")
+    assert runs.answers[-1] == ("neu", {"ohne_issue": True}, 9)
 
 
 @pytest.mark.parametrize("address", ["javascript:alert(1)", "http://x", "https://a b", "/projekt/neu"])

@@ -937,3 +937,17 @@ def sent(f: Flow, link: str) -> None:
     s.approve("D", by=f.user, text="D freigegeben", note=f"gesendet: {link}")
     s.log(f"◆ D: Antrag gesendet, {link}")
     s.save()
+
+
+NOT_SENT = "nicht gesendet (Vorführung ohne Issue)"
+
+
+def not_sent(f: Flow) -> None:
+    """Checkpoint D without an issue: for showing the app. Nothing goes to the Data Store team, and the record says
+    so; step 7 then finds on the instance only what is already there."""
+    s = f.ctx.state
+    if s.gate("C") != "freigegeben":
+        raise NotReady("Prüfpunkt C ist noch nicht freigegeben.")
+    s.approve("D", by=f.user, text="D freigegeben", note=NOT_SENT)
+    s.log(f"◆ D: {NOT_SENT}")
+    s.save()

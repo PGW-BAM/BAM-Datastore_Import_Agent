@@ -30,7 +30,8 @@ b,strong{font-weight:600}
 .kopf{background:var(--bam-petrol);color:var(--paper)}
 .kopf-innen{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 2rem;max-width:76rem;margin:0 auto;padding:.85rem 1.5rem}
 .kopf-name{display:inline-flex;align-items:center;gap:.65rem;font:500 1.15rem var(--fh);color:var(--paper);text-decoration:none;letter-spacing:.01em}
-.kopf-name::before{content:"";width:.8rem;height:.8rem;background:var(--accent);flex:none}
+.kopf-logo{display:inline-flex;align-items:center;background:var(--paper);padding:.3rem .55rem;flex:none}
+.kopf-logo img{display:block;height:1.75rem;width:auto}
 .kopf-name:hover{color:var(--paper)}
 .kopf-projekt{display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;margin-right:auto}
 .kopf-titel{font-family:var(--fh)}

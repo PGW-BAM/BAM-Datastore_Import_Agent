@@ -680,6 +680,8 @@ def answer_payload(view, fields: dict) -> tuple[dict | None, dict]:
             return {"pick": offered[int(pick)]["project"], "mode": "adapt" if note.strip() else "adopt", "note": note}, keep
         return {"pick": None, "mode": "new", "note": note}, keep
     if kind == "senden":
+        if fields.get("ohne_issue") == "ja":         # the second button: showing the app, nothing is sent
+            return {"ohne_issue": True}, {}
         return {"link": fields.get("link", "").strip()}, {"link": fields.get("link", "")}
     if kind == "openbis":
         if data.get("confirm"):

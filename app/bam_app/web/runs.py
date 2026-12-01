@@ -458,6 +458,8 @@ class Runs:
                 return problem
             return {"type": "answer", "pick": pick, "mode": payload["mode"], "note": note}
         if kind == "senden":
+            if keys == {"ohne_issue"} and payload["ohne_issue"] is True:
+                return {"type": "answer", "ohne_issue": True}
             if keys != {"link"}:
                 return wrong
             return self._string(payload["link"], LIMITS["link"], "Link") or {"type": "answer", "link": payload["link"]}

@@ -204,6 +204,25 @@ def test_without_github_work_goes_on_but_sending_is_blocked(root, openbis, monke
     assert flow.ctx.state.gate("D") == "freigegeben"
 
 
+def test_for_showing_the_app_d_goes_on_without_an_issue_and_says_so(root, openbis, monkeypatch):
+    kit.spec_stub(monkeypatch, root)
+    flow = kit.make_flow(root, session=kit.session(root, openbis))
+    kit.drive(flow, stop_at="senden")
+    mail = (flow.ctx.pdir / "request" / "mail.txt").read_text(encoding="utf-8")
+    steps.not_sent(flow)
+    s = flow.ctx.state
+    assert s.gate("D") == "freigegeben" and s.data["gates"]["D"]["note"] == steps.NOT_SENT
+    assert (flow.ctx.pdir / "request" / "mail.txt").read_text(encoding="utf-8") == mail        # nothing filled in
+    assert steps.advance(flow).kind != "senden" and s.data["steps"]["6"]["note"] == steps.NOT_SENT
+    assert steps.NOT_SENT in (flow.ctx.pdir / "STATUS.md").read_text(encoding="utf-8")
+
+
+def test_without_c_there_is_no_going_on_without_an_issue(root):
+    flow = kit.make_flow(root)
+    with pytest.raises(steps.NotReady, match="Prüfpunkt C"):
+        steps.not_sent(flow)
+
+
 def test_sent_needs_a_real_issue_link(root, openbis, monkeypatch):
     kit.spec_stub(monkeypatch, root)
     flow = kit.make_flow(root, session=kit.session(root, openbis))

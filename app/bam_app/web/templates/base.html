@@ -21,7 +21,7 @@
 {% if csrf %}<div id="app-beendet" class="app-beendet" role="alert" hidden>{{ t("frame.ended") }}</div>{% endif %}
 <header class="kopf">
   <div class="kopf-innen">
-    <a class="kopf-name" href="{{ url('/') if csrf else '#' }}">{{ t("app.name") }}</a>
+    <a class="kopf-name" href="{{ url('/') if csrf else '#' }}"><span class="kopf-logo"><img src="/static/bam_logo.png" alt="BAM" width="80" height="32"></span>{{ t("app.name") }}</a>
     <div class="kopf-projekt">
       {% block context %}
         {% if project %}<span class="kopf-titel">{{ project }}</span>{% if division %}<span class="kopf-fach">{{ division }}</span>{% endif %}

@@ -469,6 +469,9 @@ TEXTS: dict[str, str] = {
     "projekt.answer_help": "Nur für Änderungswünsche, in eigenen Worten. Zum Freigeben genügt das Häkchen unten; das Feld "
                            "darf dann leer bleiben.",
     "projekt.send_answer": "Antwort senden",
+    "projekt.without_issue": "Ohne Issue weiter (Vorführung)",
+    "projekt.without_issue_help": "Für eine Vorführung der App: Es wird nichts gesendet, und im Status steht „nicht "
+                                  "gesendet“. Was auf der Instanz fehlt, legt dann niemand an; Schritt 7 meldet es.",
     "projekt.approve_box": "Ich gebe Prüfpunkt {gate} frei",
     "projekt.approve_box_help": "Häkchen setzen und „Antwort senden“: Das ist die Freigabe („{gate} freigegeben“). Ohne Häkchen gehen die "
                                 "Änderungswünsche aus dem Feld an die App, und sie überarbeitet das Ergebnis.",

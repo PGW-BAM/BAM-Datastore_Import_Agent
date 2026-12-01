@@ -99,7 +99,7 @@ GOOD = {
     "freigabe": [{"text": "A freigegeben"}, {"text": "Bitte ändern" + "x" * 49_000}],
     "vorprojekt": [{"pick": None, "mode": "new", "note": "Grund"}, {"pick": "synthese", "mode": "adopt"},
                    {"pick": "synthese", "mode": "adapt", "note": "anders"}],
-    "senden": [{"link": "https://github.com/BAMresearch/bam-masterdata/issues/42"}],
+    "senden": [{"link": "https://github.com/BAMresearch/bam-masterdata/issues/42"}, {"ohne_issue": True}],
     "openbis": [{"token": "t" * 4_096}, {"user": "anna", "password": "geheim"}],
     "bestaetigen": [{"confirm": True, "plan": "p"}, {"confirm": False}, {"confirm": False, "plan": "p"}],
 }
@@ -113,7 +113,8 @@ BAD = {
                  {"text": ["A"]}, {"type": "answer", "text": "A"}],
     "vorprojekt": [{"mode": "x"}, {"mode": 5}, {}, {"pick": "synthese"}, {"pick": 5, "mode": "adopt"}, {"mode": "new", "note": 5},
                    {"mode": "new", "note": "x" * 5_001}, {"mode": "new", "extra": 1}],
-    "senden": [{"link": 5}, {"link": ""}, {"link": "x" * 2_001}, {"link": "x", "mehr": 1}, {}, {"url": "x"}],
+    "senden": [{"link": 5}, {"link": ""}, {"link": "x" * 2_001}, {"link": "x", "mehr": 1}, {}, {"url": "x"},
+               {"ohne_issue": "ja"}, {"ohne_issue": False}, {"ohne_issue": True, "link": "x"}],
     "openbis": [{"token": 5}, {"token": ""}, {"token": "t" * 4_097}, {"user": "a"}, {"password": "a"}, {"user": "a", "password": ""},
                 {"user": "a", "password": "p" * 4_097}, {"token": "t", "user": "a"}, {"token": "t", "password": "p"}, {},
                 {"confirm": True}, {"user": 1, "password": 2}],

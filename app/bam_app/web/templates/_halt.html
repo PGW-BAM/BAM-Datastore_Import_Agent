@@ -87,6 +87,11 @@
     {{ ui.feld("link", t("projekt.link_label"), value=values.get("link", ""), hilfe=t("projekt.link_help"), inputmode="url", autocomplete="off") }}
     <div class="aktionen">{{ ui.knopf(t("projekt.link_save"), "haupt") }}</div>
   </form>
+  <form class="formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    <div class="aktionen">{{ ui.knopf(t("projekt.without_issue"), "leise", name="ohne_issue", value="ja", describedby="ohne-issue-hilfe") }}</div>
+    <p class="hinweis" id="ohne-issue-hilfe">{{ t("projekt.without_issue_help") }}</p>
+  </form>
 {% endcall %}
 
 {% elif halt.kind == "openbis" and halt.confirm %}

@@ -213,6 +213,8 @@ def test_colours_and_fonts_only_live_in_the_token_file():
 
 def test_no_external_address_in_templates_and_static_files():
     for path in TEMPLATES + STATIC:
+        if path.suffix == ".png":       # the logo: an image, no text that could name an address
+            continue
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"https?://|//cdn|@import", text), path.name
 
