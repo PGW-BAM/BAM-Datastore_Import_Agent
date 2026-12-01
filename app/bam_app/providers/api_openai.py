@@ -28,10 +28,27 @@ from urllib.parse import urlsplit
 from . import file_tools, models
 from .base import Probe, ProviderError, RunResult, Task, as_cost, hidden_env, write_log
 
-try:
-    import openai
-except ImportError:  # the package is only needed when this provider is used
-    openai = None
+# The SDK is loaded at its first use, as the module attribute `openai` (None when it is not installed): importing it
+# costs several seconds at every start of a worker, also while the worker only waits for an answer of the person.
+
+
+def __getattr__(name: str):
+    """api_openai.openai read from outside (tests read or replace it) before the first use: loaded then."""
+    if name == "openai":
+        return _sdk()
+    raise AttributeError(name)
+
+
+def _sdk():
+    """The openai package (or what a test put in its place), imported once at the first use; None when missing."""
+    found = globals()
+    if "openai" not in found:
+        try:
+            import openai as sdk
+        except ImportError:  # the package is only needed when this provider is used
+            sdk = None
+        found["openai"] = sdk
+    return found["openai"]
 
 MISTRAL = "https://api.mistral.ai/v1"
 ENV_NAMES = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID")   # never taken from the environment
@@ -75,7 +92,7 @@ def _origin(url) -> str:
 
 
 def _is(exc: BaseException, *names: str) -> bool:
-    kinds = tuple(k for k in (getattr(openai, n, None) for n in names) if isinstance(k, type))
+    kinds = tuple(k for k in (getattr(_sdk(), n, None) for n in names) if isinstance(k, type))
     return bool(kinds) and isinstance(exc, kinds)
 
 
@@ -206,7 +223,7 @@ class ApiOpenAI:
         if self.client is None:
             # What is not passed (organization, project) the SDK takes from the environment: so it is not there.
             with hidden_env(*ENV_NAMES):
-                self.client = openai.OpenAI(api_key=self._api_key, base_url=self.base_url)
+                self.client = _sdk().OpenAI(api_key=self._api_key, base_url=self.base_url)
         return self.client
 
     def _options(self, **kw):
@@ -233,7 +250,7 @@ class ApiOpenAI:
         return ProviderError.OTHER, f"Unerwarteter Fehler bei der Anfrage an die API ({type(exc).__name__})."
 
     def probe(self) -> Probe:
-        if openai is None:
+        if _sdk() is None:
             return Probe(False, "nicht installiert", "python -m pip install openai")
         if self._missing_key():
             return Probe(False, "nicht angemeldet", self._key_text())
@@ -264,7 +281,7 @@ class ApiOpenAI:
         """(the ids the endpoint's model list names, ""), or ([], a German sentence) when it cannot be asked or names none.
         Sorted, at most MAX_MODELS, only ids that are valid model names. Asked as the probe asks (same client, 20 seconds,
         no retries); the text of an exception is never passed on, only its class."""
-        if openai is None:
+        if _sdk() is None:
             return [], INSTALL
         if self._missing_key():
             return [], self._key_text()
@@ -280,7 +297,7 @@ class ApiOpenAI:
         return sorted(found)[:MAX_MODELS], ""
 
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
-        if openai is None:
+        if _sdk() is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, INSTALL)
         if self._missing_key():
             return RunResult(False, ProviderError.NOT_LOGGED_IN, self._key_text())

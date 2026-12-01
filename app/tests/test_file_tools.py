@@ -398,6 +398,7 @@ def test_a_backtracking_search_is_stopped(task, monkeypatch):
     import multiprocessing
     import time
     monkeypatch.setattr(file_tools, "SEARCH_SECONDS", 2, raising=False)
+    monkeypatch.setattr(file_tools, "START_SECONDS", 0)
     (task.inp / "boese.txt").write_text("a" * 40 + "!\n", encoding="utf-8")
     start = time.monotonic()
     text, err = run(task, "suche", muster="(a+)+$", pfad="in/boese.txt")

@@ -23,10 +23,27 @@ from typing import Callable
 from . import file_tools, models
 from .base import Probe, ProviderError, RunResult, Task, hidden_env, write_log
 
-try:
-    import anthropic
-except ImportError:  # the package is only needed when this provider is used
-    anthropic = None
+# The SDK is loaded at its first use, as the module attribute `anthropic` (None when it is not installed): importing it
+# costs 20 to 30 s, at every start of a worker, also for projects that work with another provider.
+
+
+def __getattr__(name: str):
+    """api_anthropic.anthropic read from outside (tests read or replace it) before the first use: loaded then."""
+    if name == "anthropic":
+        return _sdk()
+    raise AttributeError(name)
+
+
+def _sdk():
+    """The anthropic package (or what a test put in its place), imported once at the first use; None when missing."""
+    found = globals()
+    if "anthropic" not in found:
+        try:
+            import anthropic as sdk
+        except ImportError:  # the package is only needed when this provider is used
+            sdk = None
+        found["anthropic"] = sdk
+    return found["anthropic"]
 
 ENV_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")   # never taken from the environment
 DEFAULT_URL = "https://api.anthropic.com"
@@ -80,7 +97,8 @@ def _word(value) -> str:
 
 
 def _is(exc: BaseException, *names: str) -> bool:
-    kinds = tuple(k for k in (getattr(anthropic, n, None) for n in names) if isinstance(k, type))
+    sdk = _sdk()
+    kinds = tuple(k for k in (getattr(sdk, n, None) for n in names) if isinstance(k, type))
     return bool(kinds) and isinstance(exc, kinds)
 
 
@@ -180,7 +198,7 @@ class ApiAnthropic:
     def _client(self):
         if self.client is None:
             with hidden_env(*ENV_NAMES):         # the SDK reads these at construction for whatever is not given
-                self.client = anthropic.Anthropic(api_key=self._api_key, base_url=self.effective_url)
+                self.client = _sdk().Anthropic(api_key=self._api_key, base_url=self.effective_url)
         return self.client
 
     def _options(self, **kw):
@@ -190,7 +208,7 @@ class ApiAnthropic:
             return client.with_options(**kw)
 
     def probe(self) -> Probe:
-        if anthropic is None:
+        if _sdk() is None:
             return Probe(False, "nicht installiert", "python -m pip install anthropic")
         if self._missing_key():
             return Probe(False, "nicht angemeldet", self._key_text())
@@ -240,7 +258,7 @@ class ApiAnthropic:
         return client.messages.stream(**kw)
 
     def run(self, task: Task, on_event: Callable | None = None) -> RunResult:
-        if anthropic is None:
+        if _sdk() is None:
             return RunResult(False, ProviderError.NOT_INSTALLED, INSTALL)
         if self._missing_key():
             return RunResult(False, ProviderError.NOT_LOGGED_IN, self._key_text())

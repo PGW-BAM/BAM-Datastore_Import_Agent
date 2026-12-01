@@ -22,7 +22,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import jsonschema
 
 from .base import Task, close_job, is_link, kill_with_me
 
@@ -30,6 +29,7 @@ READ_LINES = 400       # default and maximum per call
 LINE_CHARS = 2000
 MAX_HITS = 100
 SEARCH_SECONDS = 10                  # a search that takes longer is stopped
+START_SECONDS = 30                   # on top, for starting the child: a virus scanner can hold a new python.exe for seconds
 MAX_RESULT_CHARS = 100_000           # what one call returns at most
 MAX_LISTED = 500
 CAP_NOTE = "(Ausgabe gekürzt; bitte gezielter lesen oder suchen)"
@@ -264,7 +264,7 @@ def _suche(task: Task, muster: str, pfad: str = "in") -> str:
     try:
         job = kill_with_me(child)      # Windows: the child ends with the app, also when the app is killed hard
         try:
-            out, _ = child.communicate(request, timeout=SEARCH_SECONDS)
+            out, _ = child.communicate(request, timeout=SEARCH_SECONDS + START_SECONDS)
             if child.returncode == 0:
                 result = json.loads(out.decode("utf-8"))
         except subprocess.TimeoutExpired:
@@ -338,6 +338,7 @@ def execute(task: Task, name: str, args: dict) -> tuple[str, bool]:
     try:
         if not isinstance(name, str) or name not in _RUN:
             return f"Das Werkzeug „{name}“ gibt es nicht. Vorhanden: {', '.join(_RUN)}", True
+        import jsonschema        # here, not at the top: the search child loads this module and has a time limit
         problems = sorted(e.message for e in jsonschema.Draft202012Validator(_BY_NAME[name]["parameters"]).iter_errors(args))
         if problems:      # also catches an input that was cut off while streaming
             return "Der Aufruf passt nicht zum Werkzeug: " + "; ".join(problems), True
