@@ -91,7 +91,7 @@ SPECS: dict[str, TaskSpec] = {s.id: s for s in (
              outputs=("runde.json",), check=validators.runde),
     TaskSpec(id="prd",
              inputs=("interview.md", "ablauf.md", "@repo:templates/prd.md=vorlage/prd.md", f"{EXAMPLE}/prd.md=beispiel/prd.md",
-                     "@repo:app/bam_app/prompts/prinzipien.md=prinzipien.md"),
+                     "@repo:app/bam_app/prompts/prinzipien{lang}.md=prinzipien.md"),
              outputs=("prd.md", "ablauf.md"), check=validators.prd),
     TaskSpec(id="inventar_auswertung",
              inputs=("prd.md", "inventar_kurz.md"),

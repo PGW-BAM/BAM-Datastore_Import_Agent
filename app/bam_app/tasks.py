@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import backend, tiers, validators
+from . import backend, i18n, tiers, validators
 from . import profile as profiles
 from .providers.base import Provider, ProviderError, RunResult, Task
 from .state import FILE as STATE_FILE
@@ -40,7 +40,7 @@ FIX_NOTE = ("Der letzte Stand hat die Prüfung nicht bestanden. Lesen Sie in/pru
             "Punkte. Der letzte Stand liegt bereits unter out/; ändern Sie nur, was nötig ist.")
 REVIEW_FEEDBACK_NOTE = ("Die Person hat Änderungen verlangt: in/aenderungswunsch.md. Was dort verlangt ist, ist kein "
                         "Fehler, auch wenn es vom PRD abweicht.")
-UNCHANGED = "Am Projekt wurde nichts geändert."
+UNCHANGED = i18n.MESSAGES["de"]["err.unchanged"]      # the German text; the person gets it in the project's language
 
 
 @dataclass(frozen=True)
@@ -77,6 +77,11 @@ class Ctx:
     @property
     def pdir(self) -> Path:
         return self.ws.project_dir(self.name)
+
+    @property
+    def language(self) -> str:
+        """de or en, from project.yaml (design 2026-11-30); read each time, so a run never keeps an old value."""
+        return i18n.project_language(self.ws, self.name)
 
 
 @dataclass
@@ -253,6 +258,7 @@ def _sources(ctx: Ctx, spec: TaskSpec) -> list[tuple[Path, str, bool]]:
             out.append((ctx.ws.load(ctx.name)["inventory"], "inventory.json", optional))
         elif item.startswith("@repo:"):
             src, _, rel = item[6:].partition("=")
+            src = src.replace("{lang}", "" if ctx.language == "de" else f"_{ctx.language}")     # e.g. prinzipien_en.md
             out.append((backend.REPO / src, rel or Path(src).name, optional))
         else:
             out.append((ctx.pdir / item, item, optional))
@@ -283,7 +289,7 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
         if not src.is_file():
             if optional:
                 continue
-            raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
+            raise FileNotFoundError(i18n.msg("err.input_missing", ctx.language, task=spec.id, path=rel))
         dst = work / "in" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)       # content only: a read-only source must not make a read-only copy
@@ -292,7 +298,7 @@ def _fill(ctx: Ctx, spec: TaskSpec, work: Path, extra: dict | None, feedback: st
         dst.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, Path):
             if not content.is_file():
-                raise FileNotFoundError(f"Für die Aufgabe „{spec.id}“ fehlt eine Eingabe: {rel}")
+                raise FileNotFoundError(i18n.msg("err.input_missing", ctx.language, task=spec.id, path=rel))
             shutil.copyfile(content, dst)
         else:
             dst.write_text(content if isinstance(content, str) else json.dumps(content, indent=1, ensure_ascii=False),
@@ -319,6 +325,8 @@ def _instructions(ctx: Ctx, spec: TaskSpec, part: Part, work: Path) -> str:
         lines += ["## Überarbeitung", "", "Der bisherige Stand liegt unter out/. Der Anlass der Überarbeitung steht in "
                   "in/revision.md. Ändern Sie nur, was dafür nötig ist.", ""]
     lines += ["## Regeln", "", read("_regeln.md"), ""]
+    if ctx.language == "en":         # a German project gets no section: its AUFGABE.md stays as it was
+        lines += ["## Sprache der Ergebnisse", "", read("_sprache_en.md"), ""]
     rec = profiles.recommendations_md(ctx.profile)
     if rec:
         lines += ["## Empfehlungen des Fachbereichs", "", rec, ""]
@@ -371,12 +379,12 @@ def _run_once(ctx: Ctx, spec: TaskSpec, part: Part, tier: str, size: str, res: T
         if _is_link(work):
             _remove_link(work)
         res.provider_error = ProviderError.OTHER
-        res.errors = ["Der KI-Anbieter hat seinen Arbeitsordner entfernt oder durch eine Verknüpfung ersetzt."]
+        res.errors = [i18n.msg("err.provider_folder", ctx.language)]
         return None
     _strip_links(work)       # before anything of the engine (checks, review, a later seed) touches the folder again
     if not r.ok:
         res.provider_error = r.error or ProviderError.OTHER
-        res.errors = [r.message or f"Der KI-Anbieter hat die Aufgabe nicht beendet ({res.provider_error.value})."]
+        res.errors = [r.message or i18n.msg("err.provider_unfinished", ctx.language, kind=res.provider_error.value)]
         return None
     _clean_out(work / "out", spec.writable)
     return work / "out"
@@ -433,8 +441,7 @@ def _review(ctx: Ctx, spec: TaskSpec, final: Path, tier: str, size: str, res: Ta
     return errors, [b for b in found if b["art"] == "hinweis"]
 
 
-OPEN_FINDINGS = ("Die Gegenprüfung hat Bedenken gemeldet, die die Korrektur nicht ausräumen konnte. Das geprüfte Ergebnis "
-                 "ist übernommen; die Bedenken stehen bei den Hinweisen. Bitte sehen Sie sie vor der Freigabe an.")
+OPEN_FINDINGS = i18n.MESSAGES["de"]["note.open_findings"]       # the German text, as UNCHANGED
 
 
 def _open_finding(error: str) -> dict:
@@ -582,10 +589,12 @@ def run_task(ctx: Ctx, spec: TaskSpec, extra: dict | None = None, feedback: str 
         _run(ctx, spec, extra, feedback, revision, res)
     except OSError as e:           # before the takeover the engine writes only below .work/
         res.ok = False
-        res.errors, res.setup_problem = [f"Dateifehler im Arbeitsordner des Projekts: {e}. {UNCHANGED}"], True
+        res.errors, res.setup_problem = [i18n.msg("err.workdir", ctx.language, error=e,
+                                                  unchanged=i18n.msg("err.unchanged", ctx.language))], True
     except Exception as e:  # noqa: BLE001 - a defect of the engine must not take the app down
         res.ok = False
-        res.errors = [f"Interner Fehler der App bei der Aufgabe „{spec.id}“ ({type(e).__name__}: {e}). {UNCHANGED}"]
+        res.errors = [i18n.msg("err.internal", ctx.language, task=spec.id, kind=type(e).__name__, error=e,
+                               unchanged=i18n.msg("err.unchanged", ctx.language))]
         res.setup_problem = True
     return res
 
@@ -599,7 +608,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
     if ctx.rule is not None and ctx.rule.problem:      # the rule cannot be determined: fail closed, and say why
         return _stop(res, ctx.rule.problem)
     if ctx.rule is not None and not ctx.rule.permits(ctx.provider.id):
-        res.errors = [f"Der Fachbereich lässt den KI-Anbieter „{ctx.provider.id}“ nicht zu."]
+        res.errors = [i18n.msg("err.provider_not_allowed", ctx.language, provider=ctx.provider.id)]
         return None
     size = (ctx.state.data.get("size") or {}).get("class", "klein")
     if size not in tiers.FACTOR:
@@ -659,7 +668,7 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
                 res.errors = errors
                 return None
             final, res.hints = fallback       # the correction broke a check: the checked result goes to the gate instead
-            res.notes.append(OPEN_FINDINGS)
+            res.notes.append(i18n.msg("note.open_findings", ctx.language))
             break
         if not from_review:
             fixes += 1
@@ -679,7 +688,8 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
                 ctx.state.data["notes"][spec.id] = res.hints
             else:
                 ctx.state.data["notes"].pop(spec.id, None)
-        ctx.state.log(f"{spec.id}: übernommen nach {res.runs} {'Lauf' if res.runs == 1 else 'Läufen'}")
+        ctx.state.log(i18n.msg("log.taken_over" if res.runs == 1 else "log.taken_over_n", ctx.language, task=spec.id,
+                               runs=res.runs))
         ctx.state.save()
     except BaseException as e:      # also an interruption must not leave half a result in the project
         left = take.rollback() + on_disk.restore()
@@ -689,23 +699,20 @@ def _run(ctx: Ctx, spec: TaskSpec, extra: dict | None, feedback: str | None, rev
             raise
         why = str(e) if isinstance(e, OSError) else f"{type(e).__name__}: {e}"
         if not left:
-            return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({why}). Ist eine der Dateien in einem "
-                              f"anderen Programm geöffnet? {UNCHANGED}")
-        ctx.state.log(f"{spec.id}: Übernahme abgebrochen, nicht zurückgesetzt: {'; '.join(left)}")
+            return _stop(res, i18n.msg("err.takeover", ctx.language, why=why,
+                                       unchanged=i18n.msg("err.unchanged", ctx.language)))
+        ctx.state.log(i18n.msg("log.takeover_aborted", ctx.language, task=spec.id, files="; ".join(left)))
         try:
             ctx.state.save()
         except OSError:
             pass
-        return _stop(res, f"Das Ergebnis ließ sich nicht ins Projekt übernehmen ({why}), und das Zurücksetzen ist nicht "
-                          f"vollständig gelungen. Bitte prüfen Sie diese Dateien, bevor Sie die Aufgabe wiederholen: "
-                          f"{'; '.join(left)}.")
+        return _stop(res, i18n.msg("err.takeover_rollback", ctx.language, why=why, files="; ".join(left)))
     res.ok = True
     left = take.finish()
     if left:        # the result is in; say what is in the way of the next run instead of letting it stumble there
-        res.notes.append(f"Das Ergebnis ist übernommen. Der Stand davor ließ sich aber nicht löschen: {', '.join(left)}. "
-                         "Bitte löschen Sie diese Dateien von Hand; vorher lässt sich die Aufgabe nicht wiederholen.")
+        res.notes.append(i18n.msg("note.takeover_left", ctx.language, files=", ".join(left)))
         try:
-            ctx.state.log(f"{spec.id}: Stand vor der Übernahme nicht gelöscht: {', '.join(left)}")
+            ctx.state.log(i18n.msg("log.takeover_left", ctx.language, task=spec.id, files=", ".join(left)))
             ctx.state.save()
         except Exception:  # noqa: BLE001 - the takeover itself is done and recorded
             pass

@@ -3,7 +3,7 @@
       {% set nav = "start" | "ki" | "einrichtung" %}   which menu entry is marked
       {% set eyebrow = "..." %}  {% set heading = "..." %}   the petrol band; without a heading there is no band
     and may fill the blocks title, band (lead and meta lines under the heading), leiste (the step bar), main, scripts. -#}
-<html lang="de">
+<html lang="{{ lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -36,6 +36,15 @@
     <a href="{{ url('/') }}"{% if here == "start" %} aria-current="page"{% endif %}>{{ t("nav.start") }}</a>
     <a href="{{ url('/ki') }}"{% if here == "ki" %} aria-current="page"{% endif %}>{{ t("nav.ai") }}</a>
     <a href="{{ url('/einrichtung') }}"{% if here == "einrichtung" %} aria-current="page"{% endif %}>{{ t("nav.setup") }}</a>
+  {% if not project %}{#- the pages of a project speak the project's language; the others that of the settings -#}
+  {% set other = "en" if lang == "de" else "de" %}
+  <form class="sprache-wahl" method="post" action="{{ url('/sprache') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input type="hidden" name="sprache" value="{{ other }}">
+    <input type="hidden" name="zurueck" value="{{ here }}">
+    <button type="submit" class="sprache-knopf" lang="{{ other }}" title="{{ t('frame.language_label') }}">{{ t("frame.language_to") }}</button>
+  </form>
+  {% endif %}
   </nav>
   </div>
   {% endif %}

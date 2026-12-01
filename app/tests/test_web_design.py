@@ -172,11 +172,12 @@ def test_step_labels_break_only_between_words_or_at_soft_hyphens():
     assert "overflow-wrap:normal" in rule and "word-break:normal" in rule and "hyphens:auto" in rule
     keys = [k for k in texts.TEXTS if re.fullmatch(r"muster\.(wf\d|cp[A-E])|setup\.step\d", k)]
     assert len(keys) == 16
-    for key in keys:
-        for word in re.split(r"[ \-]", texts.TEXTS[key]):
-            if len(word.replace("\N{SOFT HYPHEN}", "")) > 10:
-                assert "\N{SOFT HYPHEN}" in word, (key, word)
-    assert '<html lang="de">' in (WEB / "templates" / "base.html").read_text(encoding="utf-8")
+    for table in (texts.TEXTS, texts.TEXTS_EN):          # both languages of a project (bam_app.i18n)
+        for key in keys:
+            for word in re.split(r"[ \-]", table[key]):
+                if len(word.replace("\N{SOFT HYPHEN}", "")) > 10:
+                    assert "\N{SOFT HYPHEN}" in word, (key, word)
+    assert '<html lang="{{ lang }}">' in (WEB / "templates" / "base.html").read_text(encoding="utf-8")
 
 
 def test_muster_shows_the_card_with_a_closed_form_block(tmp_path):

@@ -117,11 +117,14 @@ class Workspace:
         return backend.load_project(self.root, name)
 
     def create_project(self, name: str, *, title: str, title_en: str, division: str, instance: str, space: str,
-                       project: str, inventory_projects: list[str] | tuple[str, ...] = (), summary_en: str = "") -> Path:
+                       project: str, inventory_projects: list[str] | tuple[str, ...] = (), summary_en: str = "",
+                       language: str = "de") -> Path:
         """Create projects/<name>/ with project.yaml and the starter files. Nothing is left behind when it fails."""
         if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in RESERVED:
             raise ValueError(f"Projektname „{name}“: 2 bis 41 Zeichen, nur Kleinbuchstaben, Ziffern und Unterstrich, beginnend "
                              "mit einem Buchstaben; keine von Windows reservierten Namen wie „con“ oder „nul“")
+        if language not in ("de", "en"):        # the language of the whole run (bam_app.i18n), chosen once here
+            raise ValueError(f"Sprache „{language}“: erlaubt sind de und en")
         if isinstance(inventory_projects, str):
             raise ValueError("inventory_projects: Liste erwartet, nicht ein einzelner Text")
         pdir = self.project_dir(name)
@@ -134,6 +137,7 @@ class Workspace:
             "space": _text(space, "space").upper(), "project": _text(project, "project").upper(),
             "inventory_projects": [_text(p, "inventory_projects").rstrip("/").upper() for p in inventory_projects],
             "bam_masterdata": f"{backend.STANDARD_REF} (noch nicht geprüft)",
+            "language": language,
         }
         problems = code_problems(cfg) + backend.schema_errors(cfg, "project")
         if problems:

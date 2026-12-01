@@ -75,10 +75,10 @@ def test_inventory_md(d):
     write(d, "inventory.md", "# Ist-Stand\n\n## Stand\n\n## Standard-Typen\n\n## Altbestand\n\n## Geräte\n\n## Vergebene Codes\n")
     assert validators.inventory_md(d) == []
     write(d, "inventory.md", "# Ist-Stand\n\n## Stand\n")
-    assert validators.inventory_md(d) == ["inventory.md: Abschnitt „Standard-Typen“ fehlt",
-                                          "inventory.md: Abschnitt „Altbestand“ fehlt",
-                                          "inventory.md: Abschnitt „Geräte“ fehlt",
-                                          "inventory.md: Abschnitt „Vergebene Codes“ fehlt"]
+    assert validators.inventory_md(d) == ["inventory.md: Abschnitt „Standard-Typen / Standard types“ fehlt",
+                                          "inventory.md: Abschnitt „Altbestand / Legacy“ fehlt",
+                                          "inventory.md: Abschnitt „Geräte / Instruments“ fehlt",
+                                          "inventory.md: Abschnitt „Vergebene Codes / Assigned codes“ fehlt"]
 
 
 def test_no_validator_raises_on_missing_wrong_or_undecodable_files(d):

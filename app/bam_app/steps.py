@@ -14,6 +14,7 @@ Three rules hold for every answer:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backend, inventar, openbis, settings, sizing, standard, tasks, tiers, validators
+from . import backend, i18n, inventar, openbis, settings, sizing, standard, tasks, tiers, validators
 from . import profile as profiles
 from .catalog import SPECS
 from .providers.base import Provider
@@ -36,10 +37,12 @@ SOURCES = {4: ("prd.md", "ablauf.md"), 5: ("design.json",), 6: ("design.json", "
 PRD_CHANGED = ("Die Anforderungen (in/prd.md, in/ablauf.md, in/requirements.json) wurden nach der letzten Freigabe geändert. "
                "Passen Sie die Struktur an den neuen Stand an und ändern Sie nur, was dafür nötig ist.")
 ISSUES = "https://github.com/BAMresearch/bam-masterdata/issues/"
-FIRST_ROUND = {"fertig": False, "schritt": "Ablauf in eigenen Worten", "verstanden": "", "fragen": [{
-    "id": "ablauf",
-    "frage": "Beschreiben Sie Ihren Ablauf in Stichpunkten: Welche Schritte gibt es, in welcher Reihenfolge, "
-             "und worum dreht er sich (Probe, Charge, Bauteil …)?"}]}
+def first_round(lang: str = i18n.DEFAULT) -> dict:
+    """The first round of the interview: the person's own words, asked in the language of the project."""
+    return {"fertig": False, "schritt": i18n.msg("first.topic", lang), "verstanden": "",
+            "fragen": [{"id": "ablauf", "frage": i18n.msg("first.question", lang)}]}
+
+
 # After this many rounds the interview ends without asking the AI again; what is still open goes into the PRD as open.
 # (First real start, 2026-11-27: the AI never said "fertig" and began again with step 01 after 28 rounds.)
 MAX_ROUNDS = 30
@@ -85,9 +88,9 @@ def _read(path: Path):
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as e:
-        raise Unreadable(f"Die Datei {path.name} lässt sich nicht lesen ({e.strerror or type(e).__name__}).") from None
+        raise Unreadable(_e("err.file_unreadable", name=path.name, why=e.strerror or type(e).__name__)) from None
     except ValueError as e:
-        raise Unreadable(f"Die Datei {path.name} ist kein gültiges JSON ({e}).") from None
+        raise Unreadable(_e("err.file_json", name=path.name, error=e)) from None
 
 
 def _newest(pdir: Path, kind: str) -> dict | None:
@@ -121,6 +124,25 @@ def open_flow(ws: Workspace, name: str, provider: Provider, user: str, session: 
     return Flow(ctx=ctx, user=user, session=session, refresh_standard=refresh_standard)
 
 
+def _m(f: Flow, key: str, **values) -> str:
+    """A text for the person in the language of the project."""
+    return i18n.msg(key, f.ctx.language, **values)
+
+
+def _e(key: str, **values) -> str:
+    """An error text or note in the language of the step that runs (set by _in_language)."""
+    return i18n.msg(key, **values)
+
+
+def _in_language(fn):
+    """Everything a public step does speaks the language of its project, also tasks and openBIS below it."""
+    @functools.wraps(fn)
+    def run(f: Flow, *args, **kwargs):
+        with i18n.use(f.ctx.language):
+            return fn(f, *args, **kwargs)
+    return run
+
+
 def _division(f: Flow) -> str:
     return f.ctx.ws.load(f.ctx.name)["cfg"].get("division", "")
 
@@ -129,9 +151,9 @@ def _task(f: Flow, task_id: str, **kw) -> Stop | None:
     res = tasks.run_task(f.ctx, SPECS[task_id], **kw)
     f.notes += res.notes
     if res.runs > 0 and f.ctx.provider.id != "fake" and (res.cost > 0 or res.cost_unknown):   # the replay provider has no costs
-        f.notes.append(f"Kosten dieser Aufgabe ({task_id}): {res.cost:.2f} USD"
-                       + (" (unvollständig: für mindestens einen Lauf ist der Preis unbekannt)" if res.cost_unknown else "")
-                       + (" (zum Teil laut Anbieter)" if res.cost_by_provider else ""))
+        f.notes.append(" ".join([_e("note.cost", task=task_id, cost=f"{res.cost:.2f}")]
+                                + ([_e("note.cost_unknown")] if res.cost_unknown else [])
+                                + ([_e("note.cost_by_provider")] if res.cost_by_provider else [])))
     if res.ok:
         return None
     return Stop("fehler", "\n".join(res.errors),
@@ -182,18 +204,16 @@ def _openbis(f: Flow, action: str, confirmed: bool = False) -> tuple[int, str] |
         f.session = None
         if f.relogin == action:          # a new sign-in did not help: do not ask again and again
             f.relogin = ""
-            return Stop("fehler", "openBIS nimmt die Anmeldung für diese Aktion auch nach erneutem Anmelden nicht an. "
-                                  "Bitte prüfen Sie Ihr Token und wenden Sie sich sonst an das Data-Store-Team.")
+            return Stop("fehler", _e("err.relogin"))
         f.relogin = action
         return _need_session(f, action, str(e))
     except backend.ToolError as e:      # openbis.run has struck the token out of this text
-        return Stop("fehler", f"Die Aktion „{action}“ ist gescheitert:\n{e}\nBei Verbindungsproblemen: VPN an? Instanz richtig?")
+        return Stop("fehler", _e("err.action_failed", action=action, error=e))
     except (OSError, ValueError, KeyError) as e:      # a file of the project, not the connection
-        return Stop("fehler", f"Die Aktion „{action}“ ist an einer Datei des Projekts gescheitert "
-                              f"({type(e).__name__}: {openbis.clean(str(e), f.session)}).")
+        return Stop("fehler", _e("err.action_file", action=action, kind=type(e).__name__,
+                                 error=openbis.clean(str(e), f.session)))
     except Exception as e:  # noqa: BLE001 - anything else: only its kind, the text is not ours to show
-        return Stop("fehler", f"openBIS ist nicht erreichbar oder hat den Aufruf abgelehnt ({type(e).__name__}). "
-                              "VPN an? Instanz richtig?")
+        return Stop("fehler", _e("err.unreachable", kind=type(e).__name__))
 
 
 # --------------------------------------------------------------------------------------------
@@ -226,13 +246,12 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
         s.data["standard"] = {**last, "tried_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                               "problem": up.reason}
         if up.rebuilt:        # no connection, but the catalog was built from the copy that is there: say which state
-            s.log(f"Katalog aus der vorhandenen Kopie von bam-masterdata gebaut (Stand {up.sha[:7]} vom {up.date}), "
-                  "nicht frisch von GitHub geprüft")
+            s.log(_e("log.catalog_copy", sha=up.sha[:7], date=up.date))
             _write_ref(p, f"{up.ref}@{up.sha[:7]} (nicht frisch geprüft)")
         if not catalog.is_file():
-            return Stop("fehler", f"Der Standard (bam-masterdata) liegt noch nicht vor. {up.reason}",
+            return Stop("fehler", _e("err.no_standard", reason=up.reason),
                         data={"standard": up.kind, "detail": up.detail})
-        msg = f"Standard nicht aktualisiert: {up.reason} Es gilt der Stand vom {(last.get('checked_at') or 'unbekannt')[:10]}."
+        msg = _e("log.standard_kept", reason=up.reason, date=(last.get("checked_at") or _e("log.unknown"))[:10])
         if not s.data["log"] or s.data["log"][-1]["text"] != msg:
             s.log(msg)
         return None
@@ -247,16 +266,16 @@ def _standard(f: Flow, force: bool = False) -> Stop | None:
         # the comparison with the old state cannot be made: to be safe, the comparison is done again
         if _done(s, 5):
             s.data["steps"].pop("5", None)
-            s.log("Der Vergleichsstand des Standards fehlte oder war nicht lesbar; der Abgleich läuft zur Sicherheit neu")
+            s.log(_e("log.compare_missing"))
     elif old_index is not None and last.get("sha") != up.sha:
         hit = standard.touches(standard.diff(old_index, new_index), p)
         if hit["now_in_standard"] or hit["used_changed"]:
             s.data["steps"].pop("5", None)
             s.data["notes"]["standard"] = hit
-            s.log("Der Standard hat sich geändert und berührt das Projekt, der Abgleich läuft neu"
-                  + (": inzwischen im Standard: " + ", ".join(hit["now_in_standard"]) if hit["now_in_standard"] else ""))
+            s.log(_e("log.standard_touches")
+                  + (": " + _e("log.now_in_standard", items=", ".join(hit["now_in_standard"])) if hit["now_in_standard"] else ""))
         else:
-            s.log(f"Standard aktualisiert auf {up.ref}@{up.sha[:7]}, ohne Auswirkungen auf das Projekt")
+            s.log(_e("log.standard_updated", ref=f"{up.ref}@{up.sha[:7]}"))
     # in this order: if a write fails, the state still names the old commit or the index is still the old one, and
     # the next check compares again. The other way round a change of the standard could be lost.
     _write_ref(p, f"{up.ref}@{up.sha[:7]}")
@@ -270,7 +289,7 @@ def _reopen_stale(f: Flow) -> None:
     s = f.ctx.state
     for gate in GATES:
         if s.gate(gate) == "veraltet":
-            s.log(f"Freigabe {gate} gilt nicht mehr: {', '.join(s.stale_files(gate))} geändert")
+            s.log(_e("log.stale", gate=gate, files=", ".join(s.stale_files(gate))))
             del s.data["gates"][gate]
             s.data["steps"].pop(str(GATE_STEP[gate]), None)
             if gate == "E":
@@ -301,12 +320,12 @@ def _follow_sources(f: Flow) -> None:
             continue
         # all resets in memory first, then the file operation, and the record of the step last: a pass that fails in
         # between is repeated whole at the next advance
-        s.log(f"Schritt {step} wird wiederholt: {', '.join(changed)} geändert")
+        s.log(_e("log.repeat", step=step, files=", ".join(changed)))
         s.data["steps"].pop(str(step), None)
         if step == 4:
             size = s.data.pop("size", None)
             if size and size.get("set_by") == "person":
-                s.log("Die von Hand gesetzte Projektgröße wird neu gezählt; bei Bedarf bitte erneut verschieben")
+                s.log(_e("log.size_recount"))
             s.data["design"] = {"done": False, "revise": (p / "design.json").is_file()}
             s.data["gates"].pop("B", None)
             _unshow(f, "B")
@@ -335,9 +354,10 @@ def _s1(f: Flow) -> Stop | None:
     s = f.ctx.state
     if not _done(s, 1):
         if not (f.ctx.ws.root / "generated" / "catalog.json").is_file():
-            return Stop("fehler", "Im Arbeitsordner fehlt der Katalog des Standards (generated/catalog.json).")
+            return Stop("fehler", _e("err.no_catalog"))
         st = s.data.get("standard") or {}
-        s.step_done(1, f"Standard {st['ref']}@{st['sha'][:7]} vom {st['date']}" if st.get("sha") else "Katalog vorhanden")
+        s.step_done(1, _e("done.standard", ref=f"{st['ref']}@{st['sha'][:7]}", date=st["date"]) if st.get("sha")
+                    else _e("done.catalog"))
     return None
 
 
@@ -353,7 +373,7 @@ def _s2(f: Flow) -> Stop | None:
         iv["done"] = False                           # the PRD or the flow is gone: both are written again from the interview
         _unshow(f, "A")
     if iv["done"]:
-        return _page(f, "A", "Bitte prüfen Sie die Anforderungen: Stimmt der Ablauf, fehlt etwas?")
+        return _page(f, "A", _m(f, "gate.A"))
     if not (p / "ablauf.md").is_file():              # an input of the tasks of this step: the starter file again
         starter = (backend.REPO / "templates" / "ablauf.md").read_text(encoding="utf-8")
         (p / "ablauf.md").write_text(starter.replace("<name>", f.ctx.name), encoding="utf-8")
@@ -362,18 +382,17 @@ def _s2(f: Flow) -> Stop | None:
             return Stop("fragen", data=_plain_round(_read(p / "runde.json")))
         except Unreadable:                           # the questions are gone: they are asked again, never an error to repair
             if iv["round"] <= 1:
-                (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
+                (p / "runde.json").write_text(json.dumps(first_round(f.ctx.language), ensure_ascii=False), encoding="utf-8")
                 iv.update(round=1, pending=True)
-                return Stop("fragen", data=FIRST_ROUND)
+                return Stop("fragen", data=first_round(f.ctx.language))
             iv.update(round=iv["round"] - 1, pending=False)       # the AI is asked for this round again
     if iv["round"] == 0:
-        (p / "runde.json").write_text(json.dumps(FIRST_ROUND, ensure_ascii=False), encoding="utf-8")
+        (p / "runde.json").write_text(json.dumps(first_round(f.ctx.language), ensure_ascii=False), encoding="utf-8")
         iv.update(round=1, pending=True)
-        return Stop("fragen", data=FIRST_ROUND)
+        return Stop("fragen", data=first_round(f.ctx.language))
     if not iv.get("ready") and iv["round"] >= MAX_ROUNDS:
         iv["ready"] = True
-        f.notes.append(f"Das Interview endet nach {MAX_ROUNDS} Runden. Was noch offen ist, steht in den Anforderungen "
-                       "unter „Offen“.")
+        f.notes.append(_m(f, "interview.max", n=MAX_ROUNDS))
     if not iv.get("ready"):                          # ready: the interview is complete, only the PRD is missing
         write_overview(p, iv["round"])
         stop = _task(f, "interview_runde")
@@ -388,7 +407,7 @@ def _s2(f: Flow) -> Stop | None:
     if stop:
         return stop
     iv["done"] = True
-    return _page(f, "A", "Bitte prüfen Sie die Anforderungen: Stimmt der Ablauf, fehlt etwas?")
+    return _page(f, "A", _m(f, "gate.A"))
 
 
 def _inventory_ok(prj: dict) -> bool:
@@ -417,10 +436,9 @@ def _digest(f: Flow, prj: dict) -> Stop | None:
         rows = []
         for p in gone:
             near = inventar.similar_projects(p, inv)
-            rows.append(f"- {p}" + (f": gemeint vielleicht {' oder '.join(near)}?" if near else ""))
-        return Stop("fehler", "Diese Inventar-Projekte gibt es auf der Instanz nicht:\n" + "\n".join(rows)
-                    + f"\nBitte unter inventory_projects in {f.ctx.pdir / 'project.yaml'} korrigieren und dann "
-                      "weiterarbeiten (die App liest die Instanz dann neu).")
+            rows.append(f"- {p}" + (": " + _e("err.inventory_near", near=f" {_e('err.or')} ".join(near)) if near else ""))
+        return Stop("fehler", _e("err.inventory_missing") + "\n" + "\n".join(rows)
+                    + "\n" + _e("err.inventory_fix", path=f.ctx.pdir / "project.yaml"))
     catalog = _read(f.ctx.ws.root / "generated" / "catalog.json")
     (f.ctx.pdir / "inventar_kurz.md").write_text(inventar.digest(inv, catalog, own), encoding="utf-8")
     return None
@@ -434,11 +452,10 @@ def _s3(f: Flow) -> Stop | None:
     if not _inventory_ok(prj):
         problems = code_problems(prj["cfg"])
         if problems:                 # before the sign-in: openBIS would refuse the read anyway
-            return Stop("fehler", "Die Einstellungen des Projekts passen nicht zu openBIS:\n" + "\n".join(problems)
-                        + f"\nBitte in {f.ctx.pdir / 'project.yaml'} korrigieren und dann weiterarbeiten.")
+            return Stop("fehler", _e("err.settings") + "\n" + "\n".join(problems)
+                        + "\n" + _e("err.settings_fix", path=f.ctx.pdir / "project.yaml"))
         if f.session is None:
-            return _need_session(f, "lesen", "Bitte melden Sie sich an openBIS an, damit die App den Stand der Instanz lesen kann. "
-                                             "Gelesen werden nur Typen und die Projekte aus den Einstellungen, keine Messdaten.")
+            return _need_session(f, "lesen", _m(f, "login.read"))
         res = _openbis(f, "lesen")
         if isinstance(res, Stop):
             return res
@@ -475,9 +492,9 @@ def _s4(f: Flow) -> Stop | None:
     if _done(s, 4):
         return None
     if s.gate("B") == "freigegeben":
-        s.step_done(4, f"Variante {s.data['gates']['B'].get('variant') or _read(p / 'design.json').get('variant', '')}")
+        s.step_done(4, _e("done.variant", v=s.data["gates"]["B"].get("variant") or _read(p / "design.json").get("variant", "")))
         return None
-    question = "Bitte prüfen Sie die Struktur: Würde jemand im Labor die Serientabelle so lesen wollen?"
+    question = _m(f, "gate.B")
     if s.data["design"]["done"] and not (p / "design.json").is_file():
         s.data["design"] = {"done": False}           # the structure is gone: it is designed again
         _unshow(f, "B")
@@ -492,8 +509,7 @@ def _s4(f: Flow) -> Stop | None:
     if s.data.get("precedent") is None:
         found = profiles.precedents(f.ctx.ws, _division(f), f.ctx.profile, exclude=f.ctx.name)
         if found:
-            return Stop("vorprojekt", "Im Fachbereich gibt es Projekte mit freigegebener Struktur. Möchten Sie eine davon "
-                                      "übernehmen, anpassen oder neu entwerfen?", data={"precedents": found})
+            return Stop("vorprojekt", _m(f, "precedent"), data={"precedents": found})
         s.data["precedent"] = {"project": None, "mode": "new", "note": ""}
     extra = _precedent_extra(f)
     if extra is None:                                # the model project is gone: offer the choice again
@@ -536,9 +552,9 @@ def _gap_outcome(f: Flow, before: str | None) -> None:
     s.step_done(5, ", ".join(f"{k} {v}" for k, v in validators.gap_classes(text).items() if v))
     if not validators.needs_request(text):
         for gate in ("C", "D"):
-            s.skip_gate(gate, "nichts zu beantragen")
+            s.skip_gate(gate, _e("done.nothing"))
         for n in (6, 7):
-            s.step_done(n, "nichts zu beantragen", skipped=True)
+            s.step_done(n, _e("done.nothing"), skipped=True)
         s.data["made_from"].pop("6", None)          # there is no request any more that could follow its sources
 
 
@@ -555,10 +571,10 @@ def _s6(f: Flow) -> Stop | None:
             return stop
         problems = validators.declarative_folder(p / "datamodel")     # these files get loaded: nothing unchecked among them
         if problems:
-            return Stop("fehler", "Im Ordner datamodel liegt etwas, das die App nicht laden darf:\n" + "\n".join(problems))
+            return Stop("fehler", _e("err.datamodel_files") + "\n" + "\n".join(problems))
         spec, err = backend.export_spec(p / "datamodel")
         if spec is None:
-            return Stop("fehler", f"Die neuen Klassen lassen sich nicht laden: {err}")
+            return Stop("fehler", _e("err.classes", error=err))
         backend.bridge.write_json(p / "spec.json", spec)
         try:
             backend.build_request(f.ctx.ws.root, f.ctx.name)
@@ -570,14 +586,13 @@ def _s6(f: Flow) -> Stop | None:
         _made(f, 6)
         s.data["request"]["built"] = True
     if s.gate("C") != "freigegeben":
-        return _page(f, "C", "Bitte prüfen Sie den Antrag: Ist jedes neue Element wirklich neu, oder reicht ein vorhandenes?")
+        return _page(f, "C", _m(f, "gate.C"))
     if s.gate("D") != "freigegeben":
-        return Stop("senden", "Bitte senden Sie den Antrag selbst: Issue bei bam-masterdata anlegen, dann die Mail an "
-                              "datastore@bam.de. Tragen Sie danach den Link des Issues ein.",
+        return Stop("senden", _m(f, "send"),
                     gate="D", page=p / "review" / "antrag.html",
                     data={"issue": str(p / "request" / "issue.md"), "mail": str(p / "request" / "mail.txt"),
                           "url": ISSUES + "new"})
-    s.step_done(6, s.data["gates"]["D"].get("note") or "gesendet")
+    s.step_done(6, s.data["gates"]["D"].get("note") or _e("done.sent"))
     return None
 
 
@@ -586,28 +601,26 @@ def _s7(f: Flow) -> Stop | None:
     if _done(s, 7):
         return None
     if f.session is None:
-        return _need_session(f, "pruefen", "Bitte melden Sie sich an openBIS an. Die App prüft, ob alles Beantragte angelegt ist.")
+        return _need_session(f, "pruefen", _m(f, "login.check"))
     res = _openbis(f, "pruefen")
     if isinstance(res, Stop):
         return res
     if res[0] == 0:
-        s.step_done(7, "bereit")
+        s.step_done(7, _e("done.ready"))
         return None
     admin = [m for m in (_newest(p, "check") or {"missing": []})["missing"] if m["who"] == "admin"]
     if not admin:
         own = [str(m.get("what", "")) for m in (_newest(p, "check") or {"missing": []})["missing"]]
         if own:
-            f.notes.append("Auf der Instanz fehlt noch etwas, das Sie oder Ihr Fachbereich selbst eintragen (das "
-                           "Data-Store-Team ist dafür nicht nötig): " + "; ".join(own[:8]) + (" …" if len(own) > 8 else ""))
-        s.step_done(7, "nur Geräte oder eigene Angaben fehlen")
+            f.notes.append(_e("note.own_missing", items="; ".join(own[:8]) + (" …" if len(own) > 8 else "")))
+        s.step_done(7, _e("done.own_missing"))
         return None
     if s.data.get("delivery") != admin or not (p / "request" / "nachfrage.md").is_file():
         stop = _task(f, "nachfrage")
         if stop:
             return stop
         s.data["delivery"] = admin
-    return Stop("admin", "Auf der Instanz fehlt noch etwas, das nur das Data-Store-Team anlegen kann. Eine Nachfrage für "
-                         "das Issue liegt bereit.", data={"missing": admin, "followup": str(p / "request" / "nachfrage.md")})
+    return Stop("admin", _m(f, "admin"), data={"missing": admin, "followup": str(p / "request" / "nachfrage.md")})
 
 
 def _rights(f: Flow) -> Stop | None:
@@ -618,7 +631,7 @@ def _rights(f: Flow) -> Stop | None:
 
     role_list = openbis.roles(f.session)
     if role_list is None:
-        note("Ihre Rechte auf der Instanz ließen sich nicht vorab prüfen. openBIS prüft sie beim Anlegen selbst.")
+        note(_e("note.rights_unknown"))
         return None
     structure = _read(f.ctx.pdir / "structure.json")
     space = structure["space"].upper()
@@ -627,14 +640,11 @@ def _rights(f: Flow) -> Stop | None:
     prj = f.ctx.ws.load(f.ctx.name)
     exists = project in (_read(prj["inventory"]).get("projects", []) if prj["inventory"].is_file() else [])
     if not exists and not may["create_project"]:
-        return Stop("fehler", f"Sie dürfen im Space {space} kein Projekt anlegen. Das können dort nur Data Store Steward "
-                              "oder Fachbereichsleitung. Im eigenen Home Space dürfen Sie es selbst.", data={"rights": may})
+        return Stop("fehler", _e("err.no_create_project", space=space), data={"rights": may})
     if not may["create_objects"]:
-        return Stop("fehler", f"Sie haben in {project} kein Schreibrecht. Bitte wenden Sie sich an Ihren Data Store Steward.",
-                    data={"rights": may})
+        return Stop("fehler", _e("err.no_write", project=project), data={"rights": may})
     if may["only_by_instance_role"]:
-        note("Auf dieser Instanz dürfen Sie das nur, weil Sie dort eine Rolle für die ganze Instanz haben (Test-Instanz). "
-             "Auf der Haupt-Instanz des Data Store gelten nur die Rechte in Ihrem eigenen Space.")
+        note(_e("note.instance_role"))
     return None
 
 
@@ -659,7 +669,7 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
     if not b["dryrun"]:
         _read(p / "structure.json")              # a broken list is named here; the bridge's own text does not say which file
         if f.session is None:
-            return _need_session(f, "trockenlauf", "Bitte melden Sie sich an openBIS an. Der Trockenlauf zeigt, was angelegt würde, und ändert nichts.")
+            return _need_session(f, "trockenlauf", _m(f, "login.dryrun"))
         stop = _rights(f)
         if stop:
             return stop
@@ -672,14 +682,14 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
             return Stop("fehler", res[1])
         report = _newest(p, "dryrun")
         if report is None:
-            return Stop("fehler", "Der Trockenlauf hat keinen Bericht hinterlassen (reports/dryrun_*.json).")
+            return Stop("fehler", _e("err.no_dryrun_report"))
         b["dryrun_count"] = len(report["created"])
         s.data.pop("asked", None)
         b["dryrun"] = True
     if s.gate("E") != "freigegeben":
-        return _page(f, "E", "Bitte prüfen Sie den Trockenlauf: richtige Instanz, richtiger Space, genau das Erwartete?")
+        return _page(f, "E", _m(f, "gate.E"))
     if f.session is None:
-        return _need_session(f, "anlegen", "Bitte melden Sie sich an openBIS an, um die Struktur anzulegen.")
+        return _need_session(f, "anlegen", _m(f, "login.create"))
     stop = _rights(f)                            # again: the person may have signed in anew, as someone else
     if stop:
         return stop
@@ -688,8 +698,7 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
         prj = f.ctx.ws.load(f.ctx.name)
         where = f"/{prj['cfg']['space']}/{prj['cfg']['project']}".upper()
         s.data["asked"] = plan
-        return Stop("openbis", f"{b['dryrun_count']} Einträge auf {prj['instance']} in {where} anlegen? Angelegt wird "
-                               "nur, was fehlt; nichts wird geändert oder gelöscht.",
+        return Stop("openbis", _m(f, "confirm", count=b['dryrun_count'], instance=prj['instance'], where=where),
                     data={"action": "anlegen", "confirm": True, "instance": prj["instance"], "space": prj["cfg"]["space"],
                           "project": where, "count": b["dryrun_count"], "plan": plan})
     s.data.pop("asked", None)
@@ -698,10 +707,11 @@ def _s8(f: Flow, confirmed: str | bool = False) -> Stop | None:
         return res
     if res[0] != 0:
         return Stop("fehler", res[1])
-    s.step_done(8, "angelegt")
+    s.step_done(8, _e("done.created"))
     return None
 
 
+@_in_language
 def advance(f: Flow) -> Stop:
     """Go on until a person is needed. Never raises for what can go wrong with files and tools; saves in every case."""
     # the confirmation before creating counts for this pass only: if the pass stops earlier, it has to be given again
@@ -717,16 +727,14 @@ def advance(f: Flow) -> Stop:
         else:
             stop = _s8(f, confirmed)
     except Unreadable as e:
-        stop = Stop("fehler", f"{e} Bitte die Datei reparieren oder löschen; danach geht es an dieser Stelle weiter.")
+        stop = Stop("fehler", _e("err.unreadable", error=e))
     except backend.ToolError as e:
         stop = Stop("fehler", openbis.clean(str(e), f.session))
     except OSError as e:     # an everyday problem with a file (open in another program, no rights), not a defect of the app
         name = Path(str(e.filename)).name if e.filename else "?"
-        stop = Stop("fehler", f"Eine Datei des Projekts ließ sich nicht lesen oder schreiben ({name}: "
-                              f"{e.strerror or type(e).__name__}). Ist sie in einem anderen Programm geöffnet?")
+        stop = Stop("fehler", _e("err.file_io", name=name, why=e.strerror or type(e).__name__))
     except Exception as e:  # noqa: BLE001 - a defect or a broken file must not end the session without a word
-        stop = Stop("fehler", "Der Ablauf ist an einem unerwarteten Fehler gescheitert "
-                              f"({type(e).__name__}: {openbis.clean(str(e), f.session)}). Der Stand des Projekts ist gespeichert.",
+        stop = Stop("fehler", _e("err.unexpected", kind=type(e).__name__, error=openbis.clean(str(e), f.session)),
                     data={"unexpected": True})
     finally:
         try:
@@ -735,9 +743,8 @@ def advance(f: Flow) -> Stop:
             if stop is not None and stop.kind == "freigabe":
                 _unshow(f, stop.gate)                # the person is not shown this page: no answer to it counts
             if stop is None or stop.kind != "fehler":
-                stop = Stop("fehler", "Der Stand des Projekts (status.json) ließ sich nicht speichern. Ist die Datei in "
-                                      "einem anderen Programm geöffnet?")
-    return stop or Stop("fertig", "Alle Schritte sind erledigt. Die Struktur steht auf der Instanz.")
+                stop = Stop("fehler", _e("err.status_save"))
+    return stop or Stop("fertig", _m(f, "done"))
 
 
 # --------------------------------------------------------------------------------------------
@@ -809,6 +816,7 @@ def write_overview(p: Path, done_rounds: int) -> None:
     (p / OVERVIEW).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@_in_language
 def answer_round(f: Flow, answers: dict[str, str], end: bool = False) -> None:
     """Append the round to interview.md. The app keeps the record, not the AI provider.
     end: the person says that enough was asked; the next pass writes the PRD from what is there."""
@@ -830,6 +838,7 @@ def answer_round(f: Flow, answers: dict[str, str], end: bool = False) -> None:
     s.save()
 
 
+@_in_language
 def choose_precedent(f: Flow, project: str | None, mode: str, note: str = "") -> None:
     """mode: adopt (take the structure over), adapt (take it over with changes, note says which), new."""
     if mode not in ("adopt", "adapt", "new") or (mode != "new" and not project):
@@ -837,16 +846,16 @@ def choose_precedent(f: Flow, project: str | None, mode: str, note: str = "") ->
     s = f.ctx.state
     offered = profiles.precedents(f.ctx.ws, _division(f), f.ctx.profile, exclude=f.ctx.name)
     if mode != "new" and project not in {x["project"] for x in offered}:
-        raise ValueError(f"Das Projekt „{project}“ steht nicht zur Auswahl. Wählbar sind nur Projekte des Fachbereichs "
-                         "mit freigegebener Struktur.")
+        raise ValueError(_e("err.precedent_choice", project=project))
     if mode == "new":
         if offered:
-            s.deviate("vorprojekt", offered[0]["project"], "neu entwerfen", note or "ohne Angabe")
+            s.deviate(_e("dev.precedent"), offered[0]["project"], _e("dev.new_design"), note or _e("dev.no_reason"))
         project = None
     s.data["precedent"] = {"project": project, "mode": mode, "note": note}
     s.save()
 
 
+@_in_language
 def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | None:
     """Answer to a checkpoint. An approval is recorded; anything else is a change request and goes back to the AI.
 
@@ -854,12 +863,10 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
     """
     s, p = f.ctx.state, f.ctx.pdir
     if gate not in VIEW:        # D is answered with sent(): the person sends the request and gives the link
-        raise ValueError(f"Prüfpunkt {gate} hat keine Prüfseite und lässt sich so nicht beantworten.")
+        raise ValueError(_e("err.no_page_gate", gate=gate))
     record = s.data.setdefault("shown", {}).get(gate)
     if record is None or record != _seen(f, gate) or (shown is not None and shown != record):
-        raise NotReady(f"Zu Prüfpunkt {gate} liegt keine aktuelle Prüfseite vor: Seit der letzten Anzeige hat sich etwas "
-                       "geändert, oder es wurde noch nichts gezeigt. Bitte gehen Sie einen Schritt weiter und prüfen Sie die "
-                       "Seite, die dann erscheint.")
+        raise NotReady(_e("err.stale_page", gate=gate))
     wanted = re.search(r"\((?:Variante|variant)\s+([A-Za-z0-9]+)\)", text or "")
     if is_approval(gate, text):
         if gate == "B" and wanted and wanted.group(1) != _read(p / "design.json").get("variant"):
@@ -873,9 +880,7 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
                     _unshow(f, "E")
                     s.save()
                     gaps = "; ".join(str(m.get("what", "")) for m in (check.get("missing") or [])[:5])
-                    raise NotReady("Der Trockenlauf meldet noch Lücken" + (f" ({gaps})" if gaps else "") + ". Eine Freigabe "
-                                   "ist erst möglich, wenn nichts mehr fehlt. Sobald die Lücken behoben sind, gehen Sie "
-                                   "einen Schritt weiter: Die App wiederholt dann den Trockenlauf.")
+                    raise NotReady(_e("err.gaps", gaps=f" ({gaps})" if gaps else ""))
             try:
                 s.approve(gate, by=f.user, text=text, variant=wanted.group(1) if wanted else None)
             except NothingToApprove as e:
@@ -904,38 +909,35 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
     if gate == "E":
         s.data["build"]["dryrun"] = False
         _made(f, 8)
-    s.log(f"◆ {gate}: Änderung verlangt, {REDO[gate]} überarbeitet")
+    s.log(_e("log.change_requested", gate=gate, task=REDO[gate]))
     s.save()
     return None
 
 
+@_in_language
 def sent(f: Flow, link: str) -> None:
     """Checkpoint D: the person has sent the request and gives the link of the issue."""
     s, p = f.ctx.state, f.ctx.pdir
     link = (link or "").strip()
     if not link.startswith(ISSUES) or not link[len(ISSUES):].strip("/").isdigit():
-        raise ValueError(f"Das ist kein Link auf ein Issue bei bam-masterdata (erwartet: {ISSUES}<Nummer>).")
+        raise ValueError(_e("err.issue_link", issues=ISSUES))
     if s.gate("C") != "freigegeben":
-        raise NotReady("Prüfpunkt C ist noch nicht freigegeben.")
+        raise NotReady(_e("err.c_not_approved"))
     stop = _standard(f, force=True) if f.refresh_standard is not None else None
     st = s.data.get("standard") or {}
     if stop or standard.age(st.get("checked_at") or "") > standard.MAX_AGE_SEND:      # also without a refresh function
-        why = st.get("problem") or ("Bitte Verbindung prüfen und erneut versuchen." if f.refresh_standard is not None else
-                                    "Die App läuft ohne Verbindung zum Standard (--offline); bitte ohne diese Angabe starten.")
+        why = st.get("problem") or _e("err.reconnect" if f.refresh_standard is not None else "err.offline")
         s.save()
-        raise NotReady("Vor dem Senden muss der Standard frisch von GitHub geprüft sein (höchstens 24 Stunden alt), "
-                       f"damit Sie nichts beantragen, das es inzwischen gibt. {why}")
+        raise NotReady(_e("err.standard_stale", why=why))
     if not _done(s, 5):
         s.save()
-        raise NotReady("Der Standard hat sich inzwischen geändert und berührt Ihren Antrag. Der Abgleich läuft neu; "
-                       "bitte prüfen Sie danach erneut.")
+        raise NotReady(_e("err.standard_changed"))
     mail = p / "request" / "mail.txt"
     if not mail.is_file():
-        raise NotReady("Die Mail zum Antrag (request/mail.txt) fehlt. Bitte gehen Sie einen Schritt weiter: Die App baut "
-                       "den Antrag dann neu.")
+        raise NotReady(_e("err.mail_missing"))
     mail.write_text(mail.read_text(encoding="utf-8").replace("<Issue-Link>", link), encoding="utf-8")
-    s.approve("D", by=f.user, text="D freigegeben", note=f"gesendet: {link}")
-    s.log(f"◆ D: Antrag gesendet, {link}")
+    s.approve("D", by=f.user, text=_e("log.approved", gate="D"), note=_e("log.sent_note", link=link))
+    s.log(_e("log.request_sent", link=link))
     s.save()
 
 
@@ -947,7 +949,7 @@ def not_sent(f: Flow) -> None:
     so; step 7 then finds on the instance only what is already there."""
     s = f.ctx.state
     if s.gate("C") != "freigegeben":
-        raise NotReady("Prüfpunkt C ist noch nicht freigegeben.")
+        raise NotReady(_e("err.c_not_approved"))
     s.approve("D", by=f.user, text="D freigegeben", note=NOT_SENT)
     s.log(f"◆ D: {NOT_SENT}")
     s.save()

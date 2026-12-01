@@ -41,6 +41,9 @@ b,strong{font-weight:600}
 .navigation a:hover{color:var(--paper);border-bottom-color:var(--gray-4)}
 .navigation a[aria-current="page"]{color:var(--paper);border-bottom-color:var(--accent)}
 .kopf-linie{border-top:1px solid var(--bam-steel)}
+.sprache-wahl{margin-left:auto}
+.sprache-knopf{background:transparent;border:0;border-bottom:3px solid transparent;color:var(--gray-3);font:inherit;font-family:var(--fh);padding:.55rem 0 .5rem;cursor:pointer}
+.sprache-knopf:hover{color:var(--paper);border-bottom-color:var(--gray-4)}
 
 .app-beendet{position:fixed;top:0;left:0;right:0;z-index:100;padding:.9rem 1.5rem;background:var(--bam-red);color:var(--paper);font-size:1rem;text-align:center;box-shadow:var(--shadow-card)}
 .app-beendet[hidden]{display:none}

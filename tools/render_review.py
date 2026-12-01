@@ -146,6 +146,8 @@ class Model:
         self.title_en = given("title_en") or self.title_de
         self.division = given("division")
         self.title = self.title_de
+        # the language of the project (app, design 2026-11-30): the page starts in it; names stay bilingual
+        self.language = "en" if str(cfg.get("language") or "").strip().lower() == "en" else "de"
         self.missing: set[str] = set()  # names shown without German, counted for the header
         self.vocab: dict[str, dict] = {}
         for t in self.catalog["types"]:
@@ -975,12 +977,14 @@ def prd_sections(m: Model) -> tuple[str, list[dict]]:
         s["blocks"] = md_blocks("\n".join(s["body"]))
         s["steps"] = []
         for b in s["blocks"]:
+            # column heads in German or English (the language of the project, app design 2026-11-30)
             if b[0] == "table" and len(b[1]) >= 2 and re.match(r"^(nr|no)\.?$", b[1][0].strip().lower()) \
-                    and "schritt" in b[1][1].lower():
+                    and re.search(r"schritt|step", b[1][1].lower()):
                 cols = [h.lower() for h in b[1]]
-                pick = lambda r, key: next((r[i] for i, c in enumerate(cols) if key in c and i < len(r)), "")
-                s["steps"] = [{"no": r[0], "name": r[1] if len(r) > 1 else "", "data": pick(r, "daten"),
-                               "equipment": split_top(pick(r, "ger")), "files": split_top(pick(r, "datei"))}
+                pick = lambda r, *keys: next((r[i] for i, c in enumerate(cols) if any(k in c for k in keys) and i < len(r)), "")
+                s["steps"] = [{"no": r[0], "name": r[1] if len(r) > 1 else "", "data": pick(r, "daten", "data"),
+                               "equipment": split_top(pick(r, "gerät", "geraet", "instrument", "equipment")),
+                               "files": split_top(pick(r, "datei", "file"))}
                               for r in b[2] if any(c.strip() for c in r)]
     return title, secs
 
@@ -1584,18 +1588,29 @@ def _for_the_app(text: str) -> str:
     return text
 
 
-def page(title: str, body: str, fragment: bool, embedded: bool = False, view: str = "") -> str:
+def _start_in(js: str, lang: str) -> str:
+    """The page script of a project in another language: it starts in that language, and the person's own choice is
+    kept apart from the one of German projects. German pages stay exactly as they were."""
+    for old, new in (("lang='de';", f"lang='{lang}';"), ("getItem('review-lang')||'de'", f"getItem('review-lang-{lang}')||'{lang}'"),
+                     ("setItem('review-lang',", f"setItem('review-lang-{lang}',")):
+        assert js.count(old) == 1, old
+        js = js.replace(old, new)
+    return js
+
+
+def page(title: str, body: str, fragment: bool, embedded: bool = False, view: str = "", lang: str = "de") -> str:
     """embedded: the page also reports to the page that embeds it (postMessage to window.parent: ready, height, answer),
     and its wording speaks of the app instead of a chat."""
     extra = f'<script>{EMBED_JS.replace("@@VIEW@@", json.dumps(view))}</script>\n' if embedded else ""
-    js = JS
+    lang = "en" if lang == "en" else "de"
+    js = JS if lang == "de" else _start_in(JS, lang)
     if embedded:
-        body, js = _for_the_app(body), _for_the_app(JS)
+        body, js = _for_the_app(body), _for_the_app(js)
     inner = (f'<title>{E(title)}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n{FONTS}\n'
              f'<style>{CSS.replace("@@BAM_TOKENS@@", load_tokens(), 1)}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{js}</script>\n{extra}')
     if fragment:
         return inner
-    return ('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'
+    return (f'<!doctype html>\n<html lang="{lang}"' + (' class="lang-en"' if lang == "en" else "") + '>\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
             + inner.replace("<div class=\"wrap\">", "</head>\n<body>\n<div class=\"wrap\">", 1) + "</body>\n</html>\n")
 
@@ -1630,7 +1645,7 @@ def main(argv=None) -> int:
     m = Model(a.repo, a.projekt)
     out = a.out or m.project["dir"] / "review" / f"{a.ansicht}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment, a.embedded, a.ansicht), encoding="utf-8")
+    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment, a.embedded, a.ansicht, m.language), encoding="utf-8")
     print(out)
     if not a.fragment:  # same content as Markdown, readable directly on GitHub
         md = out.with_suffix(".md")

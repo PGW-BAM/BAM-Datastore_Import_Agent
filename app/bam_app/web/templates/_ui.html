@@ -145,9 +145,9 @@
   {% if caller is defined %}{{ caller() }}{% endif %}
 </fieldset>
 {% endmacro %}
-{% macro wahl_karte(name, value, titel, text="", checked=False, disabled=False, id="") %}
+{% macro wahl_karte(name, value, titel, text="", checked=False, disabled=False, id="", lang="") %}
 {% set fid = id or "wahl-" ~ name ~ "-" ~ value %}
-<label class="wahl-karte" for="{{ fid }}">
+<label class="wahl-karte" for="{{ fid }}"{% if lang %} lang="{{ lang }}"{% endif %}>
   <input type="radio" id="{{ fid }}" name="{{ name }}" value="{{ value }}"{% if checked %} checked{% endif %}{% if disabled %} disabled{% endif %}>
   <span class="wahl-titel">{{ titel }}</span>
   {% if text %}<span class="wahl-text">{{ text }}</span>{% endif %}

@@ -67,7 +67,8 @@ NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SECTIONS = {"claude_cli": {"isolate": bool}, "vibe_cli": {"own_key": bool},
             "api_anthropic": {"base_url": str, "key_env": str, "models": dict},
             "api_openai": {"base_url": str, "key_env": str, "extra": dict, "models": dict}}
-TOP_LEVEL = ("provider", "personal_account", "workspace", "model_choice")
+TOP_LEVEL = ("provider", "personal_account", "workspace", "model_choice", "language")
+LANGUAGES = ("de", "en")      # bam_app.i18n.LANGUAGES: the language of the pages that belong to no project
 MODEL_CHOICES = ("nach_aufgabe", "leicht", "mittel", "schwer")      # tiers.MODEL_CHOICES
 MODEL_SECTIONS = ("api_anthropic", "api_openai")     # their "models" table: {tier: model name}
 KEY_SERVICE = "bam_app"
@@ -186,6 +187,11 @@ def _parse(data: dict, cfg: dict, problems: list[str]) -> tuple[dict, list[str]]
             cfg["model_choice"] = data["model_choice"]
         else:
             problems.append("Einstellung „model_choice“ muss nach_aufgabe, leicht, mittel oder schwer sein. Es gilt: nach Aufgabe.")
+    if "language" in data:
+        if data["language"] in LANGUAGES:
+            cfg["language"] = data["language"]
+        else:
+            problems.append("Einstellung „language“ muss de oder en sein. Es gilt Deutsch.")
     if "personal_account" in data:
         if isinstance(data["personal_account"], bool):
             cfg["personal_account"] = data["personal_account"]

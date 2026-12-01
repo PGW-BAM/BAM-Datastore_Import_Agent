@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlsplit
 
-from . import backend
+from . import backend, i18n
 from .state import State, sha
 from .workspace import Workspace
 
@@ -106,14 +106,14 @@ def login(instance: str, token: str | None = None, user: str | None = None, pass
     """
     token = (token or os.environ.get("OPENBIS_TOKEN", "")).strip()
     if not token and not (user and password):
-        raise LoginError("Zur Anmeldung braucht die App ein Token oder Benutzername und Passwort.")
+        raise LoginError(i18n.msg("err.login_needs"))
     parts = urlsplit((instance or "").strip())
     if parts.username or parts.password:
         token = password = ""
-        raise LoginError("Die Adresse der Instanz darf keine Zugangsdaten enthalten.")
+        raise LoginError(i18n.msg("err.login_secret_in_url"))
     if not _complete(instance):
         token = password = ""
-        raise LoginError("Die Adresse der Instanz ist unvollständig (erwartet wird https://…).")
+        raise LoginError(i18n.msg("err.instance_incomplete"))
     failure, who, o, call = "", "", None, None
     try:
         if token:
@@ -136,9 +136,8 @@ def login(instance: str, token: str | None = None, user: str | None = None, pass
             _quietly(o.logout)()        # no half-open session behind a refused sign-in
         o = call = None
         if failure:
-            raise LoginError(f"Anmeldung an {instance} ging nicht ({failure}). VPN an? Adresse richtig? "
-                             "Token oder Passwort richtig?")
-        raise LoginError(f"Die Instanz {instance} hat die Anmeldung nicht bestätigt. Ist das Token noch gültig?")
+            raise LoginError(i18n.msg("err.login_failed", instance=instance, kind=failure))
+        raise LoginError(i18n.msg("err.login_unconfirmed", instance=instance))
     return Session(instance=instance.rstrip("/"), call=call, user=who, close=_quietly(o.logout), secret=token)
 
 
@@ -232,10 +231,10 @@ def dry_run_current(ws: Workspace, name: str, state: State) -> bool:
 
 def _own_target(ws: Workspace, name: str, prj: dict) -> None:
     """The app creates only in the project's own space and project, from the project's own structure.json."""
+    lang = i18n.of_cfg(prj["cfg"])
     expected = ws.project_dir(name) / "structure.json"
     if Path(prj["structure"]).resolve() != expected.resolve():
-        raise NotAllowed("In project.yaml steht eine andere Datei als structure.json des Projekts. Die App legt nur aus "
-                         f"{expected.name} im Projektordner an; bitte den Eintrag „structure“ entfernen.")
+        raise NotAllowed(i18n.msg("err.structure_file", lang, name=expected.name))
     if not expected.is_file():
         return                      # the bridge says that the list is missing
     cfg = prj["cfg"]
@@ -247,11 +246,9 @@ def _own_target(ws: Workspace, name: str, prj: dict) -> None:
     except Exception:  # noqa: BLE001 - not our format: the bridge's own check names what is wrong
         return
     if target != own:
-        raise NotAllowed(f"Die Objektliste nennt {target} als Ziel, das Projekt gehört aber nach {own}. Die App legt nur "
-                         "im eigenen Projekt an.")
+        raise NotAllowed(i18n.msg("err.target", lang, target=target, own=own))
     if elsewhere:
-        raise NotAllowed(f"Die Objektliste will Objekte außerhalb des eigenen Projekts anlegen ({', '.join(elsewhere)}). "
-                         "Die App legt nur im eigenen Projekt an; fehlt etwas im Inventar, trägt es der Fachbereich dort ein.")
+        raise NotAllowed(i18n.msg("err.elsewhere", lang, projects=", ".join(elsewhere)))
 
 
 def _session_is_gone(failure: str, session: Session) -> bool:
@@ -283,34 +280,33 @@ def run(ws: Workspace, name: str, action: str, session: Session, state: State, c
     if Path(state.pdir).resolve() != pdir.resolve():
         raise ValueError("state belongs to another project")
     prj = ws.load(name)
+    lang = i18n.of_cfg(prj["cfg"])
     if not (_complete(prj["instance"]) and _complete(session.instance)):
-        raise NotAllowed("Die Adresse der Instanz ist unvollständig (erwartet wird https://…).")
+        raise NotAllowed(i18n.msg("err.instance_incomplete", lang))
     if _address(prj["instance"]) != _address(session.instance):
-        raise NotAllowed(f"Sie sind an {session.instance} angemeldet, das Projekt gehört zur Instanz {prj['instance']}.")
+        raise NotAllowed(i18n.msg("err.other_instance", lang, session=session.instance, instance=prj["instance"]))
     build = state.data.setdefault("build", {})
     if action in ("trockenlauf", "anlegen"):
         _own_target(ws, name, prj)
     if action == "anlegen":
         if state.gate("E") != "freigegeben":
-            raise NotAllowed("Anlegen ist erst nach freigegebenem Prüfpunkt E möglich.")
+            raise NotAllowed(i18n.msg("err.e_not_approved", lang))
         if not dry_run_current(ws, name, state):
-            raise NotAllowed("Die Objektliste, eine angehängte Datei oder die Instanz wurde seit dem Trockenlauf geändert. "
-                             "Bitte den Trockenlauf wiederholen und Prüfpunkt E neu freigeben.")
+            raise NotAllowed(i18n.msg("err.dryrun_changed", lang))
         approved = (state.data["gates"].get("E") or {}).get("plan")
         if approved is not None and approved != f"{build.get('dryrun_sha')}@{build.get('dryrun_instance')}":
-            raise NotAllowed("Prüfpunkt E wurde für einen anderen Trockenlauf freigegeben. Bitte den aktuellen Trockenlauf "
-                             "prüfen und neu freigeben.")
+            raise NotAllowed(i18n.msg("err.e_other_dryrun", lang))
         if not confirmed:
-            raise NotAllowed("Das Anlegen wurde nicht bestätigt.")
+            raise NotAllowed(i18n.msg("err.not_confirmed", lang))
     before = plan_sha(pdir / "structure.json") if action == "trockenlauf" else None
     failed = ""
     try:
         code, text = backend.bridge_run(prj, action, session.call, yes=True)
     except backend.ToolError as e:
-        failed = clean(str(e), session) or "ohne Meldung"
+        failed = clean(str(e), session) or i18n.msg("err.no_message", lang)
     if failed:      # raised outside the except block: the original error, which may carry the token, is not chained
         if _session_is_gone(failed, session):
-            raise SessionExpired("Die Anmeldung an openBIS ist abgelaufen. Bitte melden Sie sich erneut an.")
+            raise SessionExpired(i18n.msg("err.session_expired", lang))
         raise backend.ToolError(failed)
     if action == "trockenlauf":
         after = plan_sha(pdir / "structure.json")

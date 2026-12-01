@@ -14,6 +14,8 @@ import time
 from datetime import date
 from pathlib import Path
 
+from . import i18n
+
 FILE = "status.json"
 VERSION = 1
 GATES = ("A", "B", "C", "D", "E")
@@ -135,8 +137,7 @@ class State:
         for key, value in _blank().items():
             data.setdefault(key, value)
         if from_backup:
-            data["log"].append({"date": _today(),
-                                "text": "Stand aus der Sicherung wiederhergestellt; die letzte Änderung ging verloren"})
+            data["log"].append({"date": _today(), "text": i18n.msg("log.restored", _language(pdir))})
         return cls(pdir, data, recovered=from_backup)
 
     def save(self) -> None:
@@ -216,6 +217,11 @@ class State:
             return "entfällt"
         return "veraltet" if self.stale_files(gate) else "freigegeben"
 
+    @property
+    def language(self) -> str:
+        """The language of the project (project.yaml next to status.json): STATUS.md and the history speak it."""
+        return _language(self.pdir)
+
     def deviate(self, setting: str, recommended: str, chosen: str, reason: str) -> None:
         self.data["deviations"].append({"setting": setting, "recommended": recommended, "chosen": chosen,
                                         "reason": reason, "date": _today()})
@@ -224,25 +230,29 @@ class State:
         self.data["log"].append({"date": _today(), "text": text})
 
     def status_md(self) -> str:
-        lines = [f"# Status: {self.pdir.name}", "",
-                 "Geschrieben von der App aus `status.json`. Bitte nicht von Hand ändern.", "",
-                 "| # | Schritt | Stand | Datum | Ergebnis / Notiz |", "|---|---|---|---|---|"]
+        lang = self.language
+
+        def m(key: str, **values) -> str:
+            return i18n.msg(key, lang, **values)
+        lines = [f"# Status: {self.pdir.name}", "", m("status.written"), "", m("status.header"), "|---|---|---|---|---|"]
         for row in ROWS:
             if isinstance(row, int):
                 s = self.data["steps"].get(str(row), {})
-                stand = {"done": "erledigt", "skipped": "entfällt"}.get(s.get("state"), "offen")
-                lines.append(f"| {row} | {STEP_TITLES[row]} | {stand} | {s.get('date', '')} | {_cell(s.get('note'))} |")
+                stand = m({"done": "status.done", "skipped": "status.skipped"}.get(s.get("state"), "status.open"))
+                lines.append(f"| {row} | {m(f'status.step.{row}')} | {stand} | {s.get('date', '')} | {_cell(s.get('note'))} |")
             else:
                 g = self.data["gates"].get(row, {})
                 note = f"„{_cell(g['text'])}“ ({_cell(g.get('by'))})" if g.get("text") else _cell(g.get("reason"))
                 if g.get("note"):
                     note += f", {_cell(g['note'])}"
-                lines.append(f"| ◆ {row} | {GATE_TITLES[row]} | {self.gate(row)} | {g.get('date', '')} | {note} |")
+                lines.append(f"| ◆ {row} | {m(f'status.gate_title.{row}')} | {m(f'status.gate.{self.gate(row)}')} | "
+                             f"{g.get('date', '')} | {note} |")
         if self.data["deviations"]:
-            lines += ["", "## Abweichungen von Empfehlungen des Fachbereichs", ""]
-            lines += [f"- {d['date']}: {_cell(d['setting'])}: empfohlen {_cell(d['recommended'])}, gewählt "
-                      f"{_cell(d['chosen'])}. {_cell(d['reason'])}" for d in self.data["deviations"]]
-        lines += ["", "## Verlauf", ""] + [f"- {e['date']}: {_cell(e['text'])}" for e in reversed(self.data["log"])]
+            lines += ["", f"## {m('status.deviations')}", ""]
+            lines += ["- " + m("status.deviation", date=d["date"], setting=_cell(d["setting"]),
+                               recommended=_cell(d["recommended"]), chosen=_cell(d["chosen"]), reason=_cell(d["reason"]))
+                      for d in self.data["deviations"]]
+        lines += ["", f"## {m('status.history')}", ""] + [f"- {e['date']}: {_cell(e['text'])}" for e in reversed(self.data["log"])]
         return "\n".join(lines) + "\n"
 
 
@@ -277,10 +287,22 @@ def adopt(pdir: Path, steps: list[int], approved: list[str], by: str) -> State:
     if old.is_file():
         shutil.copyfile(old, pdir / "STATUS.variante2.md")
     s = State.new(pdir)
+    lang = s.language
     for n in sorted(steps):
-        s.step_done(n, "übernommen aus Variante 2")
+        s.step_done(n, i18n.msg("log.adopted_note", lang))
     for gate in approved:
-        s.approve(gate, by=by, text=f"{gate} freigegeben", note="übernommen aus Variante 2", allow_missing=True)
-    s.log("Projekt aus Variante 2 übernommen" + ("; der bisherige Stand liegt in STATUS.variante2.md" if old.is_file() else ""))
+        s.approve(gate, by=by, text=i18n.msg("log.approved", lang, gate=gate), note=i18n.msg("log.adopted_note", lang),
+                  allow_missing=True)
+    s.log(i18n.msg("log.adopted_old" if old.is_file() else "log.adopted", lang))
     s.save()
     return s
+
+
+def _language(pdir) -> str:
+    """The language in project.yaml of this folder; German when there is none or it cannot be read."""
+    try:
+        import yaml
+
+        return i18n.of_cfg(yaml.safe_load((Path(pdir) / "project.yaml").read_text(encoding="utf-8")))
+    except Exception:  # noqa: BLE001 - the state is written in any case
+        return i18n.DEFAULT
