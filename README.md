@@ -26,9 +26,12 @@ Drop a Markdown PRD into this folder. The pipeline:
 1. Catalogs all existing types in `bam-masterdata` with a deterministic script (`tools/build_catalog.py`)
 2. Inventories the target openBIS instance read-only (what is already there?)
 3. Extracts the workflow from the PRD and designs a **flat** structure (`structure-designer`)
-4. Produces a **gap report** against both sources: REUSE / EXTEND / CREATE / LIVE-ONLY
-5. Generates Python extension modules (PR-ready for `BAMresearch/bam-masterdata`) only for genuine gaps — import-tested
-6. Applies missing masterdata + object layout idempotently (dry run first), and emits notebook + parser for operators
+4. Finds catalog candidates for every entity with a deterministic search that tolerates non-catalog
+   wording (`tools/catalog_candidates.py`; EN/DE, typos, compounds; recall measured in `evals/candidates/`)
+5. Produces a **gap report** against both sources: REUSE / EXTEND / CREATE / LIVE-ONLY, with up to three
+   ranked catalog options per entity so departments converge on shared terms
+6. Generates Python extension modules (PR-ready for `BAMresearch/bam-masterdata`) only for genuine gaps — import-tested
+7. Applies missing masterdata + object layout idempotently (dry run first), and emits notebook + parser for operators
 
 ## Prerequisites
 
@@ -83,6 +86,7 @@ See `.claude/skills/karpathy-self-improvement/SKILL.md` for the 7-step loop.
 runs/          # Karpathy improvement run logs
 evals/
   regressions/ # Golden regression task files
+  candidates/  # Recall of the catalog candidate search (python evals/candidates/eval_recall.py)
 notebooks/     # Generated Jupyter notebooks
 generated/     # Generated masterdata extension modules (PR candidates)
 ```

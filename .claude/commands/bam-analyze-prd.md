@@ -23,10 +23,15 @@ Examples:
 | 3 | Inventory the instance (optional, recommended) | from a committed `generated/live/<instance>_inventory.json` (`tools/openbis_inventory.js`, run by a human in the ELN tab — the only way in cloud sessions, see `CLOUD.md`); otherwise a browser session on the target instance, **read-only** V3 `search*` calls | `generated/live/<instance>_inventory.md` |
 | 4 | Transcribe the PRD | `prd-requirements-extractor` | `generated/<stem>/requirements.json` |
 | 5 | Design a flat structure (workflow PRDs only) | `structure-designer` | `generated/<stem>/design.json`, `design.md` |
-| 6 | Classify | `gap-analyzer` (REUSE / EXTEND / CREATE / LIVE-ONLY) | `generated/<stem>/gap-report.md` |
-| 7 | **Human review** | — | stop |
+| 6 | Find catalog candidates (script, seconds) | `python tools/catalog_candidates.py design generated/<stem>/design.json -k 8 -o generated/<stem>/candidates.json` | `generated/<stem>/candidates.json` |
+| 7 | Classify + options | `gap-analyzer` (REUSE / EXTEND / CREATE / LIVE-ONLY, up to 3 options per entity) | `generated/<stem>/gap-report.md` |
+| 8 | **Human review** | — | stop |
 
 Step 2 is skipped if the CATALOG SHA equals `git -C ../bam-masterdata rev-parse HEAD`.
+Step 6 runs in the main session (the gap-analyzer has no shell) and must be re-run whenever the catalog
+or `design.json` changed; the gap-analyzer stops if the SHAs differ. It replaces the agent's own catalog
+searching: matching tolerates non-catalog wording (EN/DE, typos, compounds), the agent only judges.
+Legacy type-style PRDs have no `design.json`: skip step 6; the gap-analyzer then searches `CATALOG.md` itself.
 Step 3 must never write to the instance. Credentials are never typed by an agent — the user signs in
 in the browser and the agent reuses that session, or the user runs a script with their own token.
 If the inventory JSON is older than the instance's last known change (or missing in a cloud session),
@@ -43,6 +48,7 @@ Check:
   [ ] Every workflow step has exactly one location (design.md step→location table)
   [ ] Max link depth = 1 (specimen → step); no step→step chains
   [ ] REUSE/EXTEND rows cite file:line; LIVE-ONLY rows name their replacement
+  [ ] "Options": pick one option per row where the recommendation says "decide"; check "Design remarks"
   [ ] No new dataset types; no live-only legacy type reused
   [ ] Domain decisions from the PRD are reflected verbatim
 
