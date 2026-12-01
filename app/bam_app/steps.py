@@ -719,6 +719,9 @@ def advance(f: Flow) -> Stop:
     stop = None
     try:
         _reopen_stale(f)
+        stop = _apply_change(f)                  # a change confirmed after an approval, before anything else
+        if stop is not None:
+            return stop
         _follow_sources(f)
         for step in (_s1, _s2, _s3, _s4, _s5, _s6, _s7):
             stop = step(f)
@@ -890,6 +893,18 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
             s.log(f"◆ {gate}: {text.strip()}")
             s.save()
             return None
+    stop = _revise(f, gate, text)
+    if stop:
+        return stop
+    s.log(_e("log.change_requested", gate=gate, task=REDO[gate]))
+    s.save()
+    return None
+
+
+def _revise(f: Flow, gate: str, text: str) -> Stop | None:
+    """The result of a checkpoint revised with the person's words (a change request at the checkpoint, or a confirmed
+    change after its approval). Returns a Stop only when the revision failed."""
+    s, p = f.ctx.state, f.ctx.pdir
     extra = None
     if gate == "B":
         extra = _precedent_extra(f) or None           # the model project stays an input when the structure is revised
@@ -909,8 +924,6 @@ def decide(f: Flow, gate: str, text: str, shown: dict | None = None) -> Stop | N
     if gate == "E":
         s.data["build"]["dryrun"] = False
         _made(f, 8)
-    s.log(_e("log.change_requested", gate=gate, task=REDO[gate]))
-    s.save()
     return None
 
 
@@ -941,15 +954,79 @@ def sent(f: Flow, link: str) -> None:
     s.save()
 
 
-NOT_SENT = "nicht gesendet (Vorführung ohne Issue)"
+NOT_SENT = i18n.MESSAGES["de"]["done.not_sent"]      # the German text; a project gets it in its language
 
 
+@_in_language
 def not_sent(f: Flow) -> None:
     """Checkpoint D without an issue: for showing the app. Nothing goes to the Data Store team, and the record says
     so; step 7 then finds on the instance only what is already there."""
     s = f.ctx.state
     if s.gate("C") != "freigegeben":
         raise NotReady(_e("err.c_not_approved"))
-    s.approve("D", by=f.user, text="D freigegeben", note=NOT_SENT)
-    s.log(f"◆ D: {NOT_SENT}")
+    s.approve("D", by=f.user, text="D freigegeben", note=_e("done.not_sent"))
+    s.log(_e("log.not_sent"))
     s.save()
+
+
+# --------------------------------------------------------------------------------------------
+# a change after an approval: looked at first, set going only when the person confirms it
+
+
+CHANGEABLE = ("A", "B", "C", "E")                 # D is the sending itself: what was sent cannot be taken back
+LATER_STEPS = {"A": (4, 5, 6, 7, 8), "B": (5, 6, 7, 8), "C": (6, 7, 8), "E": (8,)}
+LATER_GATES = {"A": "BCDE", "B": "CDE", "C": "DE", "E": ""}
+
+
+def change_effects(s: State, gate: str) -> dict:
+    """What a change at this checkpoint may set going again, for the confirmation the person sees first.
+
+    steps / gates: the later steps that are done and the later checkpoints that are approved. They are repeated only if
+    the revision really changes their sources; the person is told the most it can be. sent: the note of D (an issue
+    stays an issue). created: step 8 is done (what is on the instance stays there)."""
+    d = s.data["gates"].get("D") or {}
+    return {"steps": [n for n in LATER_STEPS[gate] if _done(s, n)],
+            "gates": [g for g in LATER_GATES[gate] if s.gate(g) == "freigegeben"],
+            "sent": d.get("note", "") if gate in ("A", "B", "C") and s.gate("D") == "freigegeben" else "",
+            "created": _done(s, 8)}
+
+
+def request_change(s: State, gate: str, text: str, by: str) -> None:
+    """The person confirmed a change at an approved checkpoint. Only noted here (the caller holds the project lock and
+    saves); the next advance() revises the result and withdraws the approval. Nothing is lost before that."""
+    with i18n.use(s.language):
+        if gate not in CHANGEABLE or s.gate(gate) != "freigegeben":
+            raise NotReady(_e("err.change_gate", gate=gate))
+        pending = s.data.get("change")
+        if isinstance(pending, dict) and pending.get("gate"):
+            raise NotReady(_e("err.change_pending", gate=pending["gate"]))
+        text = (text or "").strip()
+        if not text:
+            raise ValueError(_e("err.change_empty"))
+        s.data["change"] = {"gate": gate, "text": text, "by": by, "date": date.today().isoformat()}
+        s.log(_e("log.change_after", gate=gate, text=" ".join(text.split())[:300]))
+
+
+def _apply_change(f: Flow) -> Stop | None:
+    """A confirmed change: the result of its checkpoint is revised with the person's words, then the approval of that
+    checkpoint goes. The later steps follow through _follow_sources, as for any changed file. If the revision fails, the
+    change stays noted and the approval stays: the next pass tries again."""
+    s = f.ctx.state
+    change = s.data.get("change")
+    if not isinstance(change, dict):
+        return None
+    gate, text = change.get("gate"), change.get("text")
+    if gate not in CHANGEABLE or not isinstance(text, str) or not text.strip():
+        s.data.pop("change", None)               # not a change the app made: dropped, nothing done
+        return None
+    stop = _revise(f, gate, text)
+    if stop:
+        return stop
+    s.data["gates"].pop(gate, None)
+    s.data["steps"].pop(str(GATE_STEP[gate]), None)
+    if gate == "C":                              # a revised request is a new request: it is sent anew
+        s.data["gates"].pop("D", None)
+        s.data["steps"].pop("7", None)
+    s.data.pop("change", None)
+    s.log(_e("log.change_done", gate=gate, task=REDO[gate]))
+    return None

@@ -164,6 +164,10 @@ ERRORS: dict[str, dict[str, str]] = {
                     "Trockenlauf.",
         "err.issue_link": "Das ist kein Link auf ein Issue bei bam-masterdata (erwartet: {issues}<Nummer>).",
         "err.c_not_approved": "Prüfpunkt C ist noch nicht freigegeben.",
+        "err.change_gate": "Ändern lässt sich nur ein freigegebener Prüfpunkt (A, B, C oder E); {gate} ist es nicht.",
+        "err.change_empty": "Bitte beschreiben Sie, was sich ändern soll.",
+        "err.change_pending": "Für Prüfpunkt {gate} ist schon eine Änderung vorgemerkt. Sie wird beim nächsten "
+                              "„Weiterarbeiten“ ausgeführt.",
         "err.reconnect": "Bitte Verbindung prüfen und erneut versuchen.",
         "err.offline": "Die App läuft ohne Verbindung zum Standard (--offline); bitte ohne diese Angabe starten.",
         "err.standard_stale": "Vor dem Senden muss der Standard frisch von GitHub geprüft sein (höchstens 24 Stunden alt), "
@@ -263,6 +267,10 @@ ERRORS: dict[str, dict[str, str]] = {
                     "As soon as the gaps are closed, go one step further: the app then repeats the dry run.",
         "err.issue_link": "This is not a link to an issue at bam-masterdata (expected: {issues}<number>).",
         "err.c_not_approved": "Checkpoint C is not approved yet.",
+        "err.change_gate": "Only an approved checkpoint (A, B, C or E) can be changed; {gate} is not.",
+        "err.change_empty": "Please describe what should change.",
+        "err.change_pending": "A change is already noted for checkpoint {gate}. It is carried out at the next "
+                              "“Continue”.",
         "err.reconnect": "Please check the connection and try again.",
         "err.offline": "The app runs without a connection to the standard (--offline); please start it without that option.",
         "err.standard_stale": "Before sending, the standard must have been checked on GitHub recently (at most 24 hours "
@@ -346,6 +354,10 @@ STATUS: dict[str, dict[str, str]] = {
         "log.repeat": "Schritt {step} wird wiederholt: {files} geändert",
         "log.size_recount": "Die von Hand gesetzte Projektgröße wird neu gezählt; bei Bedarf bitte erneut verschieben",
         "log.change_requested": "◆ {gate}: Änderung verlangt, {task} überarbeitet",
+        "log.change_after": "◆ {gate}: Änderung nach der Freigabe bestätigt: {text}",
+        "log.change_done": "◆ {gate}: Freigabe zurückgenommen, {task} überarbeitet",
+        "log.not_sent": "◆ D: nicht gesendet (Vorführung ohne Issue)",
+        "done.not_sent": "nicht gesendet (Vorführung ohne Issue)",
         "log.request_sent": "◆ D: Antrag gesendet, {link}",
         "log.sent_note": "gesendet: {link}",
         "log.taken_over": "{task}: übernommen nach {runs} Lauf",
@@ -392,6 +404,10 @@ STATUS: dict[str, dict[str, str]] = {
         "log.repeat": "Step {step} is repeated: {files} changed",
         "log.size_recount": "The project size set by hand is counted again; if needed, please move it again",
         "log.change_requested": "◆ {gate}: change requested, {task} revised",
+        "log.change_after": "◆ {gate}: change after the approval confirmed: {text}",
+        "log.change_done": "◆ {gate}: approval withdrawn, {task} revised",
+        "log.not_sent": "◆ D: not sent (demonstration without an issue)",
+        "done.not_sent": "not sent (demonstration without an issue)",
         "log.request_sent": "◆ D: request sent, {link}",
         "log.sent_note": "sent: {link}",
         "log.taken_over": "{task}: taken over after {runs} run",

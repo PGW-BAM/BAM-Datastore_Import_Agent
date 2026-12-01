@@ -26,7 +26,9 @@ def test_every_repo_input_exists():
     for spec in SPECS.values():
         for item in spec.inputs:
             if item.startswith("@repo:"):
-                assert (backend.REPO / item[6:].rstrip("?").partition("=")[0]).is_file(), item
+                src = item[6:].rstrip("?").partition("=")[0]
+                for lang in ("", "_en"):            # "{lang}": a file per language of a project, both must be there
+                    assert (backend.REPO / src.replace("{lang}", lang)).is_file(), item
 
 
 def test_parts_of_struktur_follow_the_types_of_the_skeleton(tmp_path):
