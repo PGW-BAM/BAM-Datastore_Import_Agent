@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "einrichtung" %}
+{% set eyebrow = t("setup.eyebrow", n=3) %}
+{% set heading = t("setup.done_title") %}
+{% block title %}{{ t("setup.done_title") }} - {{ t("app.name") }}{% endblock %}
+{% block band %}<p class="lead">{{ t("setup.done_lead") }}</p>{% endblock %}
+{% block leiste %}{{ ui.schritte(steps, t("setup.steps_label")) }}{% endblock %}
+{% block main %}
+{{ ui.notizen(notes) }}
+{% call ui.naechster(t("setup.done_next_title"), t("setup.done_next_text")) %}{{ ui.link_knopf(t("setup.to_start"), url("/"), "haupt") }}{% endcall %}
+
+{% call ui.abschnitt("1", t("setup.done_facts"), id="stand") %}
+{{ ui.fakten([(t("done.folder"), folder or t("done.folder_none")), (t("done.provider"), provider or t("done.provider_none"))], t("setup.done_facts")) }}
+<p class="aktionen">{{ ui.link_knopf(t("setup.change_folder"), url("/einrichtung/ordner"), "link", klein=True) }}
+  {{ ui.link_knopf(t("setup.change_ai"), url("/einrichtung/ki"), "link", klein=True) }}</p>
+{% endcall %}
+
+{% if shortcut %}
+{% call ui.abschnitt("2", t("setup.shortcut_title"), id="verknuepfung", text=t("setup.shortcut_text")) %}
+{% if shortcut_there %}
+  {{ ui.notiz("erfolg", t("setup.shortcut_there")) }}
+{% else %}
+  <form method="post" action="{{ url('/einrichtung/verknuepfung') }}" class="aktionen">{{ ui.csrf_field() }}{{ ui.knopf(t("setup.shortcut_make"), "leise") }}</form>
+{% endif %}
+{% endcall %}
+{% endif %}
+{% endblock %}

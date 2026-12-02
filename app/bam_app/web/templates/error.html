@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% block title %}{{ t("error.title") }} - {{ t("app.name") }}{% endblock %}
+{% block main %}
+<section class="flaeche fehler" aria-labelledby="fehler-titel">
+  <span class="eyebrow">{% if error_id %}{{ t("error.id", id=error_id) }}{% else %}{{ t("error.code", code=status) }}{% endif %}</span>
+  <h1 id="fehler-titel">{{ t("error.title") }}</h1>
+  <p class="meldung">{{ message }}</p>
+  {% if csrf %}<p class="aktionen">{{ ui.link_knopf(t("error.back"), url("/"), "haupt") }}</p>{% endif %}
+</section>
+{% endblock %}

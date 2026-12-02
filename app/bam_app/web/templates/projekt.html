@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = (division or t("projekt.division_none")) ~ " · " ~ name %}
+{% set heading = project %}
+{% block title %}{{ project }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}
+<script src="/static/projekt.js" defer></script>
+{% if halt and halt.kind == "freigabe" %}<script src="/static/pruefseite.js" defer></script>{% endif %}
+{% if block == "laeuft" %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endif %}
+{% endblock %}
+{% block band %}
+  {% if cfg.get("title_en") %}<p class="lead">{{ cfg.get("title_en") }}</p>{% endif %}
+  <p class="meta">{{ t("projekt.meta", name=name, division=division or t("projekt.division_none")) }}{% if size %} · {{ t("projekt.size", size=size["class"], measured=size["measured"]) }}{% endif %} · {{ t("projekt.language") }}</p>
+  <p class="meta">{{ where }}</p>
+{% endblock %}
+{% block leiste %}{{ ui.schritte(steps, t("projekt.steps_label"), legende=True) }}{% endblock %}
+{% block main %}
+<div class="projekt-oben">
+  {{ ui.link_knopf(t("projekt.back"), url("/"), "link", klein=True) }}
+  {{ ui.link_knopf(t("overview.open"), overview, "link", klein=True) }}
+  <div class="neues-leiste" id="neues" role="status" hidden><span>{{ t("projekt.news") }}</span>
+    <button type="button" class="knopf knopf-leise knopf-klein" data-neu-laden>{{ t("projekt.reload") }}</button></div>
+</div>
+<div id="live" data-ereignisse="{{ url('/projekt/' ~ name ~ '/ereignisse') }}" data-stand="{{ stand }}" data-lauf="{{ lauf_stamp }}" hidden></div>
+{{ ui.notizen(notes) }}
+{% if state_problem %}{{ ui.notiz("fehler", t("projekt.state_unreadable"), saetze=[state_problem]) }}{% endif %}
+
+{% if block == "start" %}
+  {% if end %}{% set next_title = end.title %}{% set next_text = end.hint %}
+  {% else %}{% set next_title = t("projekt.start_title") %}{% set next_text = t("projekt.start_text_done") if finished else t("projekt.start_text") %}{% endif %}
+  {% call ui.naechster(next_title, next_text, breit=True) %}
+    {% if end %}
+    <div class="ende">
+      {% if end.report %}{{ ui.kopieren(t("projekt.report"), end.report, "meldung") }}
+      {% elif end.text %}<p class="hinweis">{{ t("projekt.end_lead") }}</p><div class="halt-text">{% for p in end.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+      {% if end.followup %}{{ ui.kopieren(t("projekt.followup"), end.followup, "nachfrage") }}{% endif %}
+    </div>
+    {% endif %}
+    <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/weiter') }}">
+      {{ ui.csrf_field() }}
+      <div class="aktionen">{{ ui.knopf(t("projekt.retry") if end and end.code == 1 else t("projekt.go_on"), "haupt") }}</div>
+      {% call ui.mehr(t("projekt.provider_more")) %}
+        {{ ui.auswahl("anbieter", t("projekt.provider_label"), providers, hilfe=t("projekt.provider_help")) }}
+      {% endcall %}
+    </form>
+  {% endcall %}
+
+{% elif block == "laeuft" %}
+  {% call ui.naechster(t("projekt.ending_title") if ending else t("projekt.working_title"), t("projekt.ending_text") if ending else t("projekt.working_text"), breit=True) %}
+    {% set lauf = running.lauf %}
+    {% if ending %}{% set line = t("projekt.ending") %}
+    {% elif lauf.get("task") and lauf.get("part") %}{% set line = t("projekt.working_part", task=lauf.get("task"), part=lauf.get("part")) %}
+    {% elif lauf.get("task") %}{% set line = t("projekt.working_task", task=lauf.get("task")) %}
+    {% else %}{% set line = t("projekt.working") %}{% endif %}
+    {% call ui.verlauf(line, seit=running.seit) %}{% if lauf.get("tier") %}<p class="verlauf-stufe">{{ t("projekt.working_tier", tier=lauf.get("tier")) }}</p>{% endif %}{% endcall %}
+    {% if running.events %}
+    <div class="ereignisse"><h3 class="kopierblock-titel">{{ t("projekt.events") }}</h3>
+      <ol class="protokoll">{% for e in running.events %}<li>{{ e }}</li>{% endfor %}</ol></div>
+    {% endif %}
+    {% if ending %}
+    {% elif ask_cancel %}
+    <form class="aktionen" method="post" action="{{ url('/projekt/' ~ name ~ '/abbrechen') }}">
+      {{ ui.csrf_field() }}<input type="hidden" name="bestaetigt" value="ja"><input type="hidden" name="lauf" value="{{ lauf_stamp }}">
+      {{ ui.knopf(t("projekt.cancel_yes"), "gefahr") }}{{ ui.link_knopf(t("projekt.cancel_no"), url("/projekt/" ~ name), "link") }}
+    </form>
+    {% else %}
+    <form class="aktionen" method="post" action="{{ url('/projekt/' ~ name ~ '/abbrechen') }}">
+      {{ ui.csrf_field() }}<input type="hidden" name="lauf" value="{{ lauf_stamp }}">{{ ui.knopf(t("projekt.cancel"), "leise") }}
+    </form>
+    {% endif %}
+  {% endcall %}
+
+{% elif block == "frage" %}
+  {% call ui.naechster(confirm.title, breit=True) %}
+    <div class="halt-text">{% for p in confirm.text %}<p>{{ p }}</p>{% endfor %}</div>
+    <form class="formular antwort-formular" method="post" action="{{ url('/projekt/' ~ name ~ '/antwort') }}">
+      {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ confirm.seq }}"><input type="hidden" name="id" value="{{ confirm.id }}">
+      <div class="aktionen">
+      {% if confirm.id == "consent" %}{{ ui.knopf(t("projekt.consent_yes"), "haupt", name="entscheidung", value="ja") }}{{ ui.knopf(t("projekt.consent_no"), "leise", name="entscheidung", value="nein") }}
+      {% elif confirm.id == "unlock" %}{{ ui.knopf(t("projekt.unlock_yes"), "haupt", name="entscheidung", value="ja") }}{{ ui.knopf(t("projekt.unlock_no"), "leise", name="entscheidung", value="nein") }}
+      {% else %}{{ ui.knopf(t("projekt.yes"), "haupt", name="entscheidung", value="ja") }}{{ ui.knopf(t("projekt.no"), "leise", name="entscheidung", value="nein") }}{% endif %}
+      </div>
+    </form>
+  {% endcall %}
+
+{% else %}
+  {% include "_halt.html" %}
+{% endif %}
+
+{% if size %}
+{% call ui.abschnitt("", t("projekt.size_more"), id="groesse", text=t("projekt.size_text")) %}
+  {% call ui.mehr(t("projekt.size_more"), offen=errors.get("grund") or errors.get("richtung") or values.get("grund")) %}
+  <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/groesse') }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="stand" value="{{ size_stamp }}">
+    {% call ui.wahl(t("projekt.size_legend")) %}
+      {{ ui.wahl_karte("richtung", "kleiner", t("projekt.size_smaller"), checked=values.get("richtung") == "kleiner", id="groesse-kleiner") }}
+      {{ ui.wahl_karte("richtung", "groesser", t("projekt.size_larger"), checked=values.get("richtung") == "groesser", id="groesse-groesser") }}
+    {% endcall %}
+    {% if errors.get("richtung") %}<p class="feld-fehler" role="alert">{% for s in errors.get("richtung") %}<span>{{ s }}</span>{% endfor %}</p>{% endif %}
+    {{ ui.textfeld("grund", t("projekt.size_reason"), value=values.get("grund", ""), hilfe=t("projekt.size_reason_help"), fehler=errors.get("grund", ""), rows=2) }}
+    <div class="aktionen">{{ ui.knopf(t("projekt.size_save"), "leise") }}</div>
+  </form>
+  {% endcall %}
+{% endcall %}
+{% endif %}
+
+<div class="projekt-unten">
+  <section class="unten-block" aria-labelledby="verlauf-titel">
+    <h2 class="gruppe-titel" id="verlauf-titel">{{ t("projekt.history") }}</h2>
+    {% if says %}
+      {% call ui.mehr(t("projekt.history_count", n=says | length)) %}<ol class="protokoll">{% for s in says %}<li>{{ s }}</li>{% endfor %}</ol>{% endcall %}
+    {% else %}<p class="hinweis">{{ t("projekt.history_none") }}</p>{% endif %}
+  </section>
+  <section class="unten-block" aria-labelledby="dateien-titel">
+    <h2 class="gruppe-titel" id="dateien-titel">{{ t("projekt.files") }}</h2>
+    {% if files %}{{ ui.fakten(files, t("projekt.files_label")) }}{% else %}<p class="hinweis">{{ t("projekt.files_none") }}</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

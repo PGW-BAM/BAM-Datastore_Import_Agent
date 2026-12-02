@@ -22,6 +22,23 @@ import openbis_bridge as ob  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 E = html.escape
+TOKENS_CSS = Path(__file__).resolve().parent / "bam_tokens.css"  # design tokens, shared with the app's web interface
+
+
+class TokenFileError(RuntimeError):
+    """The design token file is missing or unreadable: better no page than a page without colours."""
+
+
+def load_tokens() -> str:
+    try:
+        text = TOKENS_CSS.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TokenFileError(f"Die Design-Token-Datei {TOKENS_CSS} fehlt oder ist nicht lesbar ({exc}). Ohne sie hätte die Prüfseite "
+                             "keine Farben und Schriften; bitte die Datei aus dem Repository wiederherstellen.") from exc
+    text = text.replace("\r\n", "\n").rstrip("\n")
+    if ":root{" not in text:
+        raise TokenFileError(f"Die Design-Token-Datei {TOKENS_CSS} enthält keine :root-Regel; bitte aus dem Repository wiederherstellen.")
+    return text
 
 TYPE_DE = {
     "VARCHAR": "Text", "MULTILINE_VARCHAR": "Text, mehrzeilig", "REAL": "Zahl", "INTEGER": "ganze Zahl",
@@ -129,6 +146,8 @@ class Model:
         self.title_en = given("title_en") or self.title_de
         self.division = given("division")
         self.title = self.title_de
+        # the language of the project (app, design 2026-11-30): the page starts in it; names stay bilingual
+        self.language = "en" if str(cfg.get("language") or "").strip().lower() == "en" else "de"
         self.missing: set[str] = set()  # names shown without German, counted for the header
         self.vocab: dict[str, dict] = {}
         for t in self.catalog["types"]:
@@ -308,6 +327,15 @@ def object_card(m: Model, ot: dict, role_kind: str) -> str:
     return (f'<article class="card obj {role_kind}" id="obj-{E(ot["code"])}"><header><span class="dot"></span>'
             f'<div><h3>{m.type_name(ot).html()}</h3><code>{E(ot["code"])}</code></div>{chip("neuer Typ", "new", "new type")}</header>'
             f'{"".join(parts)}{more}</article>')
+
+
+def series_values_shown(m) -> bool:
+    """Whether the series table of checkpoint B shows values: example objects of structure.json, or examples of the
+    design. Without values it is shown for information only and asks for no verdict."""
+    main = ((m.design.get("layout") or {}).get("per_specimen") or [{}])[0].get("type")
+    objects = (m.structure or {}).get("objects", [])
+    return (any(o.get("type") == main for o in objects) if main else False) or any(
+        isinstance(c.get("examples"), list) and c["examples"] for c in (m.design.get("layout") or {}).get("series_table", []))
 
 
 def feedback(item_id: str, label_de: str, label_en: str) -> str:
@@ -595,12 +623,25 @@ def view_struktur(m: Model) -> str:
     head = "".join(f"<th>{m._note(Name(de(c['column'])[1] if '//' in c['column'] else '', de(c['column'])[0]), 'c:' + c['column']).html('th')}</th>"
                    for c in cols_)
     rows_ = "".join("<tr>" + "".join(f"<td>{E(cell(c['source'], sp))}</td>" for c in cols_) + "</tr>" for sp in specimens)
-    if not specimens:
-        rows_ = (f'<tr><td colspan="{max(len(cols_), 1)}">{t("Beispielzeilen folgen, sobald structure.json mit Beispielobjekten steht (Schritt 8).", "Example rows follow once structure.json with example objects exists (step 8).")}</td></tr>')
+    drafted = max((len(c.get("examples") or []) for c in cols_ if isinstance(c.get("examples"), list)), default=0)
+    if specimens:
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind Beispieldaten aus structure.json (fiktiv).",
+                  "This is the table you see when you open a series. The values are example data from structure.json (fictitious).")
+    elif drafted:       # before step 8: the example values the structure design gives per column
+        rows_ = "".join("<tr>" + "".join(
+            f"<td>{E(str(c['examples'][i]) if isinstance(c.get('examples'), list) and i < len(c['examples']) else '–')}</td>"
+            for c in cols_) + "</tr>" for i in range(drafted))
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind erfundene Beispiele aus dem Entwurf; "
+                  "sie zeigen nur, wie die Spalten gefüllt aussehen.",
+                  "This is the table you see when you open a series. The values are made-up examples from the design; "
+                  "they only show what the filled columns look like.")
+    else:
+        rows_ = (f'<tr><td colspan="{max(len(cols_), 1)}">{t("Noch keine Beispielwerte. Die Spalten stehen hier nur zur Information; ohne Werte wird hierzu nichts abgefragt.", "No example values yet. The columns are shown for information only; without values nothing is asked here.")}</td></tr>')
+        intro = t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht: eine Zeile je Hauptobjekt, diese Spalten.",
+                  "This is the table you see when you open a series: one row per main object, these columns.")
     body.append(f"""<section aria-labelledby="h4s">{section_head("5", "h4s", "So sieht die Serientabelle aus", "What the series table looks like")}
-<p>{t("Das ist die Tabelle, die man beim Öffnen einer Serie sieht. Die Werte sind Beispieldaten aus structure.json (fiktiv).",
-      "This is the table you see when you open a series. The values are example data from structure.json (fictitious).")}</p>
-<div class="tbl"><table><thead><tr>{head}</tr></thead><tbody>{rows_}</tbody></table></div>{feedback("tabelle", "Serientabelle", "Series table")}</section>""")
+<p>{intro}</p>
+<div class="tbl"><table><thead><tr>{head}</tr></thead><tbody>{rows_}</tbody></table></div>{feedback("tabelle", "Serientabelle", "Series table") if specimens or drafted else ""}</section>""")
 
     # 6 vocabularies
     vcards = []
@@ -751,12 +792,23 @@ def view_antrag(m: Model) -> str:
         own = [w for w in ck.get("warning_texts", []) if w not in inh]
         check_html = (f'<p><b>{ck["errors"]}</b> {t("Fehler", "errors")} · <b>{ck["warnings"]}</b> {t("Warnungen", "warnings")}'
                       f'{" · " + t("alle Warnungen stammen aus dem BAM-Standard selbst", "all warnings come from the BAM standard itself") if not own else ""}</p>'
-                      + ("<ul>" + "".join(f"<li>{E(w)}</li>" for w in own) + "</ul>" if own else ""))
+                      + ("<p>" + t("Diese Warnungen betreffen den Antrag:", "These warnings concern the request:") + "</p><ul>"
+                         + "".join(f"<li>{E(w)}</li>" for w in own) + "</ul>" if own else "")
+                      + (f'<details><summary>{t(f"Die {len(inh)} Warnungen aus dem BAM-Standard ansehen", f"Show the {len(inh)} warnings from the BAM standard")}</summary>'
+                         f'<p>{t("Sie entstehen an Typen, die der Standard selbst so vorgibt (z. B. das Feld $ANNOTATIONS_STATE oder Felder, die schon EXPERIMENTAL_STEP hat). Der Antrag ändert daran nichts, und Sie müssen nichts tun.", "They arise from types the standard itself defines this way (e.g. the field $ANNOTATIONS_STATE or fields that EXPERIMENTAL_STEP already has). The request changes nothing about them, and nothing is needed from you.")}</p>'
+                         "<ul>" + "".join(f"<li>{E(w)}</li>" for w in inh) + "</ul></details>" if inh else ""))
     else:
         check_html = te("Der checker ist für diesen Entwurf nicht gelaufen.", "The checker has not run for this draft.")
     body.append(f'<section aria-labelledby="a6">{section_head("7", "a6", "Automatische Prüfung", "Automatic check")}'
-                f'<p>{t("Der checker von bam-masterdata prüft Codes, Beschreibungen und Sektionen nach den BAM-Regeln.", "The bam-masterdata checker validates codes, descriptions and sections against the BAM rules.")}</p>'
-                f'<div class="card">{check_html}</div>'
+                f'<p>{t("Der checker von bam-masterdata prüft Codes, Beschreibungen und Sektionen nach den BAM-Regeln. Das ist nur zur Information: Fehler würde die App selbst zurückweisen.", "The bam-masterdata checker validates codes, descriptions and sections against the BAM rules. This is for information only: the app itself would send errors back.")}</p>'
+                f'<div class="card">{check_html}</div></section>')
+
+    # 8 terms
+    body.append(f'<section aria-labelledby="a7">{section_head("8", "a7", "Begriffe in beiden Sprachen", "Terms in both languages")}'
+                f'<p>{t("Stimmen die Namen der neuen Typen, Felder und Auswahlbegriffe oben (Abschnitte 2 bis 4) auf Deutsch und auf Englisch? "
+                        "Schreiben Sie bei „ändern“ die gewünschten Begriffe dazu, z. B. „alter Begriff → neuer Begriff“.",
+                        "Are the names of the new types, fields and choice terms above (sections 2 to 4) right in German and in English? "
+                        "With “change”, write the terms you want, e.g. “old term → new term”.")}</p>'
                 f'{feedback("begriffe", "Begriffe Deutsch / Englisch", "Terms German / English")}</section>')
 
     # answer C
@@ -795,9 +847,9 @@ def view_antrag(m: Model) -> str:
     n = len(m.missing)
     header = f"""<header class="hero">{hero_top(m, "Prüfpunkte C und D · Antrag prüfen und senden", "Checkpoints C and D · Review and send the request")}
 <p class="lead">{t("Das geht an den BAM Data Store: ein Issue bei bam-masterdata und eine Mail an datastore@bam.de. Prüfen Sie zuerst, "
-                   "ob nur beantragt wird, was es wirklich noch nicht gibt. Danach öffnet sich unten der Teil zum Senden.",
+                   "ob nur beantragt wird, was es wirklich noch nicht gibt. Erst nach Ihrer Freigabe folgt das Senden.",
                    "This goes to the BAM Data Store: an issue at bam-masterdata and a mail to datastore@bam.de. First check that only "
-                   "what really does not exist yet is requested. Then the sending part opens at the bottom.")}</p>
+                   "what really does not exist yet is requested. Sending follows only after your approval.")}</p>
 <ol class="ask"><li>{t("Ist jeder neue Typ wirklich nötig, oder reicht ein vorhandener mit ein, zwei Feldern mehr?", "Is every new type really needed, or would an existing one with one or two more fields do?")}</li>
 <li>{t("Stimmen Feldnamen, Einheiten und Auswahlbegriffe, auf Deutsch und auf Englisch?", "Are field names, units and choice terms right, in German and in English?")}</li>
 <li>{t("Ist der Antrag so kurz wie möglich?", "Is the request as short as possible?")}</li></ol>
@@ -925,12 +977,14 @@ def prd_sections(m: Model) -> tuple[str, list[dict]]:
         s["blocks"] = md_blocks("\n".join(s["body"]))
         s["steps"] = []
         for b in s["blocks"]:
+            # column heads in German or English (the language of the project, app design 2026-11-30)
             if b[0] == "table" and len(b[1]) >= 2 and re.match(r"^(nr|no)\.?$", b[1][0].strip().lower()) \
-                    and "schritt" in b[1][1].lower():
+                    and re.search(r"schritt|step", b[1][1].lower()):
                 cols = [h.lower() for h in b[1]]
-                pick = lambda r, key: next((r[i] for i, c in enumerate(cols) if key in c and i < len(r)), "")
-                s["steps"] = [{"no": r[0], "name": r[1] if len(r) > 1 else "", "data": pick(r, "daten"),
-                               "equipment": split_top(pick(r, "ger")), "files": split_top(pick(r, "datei"))}
+                pick = lambda r, *keys: next((r[i] for i, c in enumerate(cols) if any(k in c for k in keys) and i < len(r)), "")
+                s["steps"] = [{"no": r[0], "name": r[1] if len(r) > 1 else "", "data": pick(r, "daten", "data"),
+                               "equipment": split_top(pick(r, "gerät", "geraet", "instrument", "equipment")),
+                               "files": split_top(pick(r, "datei", "file"))}
                               for r in b[2] if any(c.strip() for c in r)]
     return title, secs
 
@@ -1252,7 +1306,8 @@ def md_struktur(m: Model) -> str:
                  + " · ".join(("**" + m.term_name(code, x["code"]).text + "**") if x["code"] in new else m.term_name(code, x["code"]).text
                               for x in v["terms"]))
     L.append("")
-    L += md_answer("B", ["Variante", "Aufbau", "Zuordnung der Schritte", "Felder je Objekt", "Serientabelle", "Auswahllisten", "Begriffe"],
+    table = ["Serientabelle"] if series_values_shown(m) else []
+    L += md_answer("B", ["Variante", "Aufbau", "Zuordnung der Schritte", "Felder je Objekt", *table, "Auswahllisten", "Begriffe"],
                    f" (Variante {rec['id'] if rec else ''})" if vs else "")
     return "\n".join(L)
 
@@ -1316,18 +1371,7 @@ def md_trockenlauf(m: Model) -> str:
 
 
 CSS = """
-/* BAM Design System (00_BAM_Design_System): Petrol #002832 für Überschriften und dunkle Flächen, Cyan #00AFF0 als einziger
-   Akzent, Rot nur für Warnungen; BAM-Hausschrift Klavika (lokal installiert), Barlow als Web-Ersatz; eckig, Pillen nur für Tags; nur heller Modus.
-   Objektfarben (Reihenfolge der Objekte je Hauptobjekt): 1 Petrol (gefüllt), 2 Steel, 3 Cyan, 4 Grau, weitere Grau */
-:root{color-scheme:light;
---bam-petrol:#002832;--bam-cyan:#00aff0;--bam-steel:#00556a;--bam-red:#d2001f;--cyan-tint:#e0f5fd;--petrol-tint:#e6ebec;
---gray-1:#f4f7f8;--gray-2:#e6ebec;--gray-3:#c9d3d6;--gray-4:#9fadb2;--gray-5:#66787f;
---bg:var(--gray-1);--paper:#ffffff;--fg:#1c343c;--head:var(--bam-petrol);--muted:var(--gray-5);--line:var(--gray-3);
---accent:var(--bam-cyan);--accent-strong:#0079ab;--success:#1e7d5a;--warning:#b96a00;
---probe:var(--bam-petrol);--probe-bg:var(--bam-petrol);--scan:var(--bam-steel);--scan-bg:#e3eef1;
---test:var(--accent-strong);--test-bg:var(--cyan-tint);--fracture:var(--gray-5);--fracture-bg:var(--gray-2);--extra:var(--gray-5);--extra-bg:var(--gray-2);
---shadow-card:0 1px 3px rgba(0,40,50,.10),0 4px 16px rgba(0,40,50,.08);
---f:"BAM Klavika Light","Klavika Light","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--fh:"BAM Klavika Medium","Klavika Medium","BAM Klavika","Klavika","Barlow",system-ui,"Segoe UI",sans-serif;--m:"Fira Mono",ui-monospace,Consolas,monospace}
+@@BAM_TOKENS@@
 *{box-sizing:border-box}body{overflow-wrap:anywhere;margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 var(--f);-webkit-font-smoothing:antialiased}
 .wrap{max-width:1000px;margin:0 auto;padding-block:32px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:48px}
 h1,h2,h3,h4{margin:0;line-height:1.15;text-wrap:balance;color:var(--head);font-family:var(--fh);font-weight:500}
@@ -1492,16 +1536,81 @@ JS = """
 })();
 """
 
+EMBED_JS = """
+(function(){
+  var VIEW=@@VIEW@@;
+  function post(m){try{m.source="bam-review";m.view=VIEW;window.parent.postMessage(m,"*")}catch(e){}}
+  var last=-1;
+  function height(){var b=document.body,d=document.documentElement;
+    return Math.ceil(b?b.getBoundingClientRect().height:d.scrollHeight)}
+  function report(){var h=height();if(h!==last){last=h;post({type:"height",height:h})}}
+  var WAIT=/^\\s*\\(.*\\)\\s*$/;
+  var send=document.getElementById("send");if(send)send.parentNode.removeChild(send);
+  [].forEach.call(document.querySelectorAll("button[data-copy='#out']"),function(btn){btn.onclick=function(){
+    var el=document.querySelector(btn.dataset.copy), t=el?el.textContent:"";
+    var en=document.documentElement.getAttribute("lang")==="en", open=!t.trim()||WAIT.test(t);
+    if(!open)post({type:"answer",text:t});
+    var o=btn.getAttribute("data-orig")||btn.innerHTML;btn.setAttribute("data-orig",o);
+    btn.textContent=open?(en?"Please answer every part first":"Bitte zuerst alle Teile beantworten")
+      :(en?"Handed over: see below this review page":"Übergeben: siehe unter dieser Prüfseite");
+    setTimeout(function(){btn.innerHTML=o},2500)}});
+  function ready(){post({type:"ready"});report();
+    try{if(window.ResizeObserver){var ro=new ResizeObserver(report);ro.observe(document.body||document.documentElement)}}catch(e){}
+    window.addEventListener("resize",report)}
+  if(document.readyState==="complete")ready();else window.addEventListener("load",ready);
+})();
+"""
+
 FONTS = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600'
          '&family=Fira+Mono:wght@400;500&display=swap">')
 
+# The embedded page (the app's frame) has no chat to paste into: its answer button hands the text to the app, which shows
+# it as a proposal below the frame. Only the wording differs; the plain page keeps every character.
+EMBED_WORDING = (
+    ("Text kopieren", "Text an die App geben"),
+    ("Copy text", "Hand text to the app"),
+    ("Den kopierten Text fügen Sie im Chat mit dem Agenten ein. Die Seite speichert nichts und schickt nichts ab.",
+     "Der Text erscheint unter dieser Prüfseite als Vorschlag. Dort übernehmen Sie ihn und senden ihn ab; "
+     "diese Seite selbst schickt nichts ab."),
+    ("Paste the copied text into the chat with the agent. The page stores nothing and sends nothing.",
+     "The text appears below this review page as a proposal. Take it over there and send it; "
+     "this page itself sends nothing."),
+    ("Ganz unten entsteht daraus Ihr Text für den Chat.", "Ganz unten entsteht daraus Ihr Antworttext."),
+    ("At the bottom this becomes your reply for the chat.", "At the bottom this becomes your reply text."),
+    ("Markiert: jetzt kopieren (Strg+C) und im Chat einfügen.", "Markiert: jetzt mit Strg+C kopieren."),
+    ("Selected: now copy (Ctrl+C) and paste it into the chat.", "Selected: now copy with Ctrl+C."),
+)
 
-def page(title: str, body: str, fragment: bool) -> str:
+
+def _for_the_app(text: str) -> str:
+    for old, new in EMBED_WORDING:
+        text = text.replace(old, new)
+    return text
+
+
+def _start_in(js: str, lang: str) -> str:
+    """The page script of a project in another language: it starts in that language, and the person's own choice is
+    kept apart from the one of German projects. German pages stay exactly as they were."""
+    for old, new in (("lang='de';", f"lang='{lang}';"), ("getItem('review-lang')||'de'", f"getItem('review-lang-{lang}')||'{lang}'"),
+                     ("setItem('review-lang',", f"setItem('review-lang-{lang}',")):
+        assert js.count(old) == 1, old
+        js = js.replace(old, new)
+    return js
+
+
+def page(title: str, body: str, fragment: bool, embedded: bool = False, view: str = "", lang: str = "de") -> str:
+    """embedded: the page also reports to the page that embeds it (postMessage to window.parent: ready, height, answer),
+    and its wording speaks of the app instead of a chat."""
+    extra = f'<script>{EMBED_JS.replace("@@VIEW@@", json.dumps(view))}</script>\n' if embedded else ""
+    lang = "en" if lang == "en" else "de"
+    js = JS if lang == "de" else _start_in(JS, lang)
+    if embedded:
+        body, js = _for_the_app(body), _for_the_app(js)
     inner = (f'<title>{E(title)}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n{FONTS}\n'
-             f'<style>{CSS}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{JS}</script>\n')
+             f'<style>{CSS.replace("@@BAM_TOKENS@@", load_tokens(), 1)}</style>\n<div class="wrap">\n{body}\n</div>\n<script>{js}</script>\n{extra}')
     if fragment:
         return inner
-    return ('<!doctype html>\n<html lang="de">\n<head>\n<meta charset="utf-8">\n'
+    return (f'<!doctype html>\n<html lang="{lang}"' + (' class="lang-en"' if lang == "en" else "") + '>\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
             + inner.replace("<div class=\"wrap\">", "</head>\n<body>\n<div class=\"wrap\">", 1) + "</body>\n</html>\n")
 
@@ -1518,6 +1627,8 @@ def main(argv=None) -> int:
     ap.add_argument("projekt")
     ap.add_argument("ansicht", choices=sorted(VIEWS))
     ap.add_argument("--fragment", action="store_true", help="nur den Seiteninhalt ausgeben (ohne <html>-Gerüst)")
+    ap.add_argument("--embedded", action="store_true",
+                    help="die Seite meldet Antwort, Höhe und Bereitschaft per postMessage an die einbettende Seite (iframe)")
     ap.add_argument("--out", type=Path, help="Zieldatei (Standard: projects/<projekt>/review/<ansicht>.html)")
     ap.add_argument("--repo", type=Path, default=REPO, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -1534,7 +1645,7 @@ def main(argv=None) -> int:
     m = Model(a.repo, a.projekt)
     out = a.out or m.project["dir"] / "review" / f"{a.ansicht}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment), encoding="utf-8")
+    out.write_text(page(f"{label} · {m.title_de}", fn(m), a.fragment, a.embedded, a.ansicht, m.language), encoding="utf-8")
     print(out)
     if not a.fragment:  # same content as Markdown, readable directly on GitHub
         md = out.with_suffix(".md")

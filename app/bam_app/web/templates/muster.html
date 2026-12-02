@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set eyebrow = t("muster.eyebrow") %}
+{% set heading = t("muster.title") %}
+{% block title %}{{ t("muster.title") }} - {{ t("app.name") }}{% endblock %}
+{% block band %}<p class="lead">{{ t("muster.lead") }}</p><p class="meta">{{ t("muster.meta") }}</p>{% endblock %}
+{% block leiste %}{{ ui.schritte(setup_steps, t("setup.steps_label")) }}{% endblock %}
+{% block main %}
+
+{% call ui.abschnitt("1", t("muster.s.frame"), id="m-rahmen", text=t("muster.s.frame_text")) %}
+<p class="muster-name">base.html: set nav, eyebrow, heading; block band, leiste, main</p>
+{% endcall %}
+
+{% call ui.abschnitt("2", t("muster.s.steps"), id="m-schritte", text=t("muster.s.steps_text")) %}
+<div class="flaeche">
+  <p class="muster-name">ui.schritte(items, label)</p>
+  {{ ui.schritte(setup_steps, t("setup.steps_label")) }}
+</div>
+<div class="flaeche">
+  <p class="muster-name">ui.schritte(items, label, legende=True)</p>
+  {{ ui.schritte(workflow_steps, t("muster.workflow_label"), legende=True) }}
+</div>
+{% endcall %}
+
+{% call ui.abschnitt("3", t("muster.s.next"), id="m-naechster") %}
+<p class="muster-name">ui.naechster(titel, text) + ui.knopf(text, "haupt")</p>
+{% call ui.naechster(t("muster.next_title"), t("muster.next_text")) %}{{ ui.link_knopf(t("muster.next_action"), url("/muster") ~ "#m-naechster", "haupt") }}{% endcall %}
+<p class="muster-name">ui.knopf(text, "haupt" | "leise" | "link" | "gefahr", klein=…, disabled=…)</p>
+<div class="aktionen">
+  {{ ui.knopf(t("muster.btn_primary"), "haupt", type="button") }}
+  {{ ui.knopf(t("muster.btn_secondary"), "leise", type="button") }}
+  {{ ui.knopf(t("muster.btn_tertiary"), "link", type="button") }}
+  {{ ui.knopf(t("muster.btn_danger"), "gefahr", type="button") }}
+  {{ ui.knopf(t("projekt.create_yes"), "achtung", type="button") }}
+  {{ ui.knopf(t("muster.btn_small"), "leise", type="button", klein=True) }}
+  {{ ui.knopf(t("muster.btn_disabled"), "leise", type="button", disabled=True) }}
+</div>
+{% endcall %}
+
+{% call ui.abschnitt("4", t("muster.s.cards"), id="m-karten", text=t("muster.s.cards_text")) %}
+<p class="muster-name">ui.marke(text, "bereit" | "wartet" | "empfohlen" | "fehlt" | "fehler" | "standard")</p>
+<div class="marken">
+  {{ ui.marke(t("pill.ready"), "bereit") }}{{ ui.marke(t("pill.waiting"), "wartet") }}{{ ui.marke(t("pill.recommended"), "empfohlen") }}
+  {{ ui.marke(t("pill.missing"), "fehlt") }}{{ ui.marke(t("pill.error"), "fehler") }}{{ ui.marke(t("pill.default"), "standard") }}
+</div>
+<p class="muster-name">ui.karte(titel, id, untertitel, marken=[(text, art)], zustand="bereit" | "standard" | "fehler" | "aus")</p>
+<div class="karten">
+  {% call ui.karte(t("muster.card1_title"), id="m-karte-1", untertitel=t("muster.card1_sub"), marken=[(t("pill.default"), "standard"), (t("pill.ready"), "bereit")], zustand="standard") %}
+  <div class="karte-text"><p>{{ t("muster.card1_text") }}</p>
+    <div class="karte-ziel"><b>{{ t("ki.where") }}</b><span>{{ t("muster.card1_where") }}</span></div></div>
+  <div class="karte-aktionen">{{ ui.knopf(t("ki.try"), "leise", type="button") }}{{ ui.knopf(t("ki.key_delete"), "link", type="button") }}</div>
+  {% endcall %}
+  {% call ui.karte(t("muster.card2_title"), id="m-karte-2", untertitel=t("muster.card2_sub"), marken=[(t("pill.missing"), "fehlt")]) %}
+  <div class="karte-text"><p>{{ t("muster.card2_text") }}</p></div>
+  <div class="karte-aktionen">{{ ui.knopf(t("ki.save_check"), "leise", type="button") }}</div>
+  {% endcall %}
+  {% call ui.karte(t("muster.card3_title"), id="m-karte-3", marken=[(t("pill.not_allowed"), "fehlt")], zustand="aus") %}
+  <div class="karte-text"><p>{{ t("ki.not_allowed") }}</p></div>
+  {% endcall %}
+</div>
+<p class="muster-name">{{ t("muster.closed_card") }}: ui.karte + ui.mehr(t("ki.set_up") | t("ki.change"), offen=card.open, klasse="karte-mehr", id=…) + karten.js</p>
+<div class="karten">
+  {% call ui.karte(t("muster.card2_title"), id="m-karte-4", untertitel=t("muster.card2_sub"), marken=[(t("pill.missing"), "fehlt")]) %}
+  <div class="karte-text"><p>{{ t("muster.card2_text") }}</p></div>
+  <div class="karte-ziel"><b>{{ t("ki.where") }}</b><span>{{ t("muster.card4_where") }}</span></div>
+  {% call ui.mehr(t("ki.set_up"), klasse="karte-mehr", id="m-einrichten-4") %}
+    {{ ui.passwort("geheim4", t("ki.key_label"), hilfe=t("ki.key_help"), id="m-geheim-4") }}
+    <div class="aktionen">{{ ui.knopf(t("ki.save_check"), "leise", type="button") }}</div>
+  {% endcall %}
+  {% endcall %}
+  {% call ui.karte(t("muster.card1_title"), id="m-karte-5", untertitel=t("muster.card1_sub"), marken=[(t("pill.ready"), "bereit")], zustand="bereit") %}
+  <div class="karte-text"><p>{{ t("muster.card1_text") }}</p></div>
+  <div class="karte-ziel"><b>{{ t("ki.where") }}</b><span>{{ t("muster.card1_where") }}</span></div>
+  <div class="karte-aktionen">{{ ui.knopf(t("ki.use_default"), "leise", type="button") }}</div>
+  {% call ui.mehr(t("ki.change"), klasse="karte-mehr", id="m-einrichten-5") %}
+    <p>{{ t("muster.closed_card_text") }}</p>
+  {% endcall %}
+  {% endcall %}
+</div>
+{% endcall %}
+
+{% call ui.abschnitt("5", t("muster.s.forms"), id="m-formular", text=t("muster.s.forms_text")) %}
+<form class="formular flaeche" method="post" action="{{ url('/muster') }}">
+  {{ ui.csrf_field() }}
+  <p class="muster-name">ui.feld(name, label, value, hilfe, fehler)</p>
+  {{ ui.feld("ordner", t("setup.folder_label"), value="D:\\BAM_DataStore_Arbeitsordner", hilfe=t("setup.folder_help"), klasse="pfad", id="m-ordner") }}
+  {{ ui.feld("adresse", t("ki.address_label"), value="ftp://beispiel", fehler=[t("muster.field_error")], id="m-adresse") }}
+  <p class="muster-name">ui.passwort(name, label, hilfe)</p>
+  {{ ui.passwort("geheim", t("ki.key_label"), hilfe=t("ki.key_help"), id="m-geheim") }}
+  <p class="muster-name">ui.auswahl(name, label, options, selected)</p>
+  {{ ui.auswahl("region", t("ki.address_choice"), [("eu", "EU (Frankfurt)"), ("welt", "Weltweit")], selected="eu", id="m-region") }}
+  <p class="muster-name">ui.wahl(legend) + ui.wahl_karte(name, value, titel, text, checked)</p>
+  {% call ui.wahl(t("ki.vibe_mode_legend")) %}
+    {{ ui.wahl_karte("modus", "vibe", t("ki.vibe_mode_vibe"), t("ki.vibe_mode_vibe_text"), checked=True, id="m-modus-vibe") }}
+    {% call ui.wahl_karte("modus", "eigen", t("ki.vibe_mode_own"), t("ki.vibe_mode_own_text"), id="m-modus-eigen") %}{% endcall %}
+  {% endcall %}
+  <p class="muster-name">ui.feld(…, pattern, live) · ui.textfeld(name, label, value, hilfe, placeholder)</p>
+  {{ ui.feld("kurz", t("neues.name"), value="Silber-Nano", hilfe=t("neues.name_help"), pattern="[a-z][a-z0-9_]{1,40}", live=t("neues.name_live"), id="m-kurz") }}
+  {{ ui.textfeld("antwort", t("muster.sample_question"), placeholder=t("muster.sample_suggestion"), id="m-antwort", rows=3) }}
+  <div class="aktionen">{{ ui.knopf(t("muster.btn_secondary"), "leise", type="button") }}</div>
+</form>
+<p class="muster-name">ui.kopieren(titel, text, id)</p>
+{{ ui.kopieren(t("projekt.mail_text"), t("muster.sample_mail"), "m-kopieren") }}
+{% endcall %}
+
+{% call ui.abschnitt("6", t("muster.s.notices"), id="m-notizen") %}
+<p class="muster-name">ui.notiz(art="hinweis" | "vorsicht" | "fehler" | "erfolg", titel, text, saetze)</p>
+<div class="notizen">
+  {{ ui.notiz("hinweis", t("muster.n_hint_title"), t("muster.n_hint")) }}
+  {{ ui.notiz("vorsicht", t("ki.cli_notice_title"), cli_notice) }}
+  {{ ui.notiz("fehler", t("muster.n_error_title"), saetze=[t("muster.n_error1"), t("muster.n_error2")]) }}
+  {{ ui.notiz("erfolg", t("flash.key_saved")) }}
+</div>
+<p class="muster-name">ui.mehr(zusammenfassung)</p>
+{% call ui.mehr(t("ki.vibe_install_title")) %}
+<ol class="schritte-text"><li>{{ t("ki.vibe_install_1") }}</li><li>{{ t("ki.vibe_install_2") }}</li><li>{{ t("ki.vibe_install_3") }}</li></ol>
+{% endcall %}
+<p class="muster-name">ui.verlauf(text, seit, auftrag)</p>
+{{ ui.verlauf(t("ki.trying"), seit=47) }}
+<p class="muster-name">ui.leer(titel, text)</p>
+{% call ui.leer(t("ki.none_title"), t("ki.none_text")) %}{{ ui.link_knopf(t("muster.btn_secondary"), url("/muster") ~ "#m-notizen") }}{% endcall %}
+{% endcall %}
+
+{% call ui.abschnitt("7", t("muster.s.facts"), id="m-fakten") %}
+<p class="muster-name">ui.fakten([(label, value)])</p>
+{{ ui.fakten([(t("done.folder"), "D:\\BAM_DataStore_Arbeitsordner"), (t("done.provider"), "Mistral (API)"), (t("muster.fact_models"), "mistral-small-latest · mistral-medium-latest · mistral-large-latest")]) }}
+<p class="muster-name">ui.tabelle(kopf, zeilen, beschriftung)</p>
+{{ ui.tabelle([t("muster.th_project"), t("muster.th_step"), t("muster.th_checkpoint")],
+              [["Wöhlerversuche FB 7.2", "4 Struktur", "B offen"], ["Rasterelektronenmikroskopie", "8 Fertig", "E freigegeben"]],
+              t("muster.table_caption")) }}
+{% endcall %}
+{% endblock %}

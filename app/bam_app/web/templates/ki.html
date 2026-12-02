@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "ki" %}
+{% set eyebrow = t("ki.eyebrow") %}
+{% set heading = t("ki.title") %}
+{% block title %}{{ t("ki.title") }} - {{ t("app.name") }}{% endblock %}
+{% block scripts %}<script src="/static/auftrag.js" defer></script><script src="/static/karten.js" defer></script><script src="/static/ki.js" defer></script>{% endblock %}
+{% block band %}
+<p class="lead">{% if current %}{{ t("ki.current", provider=current.title) }}{% else %}{{ t("ki.lead") }}{% endif %}</p>
+{% endblock %}
+{% block main %}
+{% if current and current.ready %}
+  {% call ui.naechster(t("ki.next_ready_title"), t("ki.next_ready_text", provider=current.title)) %}{{ ui.link_knopf(t("ki.to_start"), url("/"), "haupt") }}{% endcall %}
+{% elif offer %}
+  {% call ui.naechster(t("ki.next_offer_title", provider=offer.title), t("ki.next_offer_text")) %}
+  <form class="inline" method="post" action="{{ url('/ki/standard/' ~ offer.choice.id) }}">{{ ui.csrf_field() }}{{ ui.knopf(t("ki.confirm_default"), "haupt") }}</form>{% endcall %}
+{% elif current %}
+  {% call ui.naechster(t("ki.next_check_title", provider=current.title), t("ki.next_check_text")) %}{{ ui.link_knopf(t("ki.to_card"), url("/ki") ~ "#karte-" ~ current.choice.id, "haupt") }}{% endcall %}
+{% else %}
+  {% call ui.naechster(t("ki.next_choose_title"), t("ki.next_choose_text")) %}{{ ui.link_knopf(t("ki.to_cards"), url("/ki") ~ "#karten", "haupt") }}{% endcall %}
+{% endif %}
+{% include "_ki_karten.html" %}
+{% endblock %}

@@ -1,0 +1,123 @@
+{#- The open stop of a run on the project page (included by projekt.html). `halt` holds plain strings prepared by
+    views_projekt._halt; every form carries the seq of the stop. -#}
+{% import "_ui.html" as ui with context %}
+{% set action = url('/projekt/' ~ name ~ '/antwort') %}
+{% set refused = halt.error %}
+
+{% if halt.kind == "fragen" %}
+{% call ui.naechster(t("projekt.fragen_title"), t("projekt.fragen_text"), breit=True) %}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    {% for q in halt.fragen %}
+    <div class="frage">
+      {{ ui.textfeld("antwort-" ~ q.i, q.frage, value=values.get("antwort-" ~ q.i, ""), id="feld-antwort-" ~ q.i, placeholder=q.vorschlag, rows=3) }}
+      {% if q.vorschlag %}
+      <div class="vorschlag"><span class="vorschlag-titel">{{ t("projekt.suggestion") }}</span>
+        <span class="vorschlag-text" id="vorschlag-{{ q.i }}">{{ q.vorschlag }}</span>
+        <button type="button" class="knopf knopf-link knopf-klein" data-vorschlag="vorschlag-{{ q.i }}" data-ziel="feld-antwort-{{ q.i }}" tabindex="-1" hidden>{{ t("projekt.take_suggestion") }}</button></div>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="aktionen">{{ ui.knopf(t("projekt.send_answers"), "haupt") }}
+      {{ ui.knopf(t("projekt.end_interview"), "leise", name="ende", value="1", describedby="ende-hilfe") }}</div>
+    <p class="hinweis" id="ende-hilfe">{{ t("projekt.end_interview_help") }}</p>
+  </form>
+{% endcall %}
+
+{% elif halt.kind == "freigabe" %}
+{% call ui.naechster(t("projekt.freigabe_title", gate=halt.gate), t("projekt.freigabe_how"), breit=True) %}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {% if halt.frame_src %}
+  <div class="pruefrahmen"><iframe id="pruefseite" class="pruefseite" sandbox="allow-scripts" title="{{ t('projekt.frame_title') }}" src="{{ halt.frame_src }}"></iframe></div>
+  <p class="hinweis">{{ t("projekt.frame_links") }}</p>
+  {% else %}
+  {{ ui.notiz("hinweis", text=t("projekt.frame_missing", page=halt.page or "…")) }}
+  {% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    {#- a proposal of the review page is only shown here (pruefseite.js); it reaches the field only by the button below -#}
+    <div class="antwort-anzeige" id="antwort-anzeige" hidden>
+      <div class="kopierblock-kopf"><span class="kopierblock-titel">{{ t("projekt.proposal") }}</span>
+        <span class="hinweis" id="vorschlag-zeit" data-text="{{ t('projekt.proposal_at', time='{time}') }}"></span></div>
+      <p class="antwort-anzeige-text" id="antwort-anzeige-text" role="status" aria-live="polite">{{ t("projekt.proposal_waiting") }}</p>
+      <div class="aktionen"><button type="button" class="knopf knopf-leise knopf-klein" id="vorschlag-uebernehmen" hidden
+        data-ersetzen="{{ t('projekt.proposal_replace') }}">{{ t("projekt.proposal_take") }}</button></div>
+    </div>
+    {{ ui.textfeld("text", t("projekt.answer_label"), value=values.get("text", ""), id="feld-antwort-text", hilfe=t("projekt.answer_help", gate=halt.gate), rows=5) }}
+    <div class="feld feld-haken">
+      <input type="checkbox" id="feld-freigeben" name="freigeben" value="ja" aria-describedby="feld-freigeben-hilfe">
+      <label class="feld-name" for="feld-freigeben">{{ t("projekt.approve_box", gate=halt.gate) }}</label>
+      <span class="feld-hilfe" id="feld-freigeben-hilfe">{{ t("projekt.approve_box_help", gate=halt.gate) }}</span>
+    </div>
+    <div class="aktionen">{{ ui.knopf(t("projekt.send_answer"), "haupt") }}</div>
+  </form>
+{% endcall %}
+
+{% elif halt.kind == "vorprojekt" %}
+{% call ui.naechster(t("projekt.vor_title"), t("projekt.vor_text"), breit=True) %}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    {% call ui.wahl(t("projekt.vor_legend")) %}
+      {% for p in halt.precedents %}
+        {% set value = p.i | string %}
+        {{ ui.wahl_karte("wahl", value, p.title, p.name_de ~ (" – " ~ p.summary_de if p.summary_de else ""), checked=values.get("wahl") == value, id="wahl-vor-" ~ value) }}
+      {% endfor %}
+      {{ ui.wahl_karte("wahl", "neu", t("projekt.vor_new"), t("projekt.vor_new_text"), checked=values.get("wahl") == "neu", id="wahl-vor-neu") }}
+    {% endcall %}
+    {{ ui.textfeld("notiz", t("projekt.vor_note"), value=values.get("notiz", ""), hilfe=t("projekt.vor_note_help"), rows=3) }}
+    <div class="aktionen">{{ ui.knopf(t("projekt.vor_send"), "haupt") }}</div>
+  </form>
+{% endcall %}
+
+{% elif halt.kind == "senden" %}
+{% call ui.naechster(t("projekt.senden_title"), t("projekt.senden_text"), breit=True) %}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {{ ui.kopieren(t("projekt.issue_text"), halt.issue, "issue-text") }}
+  {{ ui.kopieren(t("projekt.mail_text"), halt.mail, "mail-text") }}
+  {% if halt.url %}<p><a class="knopf knopf-leise" href="{{ halt.url }}" target="_blank" rel="noopener noreferrer">{{ t("projekt.open_issue") }}</a></p>
+  {% elif halt.url_refused %}{% call ui.notiz("vorsicht", t("projekt.issue_address_refused")) %}<p class="kopierblock-text">{{ halt.url_refused }}</p>{% endcall %}{% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    {{ ui.feld("link", t("projekt.link_label"), value=values.get("link", ""), hilfe=t("projekt.link_help"), inputmode="url", autocomplete="off") }}
+    <div class="aktionen">{{ ui.knopf(t("projekt.link_save"), "haupt") }}</div>
+  </form>
+  <form class="formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    <div class="aktionen">{{ ui.knopf(t("projekt.without_issue"), "leise", name="ohne_issue", value="ja", describedby="ohne-issue-hilfe") }}</div>
+    <p class="hinweis" id="ohne-issue-hilfe">{{ t("projekt.without_issue_help") }}</p>
+  </form>
+{% endcall %}
+
+{% elif halt.kind == "openbis" and halt.confirm %}
+{% call ui.naechster(t("projekt.create_title"), t("projekt.create_text"), breit=True) %}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}"><input type="hidden" name="plan" value="{{ halt.plan }}">
+    <div class="aktionen">{{ ui.knopf(t("projekt.create_yes"), "achtung", name="entscheidung", value="ja") }}{{ ui.knopf(t("projekt.create_no"), "leise", name="entscheidung", value="nein") }}</div>
+  </form>
+{% endcall %}
+
+{% elif halt.kind == "openbis" %}
+{% call ui.naechster(t("projekt.login_title"), t("projekt.login_text"), breit=True) %}
+  {{ ui.fakten([(t("projekt.instance"), halt.instance)]) }}
+  {% if halt.text %}<div class="halt-text">{% for p in halt.text %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
+  {% if refused %}{{ ui.notiz("fehler", t("projekt.refused"), saetze=refused) }}{% endif %}
+  <form class="formular antwort-formular anmelde-wahl" method="post" action="{{ action }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="seq" value="{{ halt.seq }}">
+    {% call ui.wahl(t("projekt.login_legend")) %}
+      {{ ui.wahl_karte("weg", "token", t("projekt.login_token"), t("projekt.login_token_text"), checked=True, id="weg-token") }}
+      {{ ui.wahl_karte("weg", "passwort", t("projekt.login_password"), t("projekt.login_password_text"), id="weg-passwort") }}
+    {% endcall %}
+    <div class="nur-token">{{ ui.passwort("token", t("projekt.token"), id="feld-token") }}</div>
+    <div class="nur-passwort">{{ ui.feld("benutzer", t("projekt.user"), id="feld-benutzer", autocomplete="off") }}{{ ui.passwort("passwort", t("projekt.password"), id="feld-passwort") }}</div>
+    <div class="aktionen">{{ ui.knopf(t("projekt.login"), "haupt") }}</div>
+  </form>
+{% endcall %}
+{% endif %}

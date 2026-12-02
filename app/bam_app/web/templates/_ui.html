@@ -1,0 +1,210 @@
+{#- The building blocks of the pages. Import with context (the form token):
+      {% import "_ui.html" as ui with context %}
+    Every macro is shown with examples on /muster (templates/muster.html). Texts are passed in already translated. -#}
+
+{#- the hidden form token: one in every form that posts -#}
+{% macro csrf_field() %}<input type="hidden" name="_csrf" value="{{ csrf }}">{% endmacro %}
+
+{#- a numbered section with a heading (as on the review pages) -#}
+{% macro abschnitt(nr, titel, id="", text="") %}
+<section class="abschnitt"{% if id %} id="{{ id }}" aria-labelledby="{{ id }}-titel"{% endif %}>
+  <div class="abschnitt-kopf">{% if nr %}<span class="nr" aria-hidden="true">{{ nr }}</span>{% endif %}
+    <div><h2{% if id %} id="{{ id }}-titel"{% endif %}>{{ titel }}</h2>{% if text %}<p>{{ text }}</p>{% endif %}</div></div>
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</section>
+{% endmacro %}
+
+{#- a small heading over a group of cards -#}
+{% macro gruppe(titel, id="") %}<h2 class="gruppe-titel"{% if id %} id="{{ id }}"{% endif %}>{{ titel }}</h2>{% endmacro %}
+
+{#- the step bar. items: [{"mark": "1" or "A", "label": ..., "state": fertig|aktuell|wartend|offen|frei,
+    "checkpoint": bool, "href": optional}]. offen/frei are the states of a checkpoint (open, approved). -#}
+{% macro schritte(items, label, legende=False) %}
+<nav aria-label="{{ label }}">
+<ol class="schritte{% if items | length <= 4 %} schritte-kurz{% endif %}">
+  {% for item in items %}
+  {% set state = item.get("state") or "wartend" %}
+  {% set href = item.get("href") or "" %}
+  <li class="schritt{% if item.get('checkpoint') %} pruefpunkt{% endif %} ist-{{ state }}"{% if state == "aktuell" %} aria-current="step"{% endif %}>
+    {% if href %}<a href="{{ href }}">{% endif %}
+    <span class="schritt-marke" aria-hidden="true"><span>{{ item.mark }}</span></span>
+    <span class="schritt-name">{{ item.label }}{% set state_key = "steps.state." ~ state %}<span class="sr"> ({{ t(state_key) }})</span></span>
+    {% if href %}</a>{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% if legende %}
+<p class="schritte-legende">
+  <span><i class="legende-marke fertig" aria-hidden="true"></i>{{ t("steps.state.fertig") }}</span>
+  <span><i class="legende-marke aktuell" aria-hidden="true"></i>{{ t("steps.state.aktuell") }}</span>
+  <span><i class="legende-marke" aria-hidden="true"></i>{{ t("steps.state.wartend") }}</span>
+  <span><i class="legende-marke offen" aria-hidden="true"></i>{{ t("steps.state.offen") }}</span>
+  <span><i class="legende-marke frei" aria-hidden="true"></i>{{ t("steps.state.frei") }}</span>
+  {% set ns = namespace(look=false) %}{% for item in items %}{% if item.get("href") %}{% set ns.look = true %}{% endif %}{% endfor %}
+  {% if ns.look %}<span>{{ t("steps.look_hint") }}</span>{% endif %}
+</p>
+{% endif %}
+</nav>
+{% endmacro %}
+
+{#- a pill (tags only). art: bereit | wartet | empfohlen | fehlt | fehler | standard -#}
+{% macro marke(text, art="") %}<span class="marke{% if art %} marke-{{ art }}{% endif %}">{{ text }}</span>{% endmacro %}
+
+{#- buttons: art haupt (the one emphasised action of a page) | leise | link | gefahr; klein for a smaller one -#}
+{% macro knopf(text, art="leise", type="submit", name="", value="", formaction="", disabled=False, klein=False, id="", describedby="") -%}
+<button type="{{ type }}" class="knopf knopf-{{ art }}{% if klein %} knopf-klein{% endif %}"{% if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if formaction %} formaction="{{ formaction }}"{% endif %}{% if disabled %} disabled{% endif %}{% if id %} id="{{ id }}"{% endif %}{% if describedby %} aria-describedby="{{ describedby }}"{% endif %}>{{ text }}</button>
+{%- endmacro %}
+{% macro link_knopf(text, href, art="leise", klein=False) -%}
+<a class="knopf knopf-{{ art }}{% if klein %} knopf-klein{% endif %}" href="{{ href }}">{{ text }}</a>
+{%- endmacro %}
+
+{#- "Ihr nächster Schritt": the box around the one emphasised action. The caller gives the button (or form). -#}
+{#- breit: the caller gives a whole form (questions, an answer), stacked under the title instead of beside it -#}
+{% macro naechster(titel, text="", breit=False) %}
+<section class="naechster{% if breit %} naechster-breit{% endif %}" id="naechster" aria-labelledby="naechster-titel">
+  <div class="naechster-text"><span class="eyebrow">{{ t("next.label") }}</span>
+    <h2 id="naechster-titel">{{ titel }}</h2>{% if text %}<p>{{ text }}</p>{% endif %}</div>
+  <div class="{{ 'naechster-inhalt' if breit else 'aktionen' }}">{% if caller is defined %}{{ caller() }}{% endif %}</div>
+</section>
+{% endmacro %}
+
+{#- a card: title row (title, subtitle, pills), body from the caller. zustand: bereit | standard | fehler | aus -#}
+{% macro karte(titel, id="", untertitel="", marken=(), zustand="") %}
+<article class="karte{% if zustand %} ist-{{ zustand }}{% endif %}"{% if id %} id="{{ id }}" aria-labelledby="{{ id }}-titel"{% endif %}>
+  <header class="karte-kopf">
+    <div class="karte-titel"><h3{% if id %} id="{{ id }}-titel"{% endif %}>{{ titel }}</h3>{% if untertitel %}<small>{{ untertitel }}</small>{% endif %}</div>
+    {% if marken %}<div class="marken" aria-live="polite">{% for m in marken %}{{ marke(m[0], m[1]) }}{% endfor %}</div>{% endif %}
+  </header>
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</article>
+{% endmacro %}
+
+{#- form fields. Every field has a label bound by id; help and error are tied to it by aria-describedby. -#}
+{% macro _described(id, hilfe, fehler) %}{% if hilfe or fehler %} aria-describedby="{% if hilfe %}{{ id }}-hilfe{% endif %}{% if hilfe and fehler %} {% endif %}{% if fehler %}{{ id }}-fehler{% endif %}"{% endif %}{% if fehler %} aria-invalid="true"{% endif %}{% endmacro %}
+{% macro _below(id, hilfe, fehler) %}
+  {% if hilfe %}<span class="feld-hilfe" id="{{ id }}-hilfe">{{ hilfe }}</span>{% endif %}
+  {% if fehler %}<span class="feld-fehler" id="{{ id }}-fehler" role="alert">{% for s in (fehler if fehler is not string else [fehler]) %}<span>{{ s }}</span>{% endfor %}</span>{% endif %}
+{% endmacro %}
+
+{#- pattern + live: a rule the browser checks while the person types; live is shown (by CSS, no script) as long as the
+    field does not match it -#}
+{% macro feld(name, label, value="", id="", hilfe="", fehler="", type="text", autocomplete="", liste="", required=False, klasse="", inputmode="", pattern="", live="", placeholder="") %}
+{% set fid = id or "feld-" ~ name %}
+<div class="feld{% if fehler %} hat-fehler{% endif %}{% if live %} hat-regel{% endif %}">
+  <label class="feld-name" for="{{ fid }}">{{ label }}</label>
+  <input class="eingabe{% if klasse %} {{ klasse }}{% endif %}" type="{{ type }}" id="{{ fid }}" name="{{ name }}" value="{{ value }}"{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if liste %} list="{{ liste }}"{% endif %}{% if required %} required{% endif %}{% if inputmode %} inputmode="{{ inputmode }}"{% endif %}{% if pattern %} pattern="{{ pattern }}"{% endif %}{% if placeholder or live %} placeholder="{{ placeholder or ' ' }}"{% endif %}{{ _described(fid, hilfe, fehler) }}>
+  {% if live %}<span class="feld-regel" aria-live="polite">{{ live }}</span>{% endif %}
+  {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- a text of several lines; placeholder: a suggestion shown while the field is empty -#}
+{% macro textfeld(name, label, value="", id="", hilfe="", fehler="", placeholder="", rows=4, klasse="") %}
+{% set fid = id or "feld-" ~ name %}
+<div class="feld{% if fehler %} hat-fehler{% endif %}">
+  <label class="feld-name" for="{{ fid }}">{{ label }}</label>
+  <textarea class="eingabe textfeld{% if klasse %} {{ klasse }}{% endif %}" id="{{ fid }}" name="{{ name }}" rows="{{ rows }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{{ _described(fid, hilfe, fehler) }}>{{ value }}</textarea>
+  {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- a text to copy: selectable as it is; the button (shown by projekt.js) copies it -#}
+{% macro kopieren(titel, text, id) %}
+<div class="kopierblock">
+  <div class="kopierblock-kopf"><span class="kopierblock-titel" id="{{ id }}-titel">{{ titel }}</span>
+    <button type="button" class="knopf knopf-leise knopf-klein" data-kopieren="{{ id }}" data-kopiert="{{ t('projekt.copied') }}" hidden>{{ t("projekt.copy") }}</button></div>
+  <pre class="kopierblock-text" id="{{ id }}" tabindex="0" aria-labelledby="{{ id }}-titel">{{ text }}</pre>
+</div>
+{% endmacro %}
+
+{#- a secret: never prefilled, never echoed, no autocomplete -#}
+{% macro passwort(name, label, id="", hilfe="", fehler="") %}
+{% set fid = id or "feld-" ~ name %}
+<div class="feld{% if fehler %} hat-fehler{% endif %}">
+  <label class="feld-name" for="{{ fid }}">{{ label }}</label>
+  <input class="eingabe" type="password" id="{{ fid }}" name="{{ name }}" value="" autocomplete="off" spellcheck="false" autocapitalize="off"{{ _described(fid, hilfe, fehler) }}>
+  {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- options: [(value, label)] -#}
+{% macro auswahl(name, label, options, selected="", id="", hilfe="", fehler="") %}
+{% set fid = id or "feld-" ~ name %}
+<div class="feld{% if fehler %} hat-fehler{% endif %}">
+  <label class="feld-name" for="{{ fid }}">{{ label }}</label>
+  <select class="auswahl" id="{{ fid }}" name="{{ name }}"{{ _described(fid, hilfe, fehler) }}>
+    {% for value, text in options %}<option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ text }}</option>{% endfor %}
+  </select>
+  {{ _below(fid, hilfe, fehler) }}
+</div>
+{% endmacro %}
+
+{#- a radio group as large choice cards: wrap wahl_karte calls in {% call ui.wahl(legend) %} -#}
+{% macro wahl(legend, hilfe="") %}
+<fieldset class="wahl">
+  <legend>{{ legend }}</legend>
+  {% if hilfe %}<p class="feld-hilfe">{{ hilfe }}</p>{% endif %}
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</fieldset>
+{% endmacro %}
+{% macro wahl_karte(name, value, titel, text="", checked=False, disabled=False, id="", lang="") %}
+{% set fid = id or "wahl-" ~ name ~ "-" ~ value %}
+<label class="wahl-karte" for="{{ fid }}"{% if lang %} lang="{{ lang }}"{% endif %}>
+  <input type="radio" id="{{ fid }}" name="{{ name }}" value="{{ value }}"{% if checked %} checked{% endif %}{% if disabled %} disabled{% endif %}>
+  <span class="wahl-titel">{{ titel }}</span>
+  {% if text %}<span class="wahl-text">{{ text }}</span>{% endif %}
+  {% if caller is defined %}<span class="wahl-mehr">{{ caller() }}</span>{% endif %}
+</label>
+{% endmacro %}
+
+{#- notices. art: hinweis | vorsicht | fehler | erfolg. An error is announced at once, the others politely. -#}
+{% macro notiz(art="hinweis", titel="", text="", saetze=()) %}
+<div class="notiz notiz-{{ art }}" role="{{ 'alert' if art == 'fehler' else 'status' }}">
+  {% if titel %}<p class="notiz-titel">{{ titel }}</p>{% endif %}
+  {% if text %}<p>{{ text }}</p>{% endif %}
+  {% if saetze %}{% if saetze | length == 1 %}<p>{{ saetze[0] }}</p>{% else %}<ul>{% for s in saetze %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}{% endif %}
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{% endmacro %}
+
+{#- an expandable block -#}
+{#- klasse "karte-mehr": the form block of a card, closed until needed; karten.js opens it when the page's #fragment
+    names the card -#}
+{% macro mehr(zusammenfassung, offen=False, klasse="", id="") %}
+<details class="mehr{% if klasse %} {{ klasse }}{% endif %}"{% if id %} id="{{ id }}"{% endif %}{% if offen %} open{% endif %}><summary>{{ zusammenfassung }}</summary><div class="mehr-inhalt">{% if caller is defined %}{{ caller() }}{% endif %}</div></details>
+{% endmacro %}
+
+{#- running work: a line with the elapsed time. auftrag: the job id the script polls (the page reloads when it is
+    done, or the field ziel is filled with the result's path). seit: seconds already elapsed. -#}
+{% macro verlauf(text, seit=0, auftrag="", ziel="") %}
+<div class="verlauf" role="status" aria-live="polite"{% if auftrag %} data-auftrag="{{ url('/auftrag/' ~ auftrag) }}"{% endif %}{% if ziel %} data-ziel="{{ ziel }}"{% endif %}>
+  <div class="verlauf-zeile"><span class="verlauf-text">{{ text }}</span>
+    <span class="verlauf-zeit" data-seit="{{ seit }}">{{ t("progress.elapsed", s=seit) }}</span></div>
+  <div class="verlauf-balken" aria-hidden="true"></div>
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{% endmacro %}
+
+{#- nothing there yet: what it is and the way out (the caller's action) -#}
+{% macro leer(titel, text="") %}
+<div class="leer"><span class="leer-zeichen" aria-hidden="true"></span>
+  <div class="leer-text"><h3>{{ titel }}</h3>{% if text %}<p>{{ text }}</p>{% endif %}{% if caller is defined %}<div class="aktionen">{{ caller() }}</div>{% endif %}</div></div>
+{% endmacro %}
+
+{#- facts: [(label, value)] -#}
+{% macro fakten(paare, label="") %}
+<dl class="fakten"{% if label %} aria-label="{{ label }}"{% endif %}>{% for k, v in paare %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+{% endmacro %}
+
+{#- a plain table: kopf [header texts], zeilen [[cells]] -#}
+{% macro tabelle(kopf, zeilen, beschriftung="") %}
+<div class="tabelle"><table>{% if beschriftung %}<caption>{{ beschriftung }}</caption>{% endif %}
+  <thead><tr>{% for h in kopf %}<th scope="col">{{ h }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for zeile in zeilen %}<tr>{% for c in zeile %}<td>{{ c }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+
+{#- the notes a POST left for this page (flash): those for target (or all without a target when target is "") -#}
+{% macro notizen(notes, target="") %}
+{% set mine = notes | selectattr("target", "equalto", target) | list %}
+{% if mine %}<div class="notizen">{% for n in mine %}{% set note_key = "flash." ~ n.code %}{{ notiz(n.kind, t(note_key), saetze=n.sentences) }}{% endfor %}</div>{% endif %}
+{% endmacro %}

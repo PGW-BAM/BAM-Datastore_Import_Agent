@@ -1,0 +1,83 @@
+<!doctype html>
+{#- The frame of every page. A page sets at its top (outside any block):
+      {% set nav = "start" | "ki" | "einrichtung" %}   which menu entry is marked
+      {% set eyebrow = "..." %}  {% set heading = "..." %}   the petrol band; without a heading there is no band
+    and may fill the blocks title, band (lead and meta lines under the heading), leiste (the step bar), main, scripts. -#}
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf }}">
+<meta name="prefix" content="{{ url('') if csrf else '' }}">
+<title>{% block title %}{{ t("app.name") }}{% endblock %}</title>
+<link rel="icon" href="data:,">{#- no icon request to the root (it would be a 401 outside the session prefix) -#}
+<link rel="stylesheet" href="/static/bam_tokens.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+{% block scripts %}{% endblock %}
+</head>
+<body>
+<a class="springen" href="#inhalt">{{ t("frame.skip") }}</a>
+{% if csrf %}<div id="app-beendet" class="app-beendet" role="alert" hidden>{{ t("frame.ended") }}</div>{% endif %}
+<header class="kopf">
+  <div class="kopf-innen">
+    <a class="kopf-name" href="{{ url('/') if csrf else '#' }}"><span class="kopf-logo"><img src="/static/bam_logo.png" alt="BAM" width="80" height="32"></span>{{ t("app.name") }}</a>
+    <div class="kopf-projekt">
+      {% block context %}
+        {% if project %}<span class="kopf-titel">{{ project }}</span>{% if division %}<span class="kopf-fach">{{ division }}</span>{% endif %}
+        {% else %}<span class="kopf-leer">{{ t("header.none") }}</span>{% endif %}
+      {% endblock %}
+    </div>
+  </div>
+  {% if csrf %}
+  {% set here = nav if nav is defined else "" %}
+  <div class="kopf-linie">
+  <nav class="navigation" aria-label="{{ t('nav.label') }}">
+    <a href="{{ url('/') }}"{% if here == "start" %} aria-current="page"{% endif %}>{{ t("nav.start") }}</a>
+    <a href="{{ url('/ki') }}"{% if here == "ki" %} aria-current="page"{% endif %}>{{ t("nav.ai") }}</a>
+    <a href="{{ url('/einrichtung') }}"{% if here == "einrichtung" %} aria-current="page"{% endif %}>{{ t("nav.setup") }}</a>
+  {% if not project %}{#- the pages of a project speak the project's language; the others that of the settings -#}
+  {% set other = "en" if lang == "de" else "de" %}
+  <form class="sprache-wahl" method="post" action="{{ url('/sprache') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input type="hidden" name="sprache" value="{{ other }}">
+    <input type="hidden" name="zurueck" value="{{ here }}">
+    <button type="submit" class="sprache-knopf" lang="{{ other }}" title="{{ t('frame.language_label') }}">{{ t("frame.language_to") }}</button>
+  </form>
+  {% endif %}
+  </nav>
+  </div>
+  {% endif %}
+</header>
+{% if demo() %}
+<div class="vorfuehrung" role="note"><div class="vorfuehrung-innen">{{ t("projekt.demo") }}{% if demo_real is defined and demo_real %} <strong>{{ t("projekt.demo_real") }}</strong>{% endif %}</div></div>
+{% endif %}
+{% if heading is defined and heading %}
+<section class="band" aria-labelledby="seitentitel">
+  <div class="band-innen">
+    {% if eyebrow is defined and eyebrow %}<span class="eyebrow">{{ eyebrow }}</span>{% endif %}
+    <h1 id="seitentitel">{{ heading }}</h1>
+    {% block band %}{% endblock %}
+  </div>
+</section>
+{% endif %}
+{% if self.leiste() | trim %}
+<div class="leiste"><div class="leiste-innen">{% block leiste %}{% endblock %}</div></div>
+{% endif %}
+<main class="inhalt" id="inhalt">
+{% block main %}{% endblock %}
+</main>
+{% if csrf %}
+<footer class="fuss">
+  <div class="fuss-innen">
+    <form method="post" action="{{ url('/beenden') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button type="submit" class="knopf knopf-leise knopf-klein">{{ t("footer.quit") }}</button>
+      <span class="hinweis">{{ t("footer.quit_hint") }}</span>
+    </form>
+    <span class="fuss-klein"><a href="{{ url('/muster') }}">{{ t("footer.patterns") }}</a></span>
+  </div>
+</footer>
+{% endif %}
+</body>
+</html>

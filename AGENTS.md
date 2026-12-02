@@ -116,6 +116,7 @@ Englisch umschaltbar, Namen immer „Deutsch / Englisch“.
 | `projects/<name>/` | ein Projekt: Einstellungen, Status, alle Zwischenstände |
 | `tools/bruecke.py`, `notebooks/openbis_bruecke.ipynb` | die Werkzeuge im BAM-Netz (Befehl oder Notebook, gleiche Logik): Lesen, Prüfen, Trockenlauf, Anlegen |
 | `tools/` | Skripte: Katalog, Spec-Export, Brücke (`openbis_bridge.py`), Antragspaket (`build_request.py`), Prüfseiten (`render_review.py prd|struktur|antrag|trockenlauf`, HTML + Markdown), Cloud-Setup |
+| `app/` | Variante 3, die lokale App (`bam_app`): führt durch die Schritte und ruft KI-Anbieter je Aufgabe. Spezifikation: `docs/superpowers/specs/2026-11-24-openbis-app-design.md`. Tests: `python -m pytest app/tests -q` |
 | `generated/CATALOG.md`, `catalog.json` | Katalog des Standards (gepinnter Stand) |
 | `generated/welded_fatigue_v2/`, `projects/fb72_welded_fatigue/` | Referenzbeispiel FB 7.2 (Wöhlerversuche), **eingefroren**: Vorlage und Testfall, nicht weiter ausarbeiten |
 | `tools/tests/fixtures/` | Testprojekte aus anderen Bereichen (z. B. Synthese), mit denen geprüft wird, dass alles allgemein funktioniert |

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = t("neues.eyebrow") %}
+{% set heading = t("neues.title") %}
+{% block title %}{{ t("neues.title") }} - {{ t("app.name") }}{% endblock %}
+{% block band %}<p class="lead">{{ t("neues.lead") }}</p>{% endblock %}
+{% block main %}
+<div class="projekt-oben">{{ ui.link_knopf(t("neues.back"), url("/"), "link", klein=True) }}</div>
+{{ ui.notizen(notes) }}
+<form class="formular-breit" method="post" action="{{ url('/neues-projekt') }}">
+  {{ ui.csrf_field() }}
+  {% call ui.abschnitt("1", t("neues.s_name"), id="angaben-name", text=t("neues.s_name_text")) %}
+  <div class="formular flaeche">
+    {{ ui.feld("kurzname", t("neues.name"), value=values.get("kurzname", ""), hilfe=t("neues.name_help"), fehler=errors.get("kurzname", ""),
+               autocomplete="off", pattern="[a-z][a-z0-9_]{1,40}", live=t("neues.name_live"), klasse="pfad") }}
+    {{ ui.feld("titel", t("neues.title_de"), value=values.get("titel", ""), hilfe=t("neues.title_de_help"), fehler=errors.get("titel", "")) }}
+    {{ ui.feld("titel_en", t("neues.title_en"), value=values.get("titel_en", ""), hilfe=t("neues.title_en_help"), fehler=errors.get("titel_en", "")) }}
+    {{ ui.feld("fachbereich", t("neues.division"), value=values.get("fachbereich", ""), hilfe=t("neues.division_help"), fehler=errors.get("fachbereich", ""),
+               liste="fachbereiche" if divisions else "", autocomplete="off") }}
+    {% if divisions %}<datalist id="fachbereiche">{% for d in divisions %}<option value="{{ d }}"></option>{% endfor %}</datalist>{% endif %}
+    {% call ui.wahl(t("neues.language"), hilfe=(errors.get("sprache") or [t("neues.language_help")]) | join(" ")) %}
+      {{ ui.wahl_karte("sprache", "de", t("neues.language_de"), lang="de", checked=values.get("sprache", lang) != "en") }}
+      {{ ui.wahl_karte("sprache", "en", t("neues.language_en"), lang="en", checked=values.get("sprache", lang) == "en") }}
+    {% endcall %}
+  </div>
+  {% endcall %}
+  {% call ui.abschnitt("2", t("neues.s_place"), id="angaben-ort", text=t("neues.s_place_text")) %}
+  <div class="formular flaeche">
+    {% if instances %}
+      {{ ui.auswahl("instanz_wahl", t("neues.instance_choice"), [("", t("neues.instance_other"))] + instances, selected=values.get("instanz_wahl", ""),
+                    hilfe=t("neues.instance_help_profile")) }}
+      {{ ui.feld("instanz", t("neues.instance_other_label"), value=values.get("instanz", "") if not values.get("instanz_wahl") else "", hilfe=t("neues.instance_help"),
+                 fehler=errors.get("instanz", ""), inputmode="url", autocomplete="off") }}
+    {% else %}
+      {{ ui.feld("instanz", t("neues.instance"), value=values.get("instanz", ""), hilfe=t("neues.instance_help"), fehler=errors.get("instanz", ""),
+                 inputmode="url", autocomplete="off") }}
+    {% endif %}
+    {{ ui.feld("space", t("neues.space"), value=values.get("space", ""), hilfe=t("neues.space_help"), fehler=errors.get("space", ""), autocomplete="off") }}
+    {{ ui.feld("projektcode", t("neues.code"), value=values.get("projektcode", ""), hilfe=t("neues.code_help"), fehler=errors.get("projektcode", ""), autocomplete="off") }}
+    {{ ui.textfeld("inventar", t("neues.inventory"), value=values.get("inventar", ""), hilfe=t("neues.inventory_help"), rows=3, klasse="pfad") }}
+  </div>
+  {% endcall %}
+  <div class="aktionen">{{ ui.knopf(t("neues.create"), "haupt") }}</div>
+</form>
+{% endblock %}

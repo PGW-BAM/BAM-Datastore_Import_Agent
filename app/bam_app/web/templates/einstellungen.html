@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{#- The confirmation of new project settings (space, inventory projects). Only "Ja, ändern" writes. -#}
+{% import "_ui.html" as ui with context %}
+{% set nav = "start" %}
+{% set eyebrow = (division or t("projekt.division_none")) ~ " · " ~ name %}
+{% set heading = t("settings.confirm_title") %}
+{% block title %}{{ t("settings.confirm_title") }} - {{ project }} - {{ t("app.name") }}{% endblock %}
+{% block band %}<p class="meta">{{ project }}</p>{% endblock %}
+{% block main %}
+<div class="projekt-oben">{{ ui.link_knopf(t("settings.back"), url("/projekt/" ~ name ~ "/uebersicht"), "link", klein=True) }}</div>
+{% call ui.naechster(t("settings.confirm_title"), t("look.confirm_text"), breit=True) %}
+  {{ ui.tabelle([t("settings.what"), t("settings.before"), t("settings.after")], [
+      [t("settings.space"), old.get("space") or "–", new.space or "–"],
+      [t("settings.inventory"), (old.get("inventory_projects") or []) | join(", ") or "–", new.inventory_projects | join(", ") or "–"],
+    ]) }}
+  <div class="halt-text">
+    <ul>
+      {% if effects.read %}<li>{{ t("settings.effect_read") }}</li>{% endif %}
+      {% if effects.design %}<li>{{ t("settings.effect_design") }}</li>{% endif %}
+      {% if later %}<li>{{ t("look.effects_gates", gates=later | join(", ")) }}</li>{% endif %}
+      {% if inventory_changed and not effects.design %}<li>{{ t("settings.effect_devices") }}</li>{% endif %}
+    </ul>
+  </div>
+  {% if effects.sent %}{{ ui.notiz("vorsicht", text=t("look.effects_sent", note=effects.sent)) }}{% endif %}
+  <form class="formular" method="post" action="{{ url('/projekt/' ~ name ~ '/einstellungen/aendern') }}">
+    {{ ui.csrf_field() }}<input type="hidden" name="space" value="{{ values.get('space', '') }}">
+    <input type="hidden" name="inventar" value="{{ values.get('inventar', '') }}">
+    <input type="hidden" name="stand" value="{{ stand }}"><input type="hidden" name="bestaetigt" value="ja">
+    <div class="aktionen">{{ ui.knopf(t("look.confirm_yes"), "gefahr") }}
+      {{ ui.link_knopf(t("look.confirm_no"), url("/projekt/" ~ name ~ "/uebersicht"), "link") }}</div>
+  </form>
+{% endcall %}
+{% endblock %}
