@@ -54,8 +54,9 @@ workflow/                eine Karte pro Schritt, Interview-Fragen
 templates/               Kopiervorlage für ein neues Projekt
 projects/<name>/         ein Projekt: project.yaml, STATUS.md, alle Zwischenstände
 notebooks/               openbis_bruecke.ipynb (BAM-Netz); ältere projektspezifische Notebooks
-tools/                   build_catalog.py, export_spec.py, openbis_bridge.py, cloud_setup.sh, JS-Fallbacks
+tools/                   build_catalog.py, catalog_candidates.py (Katalog-Kandidaten je Element), export_spec.py, openbis_bridge.py, cloud_setup.sh, JS-Fallbacks
 generated/               Katalog des Standards; Ergebnisse früherer Läufe (welded_fatigue, welded_fatigue_v2)
+evals/                   Regressionsaufgaben; evals/candidates: Trefferquote der Kandidatensuche
 .claude/                 Claude-Agenten und Befehle (/bam-*) als Abkürzungen für einzelne Schritte
 presentation/, shipping/ Vortrag, Poster, Lieferpaket des ersten Laufs
 ```
