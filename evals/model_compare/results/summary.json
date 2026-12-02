@@ -1,0 +1,2140 @@
+{
+ "summary": {
+  "decision_run1": {
+   "answered": 49,
+   "strict_correct": 26,
+   "class_correct": 26,
+   "live_correct": 43,
+   "missed_catalog_hit": 21,
+   "false_reuse": 1,
+   "wrong_code": 0,
+   "wrong_class": 1,
+   "citations": null,
+   "wall_seconds": 19.3,
+   "usage": {
+    "calls": 147,
+    "input_tokens": 183955,
+    "output_tokens": 147,
+    "seconds": 50.15864324569702
+   }
+  },
+  "decision_run2": {
+   "answered": 49,
+   "strict_correct": 26,
+   "class_correct": 26,
+   "live_correct": 43,
+   "missed_catalog_hit": 21,
+   "false_reuse": 1,
+   "wrong_code": 0,
+   "wrong_class": 1,
+   "citations": null,
+   "wall_seconds": 9.6,
+   "usage": {
+    "calls": 146,
+    "input_tokens": 183821,
+    "output_tokens": 146,
+    "seconds": 38.02110242843628
+   }
+  },
+  "decision_run3": {
+   "answered": 49,
+   "strict_correct": 26,
+   "class_correct": 26,
+   "live_correct": 44,
+   "missed_catalog_hit": 21,
+   "false_reuse": 1,
+   "wrong_code": 0,
+   "wrong_class": 1,
+   "citations": null,
+   "wall_seconds": 14.8,
+   "usage": {
+    "calls": 146,
+    "input_tokens": 183825,
+    "output_tokens": 146,
+    "seconds": 58.88493204116821
+   }
+  },
+  "mistral_full_run1": {
+   "answered": 49,
+   "strict_correct": 42,
+   "class_correct": 43,
+   "live_correct": 39,
+   "missed_catalog_hit": 4,
+   "false_reuse": 2,
+   "wrong_code": 1,
+   "wrong_class": 0,
+   "citations": {
+    "exact": 24,
+    "exists elsewhere": 7,
+    "invented": 0
+   },
+   "wall_seconds": 203.7,
+   "usage": {
+    "calls": 1,
+    "input_tokens": 44892,
+    "output_tokens": 17841,
+    "seconds": 203.6400682926178
+   }
+  }
+ },
+ "per_need": {
+  "T01": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SPECIMEN.FCG",
+    "live": "TEST_SPECIMEN"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SPECIMEN.FCG",
+    "live": "TEST_SPECIMEN"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SPECIMEN.FCG",
+    "live": "TEST_SPECIMEN"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "CREATE",
+    "code": "SAMPLE",
+    "live": "TEST_SPECIMEN"
+   }
+  },
+  "T02": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "false reuse",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "EXPERIMENTAL_STEP.FCG_TEST",
+    "live": "CYCLIC_FATIGUE_TEST"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "false reuse",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "EXPERIMENTAL_STEP.FCG_TEST",
+    "live": "CYCLIC_FATIGUE_TEST"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "false reuse",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "EXPERIMENTAL_STEP.FCG_TEST",
+    "live": "CYCLIC_FATIGUE_TEST"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP.MECHANICAL_TEST",
+    "live": "CYCLIC_FATIGUE_TEST"
+   }
+  },
+  "T03": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_RECORDING"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_RECORDING"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_RECORDING"
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": "exact",
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP",
+    "live": "SPECIMEN_RECORDING"
+   }
+  },
+  "T04": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH",
+    "live": "FRACTURE_SURFACE_ANALYSIS"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH",
+    "live": "FRACTURE_SURFACE_ANALYSIS"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH",
+    "live": "FRACTURE_SURFACE_ANALYSIS"
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": "exact",
+    "class": "CREATE",
+    "code": "EXPERIMENTAL_STEP",
+    "live": "FRACTURE_SURFACE_ANALYSIS"
+   }
+  },
+  "T05": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WORKFLOW_REFERENCE",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WORKFLOW_REFERENCE",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WORKFLOW_REFERENCE",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "DOCUMENT",
+    "live": null
+   }
+  },
+  "T06": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "TEST_SERIES"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "TEST_SERIES"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "TEST_SERIES"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "COLLECTION",
+    "live": "TEST_SERIES"
+   }
+  },
+  "I01": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "INSTRUMENT",
+    "live": null
+   }
+  },
+  "I02": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STRAIN_GAUGE_TYPE"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STRAIN_GAUGE_TYPE"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STRAIN_GAUGE_TYPE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": "STRAIN_GAUGE_TYPE"
+   }
+  },
+  "I03": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": null
+   }
+  },
+  "I04": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CHEMICAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CHEMICAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CHEMICAL",
+    "live": "CONSUMABLE_TYPE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "AUXILIARY_MATERIAL",
+    "live": "CONSUMABLE_TYPE"
+   }
+  },
+  "I05": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "wrong class",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "INSTRUMENT.CAMERA",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "wrong class",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "INSTRUMENT.CAMERA",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "wrong class",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "INSTRUMENT.CAMERA",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "INSTRUMENT.CAMERA",
+    "live": null
+   }
+  },
+  "I06": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT.MEASURING_AMPLIFIER",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT.MEASURING_AMPLIFIER",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "INSTRUMENT.MEASURING_AMPLIFIER",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "INSTRUMENT.MEASURING_AMPLIFIER",
+    "live": null
+   }
+  },
+  "I07": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "TESTING_MACHINE",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "TESTING_MACHINE",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "TESTING_MACHINE",
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "TESTING_MACHINE",
+    "live": null
+   }
+  },
+  "I08": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "INSTRUMENT_DUMMY"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "INSTRUMENT",
+    "live": null
+   }
+  },
+  "V01": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WELDING.WELD_TYPE",
+    "live": "WELD_GEOMETRY"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WELDING.WELD_TYPE",
+    "live": "WELD_GEOMETRY"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "WELDING.WELD_TYPE",
+    "live": "WELD_GEOMETRY"
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_GEOMETRY"
+   }
+  },
+  "V02": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ISO_5817_CLASS"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ISO_5817_CLASS"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ISO_5817_CLASS"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ISO_5817_CLASS"
+   }
+  },
+  "V03": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_ANALYSIS_RATING"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_ANALYSIS_RATING"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_ANALYSIS_RATING"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_ANALYSIS_RATING"
+   }
+  },
+  "V04": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   }
+  },
+  "V05": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASURING_AMPLIFIER_TYPE",
+    "live": "DATA_RECORDING_MODE"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASURING_AMPLIFIER_TYPE",
+    "live": "DATA_RECORDING_MODE"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASURING_AMPLIFIER_TYPE",
+    "live": "DATA_RECORDING_MODE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "DATA_RECORDING_MODE"
+   }
+  },
+  "V06": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON"
+   }
+  },
+  "V07": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "AUXILIARY_MATERIAL_TYPE",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "AUXILIARY_MATERIAL_TYPE",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "EXTEND",
+    "code": "AUXILIARY_MATERIAL_TYPE",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "EXTEND",
+    "code": "AUXILIARY_MATERIAL_TYPE",
+    "live": "STRAIN_GAUGE_TYPE, CONSUMABLE_TYPE"
+   }
+  },
+  "V08": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   }
+  },
+  "V09": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "TESTING_MACHINE_DRIVE_TYPE",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "TESTING_MACHINE_DRIVE_TYPE",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "TESTING_MACHINE_DRIVE_TYPE",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "TESTING_MACHINE_DRIVE_TYPE",
+    "live": null
+   }
+  },
+  "P01": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_DESIGNATION"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_DESIGNATION"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_DESIGNATION"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "$NAME",
+    "live": null
+   }
+  },
+  "P02": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "ALIAS",
+    "live": "INTERNAL_DESIGNATION"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "ALIAS",
+    "live": "INTERNAL_DESIGNATION"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "ALIAS",
+    "live": "INTERNAL_DESIGNATION"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "ALIAS",
+    "live": null
+   }
+  },
+  "P03": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ORIGINAL_ID"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ORIGINAL_ID"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "ORIGINAL_ID"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "BARCODE_EXTERNAL",
+    "live": null
+   }
+  },
+  "P04": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CREEP_TEST_TEST_PIECE_ORIGIN_AND_ORIENTATION",
+    "live": "SHEET_ORIGIN"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CREEP_TEST_TEST_PIECE_ORIGIN_AND_ORIENTATION",
+    "live": "SHEET_ORIGIN"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "CREEP_TEST_TEST_PIECE_ORIGIN_AND_ORIENTATION",
+    "live": "SHEET_ORIGIN"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": null
+   }
+  },
+  "P05": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "EXPERIMENTAL_STEP.WELDMENT_TYPE",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "EXPERIMENTAL_STEP.WELDMENT_TYPE",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": false,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "EXPERIMENTAL_STEP.WELDMENT_TYPE",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "WELD_GEOMETRY_PROP"
+   }
+  },
+  "P06": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "DEFECT_DESCRIPTION",
+    "live": "GROSS_WELD_DEFECTS"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "DEFECT_DESCRIPTION",
+    "live": "GROSS_WELD_DEFECTS"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "DEFECT_DESCRIPTION",
+    "live": "GROSS_WELD_DEFECTS"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "DEFECT_DESCRIPTION",
+    "live": "GROSS_WELD_DEFECTS"
+   }
+  },
+  "P07": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "INITIAL_ANGULAR_DISTORTION"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "INITIAL_ANGULAR_DISTORTION"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "INITIAL_ANGULAR_DISTORTION"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "INITIAL_ANGULAR_DISTORTION"
+   }
+  },
+  "P08": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_THICKNESS_POS_1_3"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_THICKNESS_POS_1_3"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SPECIMEN_THICKNESS_POS_1_3"
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "false reuse",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "SIZE_THICKNESS_IN_MILLIMETER",
+    "live": "SPECIMEN_THICKNESS_POS_1_3"
+   }
+  },
+  "P09": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "AVG_SPECIMEN_THICKNESS"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "AVG_SPECIMEN_THICKNESS"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "AVG_SPECIMEN_THICKNESS"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "SIZE_THICKNESS_IN_MILLIMETER",
+    "live": "AVG_SPECIMEN_THICKNESS"
+   }
+  },
+  "P10": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "OPERATOR",
+    "live": "OPERATOR"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "OPERATOR",
+    "live": "OPERATOR"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "OPERATOR",
+    "live": "OPERATOR"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "OPERATOR",
+    "live": null
+   }
+  },
+  "P11": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "START_DATE",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "START_DATE",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "START_DATE",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "START_DATE",
+    "live": null
+   }
+  },
+  "P12": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SAMPLING_FREQUENCY"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SAMPLING_FREQUENCY"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SAMPLING_FREQUENCY"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "SAMPLING_FREQUENCY"
+   }
+  },
+  "P13": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "CREEP_TEST_PRELOAD",
+    "live": "PRE_LOAD_FORCE"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "CREEP_TEST_PRELOAD",
+    "live": "PRE_LOAD_FORCE"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "CREEP_TEST_PRELOAD",
+    "live": "PRE_LOAD_FORCE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "CREEP_TEST_PRELOAD",
+    "live": "PRE_LOAD_FORCE"
+   }
+  },
+  "P14": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON_PROP"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON_PROP"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON_PROP"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "STOP_REASON_PROP"
+   }
+  },
+  "P15": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": "DELTA_N",
+    "live": "FINAL_NET_CYCLES"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_NET_CYCLES"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_NET_CYCLES"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "FINAL_NET_CYCLES"
+   }
+  },
+  "P16": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "NOTES",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "NOTES",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "NOTES",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "REUSE",
+    "code": "NOTES",
+    "live": null
+   }
+  },
+  "P17": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "MARKER_LOADS_ACTIVE"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "MARKER_LOADS_ACTIVE"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "MARKER_LOADS_ACTIVE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "MARKER_LOADS_ACTIVE"
+   }
+  },
+  "P18": {
+   "decision_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "APPLICATION_TIMESTAMP"
+   },
+   "decision_run2": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "APPLICATION_TIMESTAMP"
+   },
+   "decision_run3": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": null,
+    "class": "CREATE",
+    "code": null,
+    "live": "APPLICATION_TIMESTAMP"
+   },
+   "mistral_full_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "false reuse",
+    "cite": "exists elsewhere",
+    "class": "REUSE",
+    "code": "ACTION_START",
+    "live": "APPLICATION_TIMESTAMP"
+   }
+  },
+  "D01": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ATTACHMENT",
+    "live": "SPECIMEN_PHOTOS"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ATTACHMENT",
+    "live": "SPECIMEN_PHOTOS"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ATTACHMENT",
+    "live": "SPECIMEN_PHOTOS"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": false,
+    "live_ok": true,
+    "kind": "wrong code",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "ATTACHMENT",
+    "live": "SPECIMEN_PHOTOS"
+   }
+  },
+  "D02": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "OTHER_DATA",
+    "live": null
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "OTHER_DATA",
+    "live": null
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "OTHER_DATA",
+    "live": null
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "ATTACHMENT",
+    "live": "REWORK_PROTOCOL"
+   }
+  },
+  "D03": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ANALYZED_DATA",
+    "live": "WELD_ANALYSIS_EVAL"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ANALYZED_DATA",
+    "live": "WELD_ANALYSIS_EVAL"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "ANALYZED_DATA",
+    "live": "WELD_ANALYSIS_EVAL"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "ANALYZED_DATA",
+    "live": "WELD_ANALYSIS_EVAL"
+   }
+  },
+  "D04": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SOURCE_CODE",
+    "live": "RANDOMIZATION_CODE"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SOURCE_CODE",
+    "live": "RANDOMIZATION_CODE"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "SOURCE_CODE",
+    "live": "RANDOMIZATION_CODE"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "SOURCE_CODE",
+    "live": "RANDOMIZATION_CODE"
+   }
+  },
+  "D05": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASUREMENT_PROTOCOL_FILE",
+    "live": "LOAD_PROGRAM_EXCEL"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASUREMENT_PROTOCOL_FILE",
+    "live": "LOAD_PROGRAM_EXCEL"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "MEASUREMENT_PROTOCOL_FILE",
+    "live": "LOAD_PROGRAM_EXCEL"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "TEST_FILE",
+    "live": "LOAD_PROGRAM_EXCEL"
+   }
+  },
+  "D06": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "PROCESSED_DATA",
+    "live": "CLEANED_DATA_TABULAR"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "PROCESSED_DATA",
+    "live": "CLEANED_DATA_TABULAR"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "PROCESSED_DATA",
+    "live": "CLEANED_DATA_TABULAR"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "PROCESSED_DATA",
+    "live": "CLEANED_DATA_TABULAR"
+   }
+  },
+  "D07": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "FIGURE.PLOT",
+    "live": "EVALUATION_PLOTS"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "FIGURE.PLOT",
+    "live": "EVALUATION_PLOTS"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": true,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "FIGURE.PLOT",
+    "live": "EVALUATION_PLOTS"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "FIGURE.PLOT",
+    "live": "EVALUATION_PLOTS"
+   }
+  },
+  "D08": {
+   "decision_run1": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "RAW_DATA",
+    "live": "BENDING_MOMENT_RAW"
+   },
+   "decision_run2": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "RAW_DATA",
+    "live": "BENDING_MOMENT_RAW"
+   },
+   "decision_run3": {
+    "class_ok": false,
+    "strict": false,
+    "live_ok": false,
+    "kind": "missed catalog hit",
+    "cite": null,
+    "class": "CREATE",
+    "code": "RAW_DATA",
+    "live": "BENDING_MOMENT_RAW"
+   },
+   "mistral_full_run1": {
+    "class_ok": true,
+    "strict": true,
+    "live_ok": true,
+    "kind": "ok",
+    "cite": "exact",
+    "class": "REUSE",
+    "code": "RAW_DATA",
+    "live": "FATIGUE_MESS_RAW"
+   }
+  }
+ }
+}

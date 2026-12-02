@@ -1,0 +1,405 @@
+{
+ "condition": "mistral_full",
+ "run": "1",
+ "wall_seconds": 203.7,
+ "usage": {
+  "calls": 1,
+  "input_tokens": 44892,
+  "output_tokens": 17841,
+  "seconds": 203.6400682926178
+ },
+ "results": [
+  {
+   "id": "T01",
+   "class": "CREATE",
+   "catalog_code": "SAMPLE",
+   "citation": "bam_masterdata/datamodel/object_types.py:3005",
+   "live_lookalike": "TEST_SPECIMEN",
+   "reason": "No catalog entry exists for a welded fatigue specimen; generic SAMPLE is the correct parent type."
+  },
+  {
+   "id": "T02",
+   "class": "CREATE",
+   "catalog_code": "EXPERIMENTAL_STEP.MECHANICAL_TEST",
+   "citation": "bam_masterdata/datamodel/activities.py:2196",
+   "live_lookalike": "CYCLIC_FATIGUE_TEST",
+   "reason": "Cyclic fatigue (S-N) test is not in the catalog; MechanicalTest is the correct parent for mechanical test steps."
+  },
+  {
+   "id": "T03",
+   "class": "CREATE",
+   "catalog_code": "EXPERIMENTAL_STEP",
+   "citation": "bam_masterdata/datamodel/object_types.py:235",
+   "live_lookalike": "SPECIMEN_RECORDING",
+   "reason": "No catalog step type for 3D scan and weld analysis; generic ExperimentalStep is the parent."
+  },
+  {
+   "id": "T04",
+   "class": "CREATE",
+   "catalog_code": "EXPERIMENTAL_STEP",
+   "citation": "bam_masterdata/datamodel/object_types.py:235",
+   "live_lookalike": "FRACTURE_SURFACE_ANALYSIS",
+   "reason": "No catalog step for generic fracture surface analysis with camera/microscope links; ExperimentalStep is the parent."
+  },
+  {
+   "id": "T05",
+   "class": "REUSE",
+   "catalog_code": "DOCUMENT",
+   "citation": "bam_masterdata/datamodel/object_types.py:1885",
+   "live_lookalike": null,
+   "reason": "Generic DOCUMENT type fits as a document-like object holding a workflow plan as descriptive text."
+  },
+  {
+   "id": "T06",
+   "class": "REUSE",
+   "catalog_code": "COLLECTION",
+   "citation": "bam_masterdata/datamodel/collection_types.py:8",
+   "live_lookalike": "TEST_SERIES",
+   "reason": "COLLECTION is the standard generic container for grouping objects; live TEST_SERIES duplicates it."
+  },
+  {
+   "id": "I01",
+   "class": "REUSE",
+   "catalog_code": "INSTRUMENT",
+   "citation": "bam_masterdata/datamodel/object_types.py:1370",
+   "live_lookalike": null,
+   "reason": "Generic INSTRUMENT type fits a fringe-projection 3D scanner entry without special properties."
+  },
+  {
+   "id": "I02",
+   "class": "REUSE",
+   "catalog_code": "AUXILIARY_MATERIAL",
+   "citation": "bam_masterdata/datamodel/object_types.py:1175",
+   "live_lookalike": "STRAIN_GAUGE_TYPE",
+   "reason": "AUXILIARY_MATERIAL is the catalog type for consumables such as strain gauges."
+  },
+  {
+   "id": "I03",
+   "class": "REUSE",
+   "catalog_code": "AUXILIARY_MATERIAL",
+   "citation": "bam_masterdata/datamodel/object_types.py:1175",
+   "live_lookalike": null,
+   "reason": "Adhesive is an auxiliary material and AUXILIARY_MATERIAL_TYPE already includes ADHESIVE."
+  },
+  {
+   "id": "I04",
+   "class": "REUSE",
+   "catalog_code": "AUXILIARY_MATERIAL",
+   "citation": "bam_masterdata/datamodel/object_types.py:1175",
+   "live_lookalike": "CONSUMABLE_TYPE",
+   "reason": "Crack detection agent is a consumable; AUXILIARY_MATERIAL fits as the inventory type."
+  },
+  {
+   "id": "I05",
+   "class": "REUSE",
+   "catalog_code": "INSTRUMENT.CAMERA",
+   "citation": "bam_masterdata/datamodel/instruments.py:1221",
+   "live_lookalike": null,
+   "reason": "Luxonis OAK-4D-Pro is a camera system; INSTRUMENT.CAMERA is the specific catalog type."
+  },
+  {
+   "id": "I06",
+   "class": "REUSE",
+   "catalog_code": "INSTRUMENT.MEASURING_AMPLIFIER",
+   "citation": "bam_masterdata/datamodel/instruments.py:631",
+   "live_lookalike": null,
+   "reason": "IMC measuring amplifier matches the catalog type INSTRUMENT.MEASURING_AMPLIFIER exactly."
+  },
+  {
+   "id": "I07",
+   "class": "REUSE",
+   "catalog_code": "TESTING_MACHINE",
+   "citation": "bam_masterdata/datamodel/object_types.py:1604",
+   "live_lookalike": null,
+   "reason": "Servo-hydraulic testing machine is a TESTING_MACHINE; drive type vocabulary already contains SERVOHYDRAULIC."
+  },
+  {
+   "id": "I08",
+   "class": "REUSE",
+   "catalog_code": "INSTRUMENT",
+   "citation": "bam_masterdata/datamodel/object_types.py:1370",
+   "live_lookalike": null,
+   "reason": "Digital microscope is an instrument; no specific microscope type exists in catalog, so generic INSTRUMENT is reused."
+  },
+  {
+   "id": "V01",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "WELD_GEOMETRY",
+   "reason": "No catalog vocabulary for weld geometry with butt/cruciform terms; WELDING.WELD_TYPE has different terms."
+  },
+  {
+   "id": "V02",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "ISO_5817_CLASS",
+   "reason": "No catalog vocabulary exists for ISO 5817 quality levels B/C/D."
+  },
+  {
+   "id": "V03",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "WELD_ANALYSIS_RATING",
+   "reason": "No catalog vocabulary for ISO 5817 Annex C fatigue quality levels (C63/B90/B125)."
+  },
+  {
+   "id": "V04",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": null,
+   "reason": "No catalog vocabulary for load level (high/medium/low) within a fatigue test series."
+  },
+  {
+   "id": "V05",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "DATA_RECORDING_MODE",
+   "reason": "No catalog vocabulary for amplifier data recording modes (full signal, peak counter, peak-valley)."
+  },
+  {
+   "id": "V06",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "STOP_REASON",
+   "reason": "No catalog vocabulary for fatigue test termination reasons; existing CREEP_TEST_END_OF_TEST_CRITERIUM has different terms."
+  },
+  {
+   "id": "V07",
+   "class": "EXTEND",
+   "catalog_code": "AUXILIARY_MATERIAL_TYPE",
+   "citation": "bam_masterdata/datamodel/vocabulary_types.py:252",
+   "live_lookalike": "STRAIN_GAUGE_TYPE, CONSUMABLE_TYPE",
+   "reason": "AUXILIARY_MATERIAL_TYPE exists and includes ADHESIVE but lacks 'strain gauge' and 'crack detection agent'."
+  },
+  {
+   "id": "V08",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": null,
+   "reason": "No catalog vocabulary enumerates the 12 ordered workflow steps plus 'done'."
+  },
+  {
+   "id": "V09",
+   "class": "REUSE",
+   "catalog_code": "TESTING_MACHINE_DRIVE_TYPE",
+   "citation": "bam_masterdata/datamodel/vocabulary_types.py:31329",
+   "live_lookalike": null,
+   "reason": "TESTING_MACHINE_DRIVE_TYPE already includes SERVOHYDRAULIC matching the needed term."
+  },
+  {
+   "id": "P01",
+   "class": "REUSE",
+   "catalog_code": "$NAME",
+   "citation": "UNCONFIRMED",
+   "live_lookalike": null,
+   "reason": "$NAME is the standard VARCHAR display name property used across object types."
+  },
+  {
+   "id": "P02",
+   "class": "REUSE",
+   "catalog_code": "ALIAS",
+   "citation": "UNCONFIRMED",
+   "live_lookalike": null,
+   "reason": "ALIAS is a VARCHAR for alternative short names, fitting the internal designation."
+  },
+  {
+   "id": "P03",
+   "class": "REUSE",
+   "catalog_code": "BARCODE_EXTERNAL",
+   "citation": "UNCONFIRMED",
+   "live_lookalike": null,
+   "reason": "BARCODE_EXTERNAL is VARCHAR used by Sample for external/manufacturer identifiers."
+  },
+  {
+   "id": "P04",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": null,
+   "reason": "No catalog VARCHAR property captures the plate/sheet origin of the specimen."
+  },
+  {
+   "id": "P05",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "WELD_GEOMETRY_PROP",
+   "reason": "New CONTROLLEDVOCABULARY property needed to reference the new V01 weld geometry vocabulary."
+  },
+  {
+   "id": "P06",
+   "class": "REUSE",
+   "catalog_code": "DEFECT_DESCRIPTION",
+   "citation": "bam_masterdata/datamodel/object_types.py:7404",
+   "live_lookalike": "GROSS_WELD_DEFECTS",
+   "reason": "DEFECT_DESCRIPTION is MULTILINE_VARCHAR for defect descriptions, defined in class Named."
+  },
+  {
+   "id": "P07",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "INITIAL_ANGULAR_DISTORTION",
+   "reason": "No catalog REAL property exists for angular distortion in degrees."
+  },
+  {
+   "id": "P08",
+   "class": "REUSE",
+   "catalog_code": "SIZE_THICKNESS_IN_MILLIMETER",
+   "citation": "bam_masterdata/datamodel/object_types.py:7404",
+   "live_lookalike": "SPECIMEN_THICKNESS_POS_1_3",
+   "reason": "SIZE_THICKNESS_IN_MILLIMETER is REAL thickness in mm, matching meaning and data type."
+  },
+  {
+   "id": "P09",
+   "class": "REUSE",
+   "catalog_code": "SIZE_THICKNESS_IN_MILLIMETER",
+   "citation": "bam_masterdata/datamodel/object_types.py:7404",
+   "live_lookalike": "AVG_SPECIMEN_THICKNESS",
+   "reason": "Mean thickness is still a thickness measurement in mm; data type and meaning match SIZE_THICKNESS_IN_MILLIMETER."
+  },
+  {
+   "id": "P10",
+   "class": "REUSE",
+   "catalog_code": "OPERATOR",
+   "citation": "bam_masterdata/datamodel/object_types.py:235",
+   "live_lookalike": null,
+   "reason": "OPERATOR is VARCHAR on ExperimentalStep for the person carrying out the step."
+  },
+  {
+   "id": "P11",
+   "class": "REUSE",
+   "catalog_code": "START_DATE",
+   "citation": "bam_masterdata/datamodel/object_types.py:235",
+   "live_lookalike": null,
+   "reason": "START_DATE is TIMESTAMP on ExperimentalStep for start date and time."
+  },
+  {
+   "id": "P12",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "SAMPLING_FREQUENCY",
+   "reason": "No catalog INTEGER property for sampling frequency in Hz; FRAMERATE_IN_HERTZ is REAL and does not match data type."
+  },
+  {
+   "id": "P13",
+   "class": "REUSE",
+   "catalog_code": "CREEP_TEST_PRELOAD",
+   "citation": "bam_masterdata/datamodel/creep_test/object_types.py:14",
+   "live_lookalike": "PRE_LOAD_FORCE",
+   "reason": "CREEP_TEST_PRELOAD is REAL force for preload; meaning and data type match."
+  },
+  {
+   "id": "P14",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "STOP_REASON_PROP",
+   "reason": "New CONTROLLEDVOCABULARY property needed to reference the new V06 termination reason vocabulary."
+  },
+  {
+   "id": "P15",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "FINAL_NET_CYCLES",
+   "reason": "No catalog INTEGER property for net load cycles; FINAL_CYCLES is REAL and does not match data type."
+  },
+  {
+   "id": "P16",
+   "class": "REUSE",
+   "catalog_code": "NOTES",
+   "citation": "UNCONFIRMED",
+   "live_lookalike": null,
+   "reason": "NOTES is MULTILINE_VARCHAR for free-text notes, available on many object types."
+  },
+  {
+   "id": "P17",
+   "class": "CREATE",
+   "catalog_code": null,
+   "citation": null,
+   "live_lookalike": "MARKER_LOADS_ACTIVE",
+   "reason": "No catalog BOOLEAN property specifically indicates whether marker loads were active."
+  },
+  {
+   "id": "P18",
+   "class": "REUSE",
+   "catalog_code": "ACTION_START",
+   "citation": "bam_masterdata/datamodel/object_types.py:6936",
+   "live_lookalike": "APPLICATION_TIMESTAMP",
+   "reason": "ACTION_START is TIMESTAMP on DeviceUsage, fitting the application date/time of strain gauges."
+  },
+  {
+   "id": "D01",
+   "class": "REUSE",
+   "catalog_code": "ATTACHMENT",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:153",
+   "live_lookalike": "SPECIMEN_PHOTOS",
+   "reason": "Specimen photos are files; ATTACHMENT is the generic dataset type for file attachments."
+  },
+  {
+   "id": "D02",
+   "class": "REUSE",
+   "catalog_code": "ATTACHMENT",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:153",
+   "live_lookalike": "REWORK_PROTOCOL",
+   "reason": "Post-processing report is a PDF file; ATTACHMENT fits as the generic file dataset type."
+  },
+  {
+   "id": "D03",
+   "class": "REUSE",
+   "catalog_code": "ANALYZED_DATA",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:116",
+   "live_lookalike": "WELD_ANALYSIS_EVAL",
+   "reason": "Evaluation export from scanner software is a result of analysis; ANALYZED_DATA fits."
+  },
+  {
+   "id": "D04",
+   "class": "REUSE",
+   "catalog_code": "SOURCE_CODE",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:227",
+   "live_lookalike": "RANDOMIZATION_CODE",
+   "reason": "Randomisation script is program code; SOURCE_CODE is the catalog dataset type for code."
+  },
+  {
+   "id": "D05",
+   "class": "REUSE",
+   "catalog_code": "TEST_FILE",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:426",
+   "live_lookalike": "LOAD_PROGRAM_EXCEL",
+   "reason": "Load programme is a test definition file; TEST_FILE with TEST_DEFINITION_FILE fits exactly."
+  },
+  {
+   "id": "D06",
+   "class": "REUSE",
+   "catalog_code": "PROCESSED_DATA",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:79",
+   "live_lookalike": "CLEANED_DATA_TABULAR",
+   "reason": "Cleaned measurement data derived from raw data is PROCESSED_DATA."
+  },
+  {
+   "id": "D07",
+   "class": "REUSE",
+   "catalog_code": "FIGURE.PLOT",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:1274",
+   "live_lookalike": "EVALUATION_PLOTS",
+   "reason": "Evaluation plots are plots; FIGURE.PLOT is the specific catalog dataset type for plots."
+  },
+  {
+   "id": "D08",
+   "class": "REUSE",
+   "catalog_code": "RAW_DATA",
+   "citation": "bam_masterdata/datamodel/dataset_types.py:42",
+   "live_lookalike": "FATIGUE_MESS_RAW",
+   "reason": "Measurement raw data from the amplifier is RAW_DATA."
+  }
+ ]
+}

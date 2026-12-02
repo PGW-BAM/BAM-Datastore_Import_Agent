@@ -1,0 +1,978 @@
+{
+ "condition": "decision",
+ "run": "3",
+ "wall_seconds": 14.8,
+ "usage": {
+  "calls": 146,
+  "input_tokens": 183825,
+  "output_tokens": 146,
+  "seconds": 58.88493204116821
+ },
+ "results": [
+  {
+   "id": "T01",
+   "catalog_code": "SPECIMEN.FCG",
+   "code_probs": {
+    "SPECIMEN.FCG": 0.9178,
+    "NONE": 0.0457,
+    "SUPPLIER": 0.0062,
+    "MATERIAL_V1": 0.0048
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.6043,
+    "EXTEND": 0.3235,
+    "REUSE": 0.0722
+   },
+   "live_lookalike": "TEST_SPECIMEN",
+   "live_probs": {
+    "TEST_SPECIMEN": 0.9947,
+    "NONE": 0.0046,
+    "PRE_QUALITY_CHECK": 0.0002
+   }
+  },
+  {
+   "id": "T02",
+   "catalog_code": "EXPERIMENTAL_STEP.FCG_TEST",
+   "code_probs": {
+    "EXPERIMENTAL_STEP.FCG_TEST": 0.591,
+    "SPECIMEN.FCG": 0.1693,
+    "NONE": 0.0906,
+    "DOCUMENT": 0.0428
+   },
+   "class": "EXTEND",
+   "class_probs": {
+    "CREATE": 0.1035,
+    "EXTEND": 0.8668,
+    "REUSE": 0.0297
+   },
+   "live_lookalike": "CYCLIC_FATIGUE_TEST",
+   "live_probs": {
+    "CYCLIC_FATIGUE_TEST": 0.7967,
+    "NONE": 0.2015,
+    "DATA_EVALUATION": 0.0009
+   }
+  },
+  {
+   "id": "T03",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.5519,
+    "EXPERIMENTAL_STEP": 0.2301,
+    "EXPERIMENTAL_STEP.WELDMENT": 0.1395,
+    "EXPERIMENTAL_STEP.PROFILE_SCAN": 0.0275
+   },
+   "class": "CREATE",
+   "live_lookalike": "SPECIMEN_RECORDING",
+   "live_probs": {
+    "SPECIMEN_RECORDING": 0.9943,
+    "NONE": 0.0052,
+    "FRACTURE_SURFACE_ANALYSIS": 0.0001
+   }
+  },
+  {
+   "id": "T04",
+   "catalog_code": "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH",
+   "code_probs": {
+    "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH": 0.756,
+    "EXPERIMENTAL_STEP": 0.1023,
+    "NONE": 0.0621,
+    "EXPERIMENTAL_STEP.FCG_EVALUATION": 0.0293
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.5545,
+    "EXTEND": 0.1092,
+    "REUSE": 0.3363
+   },
+   "live_lookalike": "FRACTURE_SURFACE_ANALYSIS",
+   "live_probs": {
+    "FRACTURE_SURFACE_ANALYSIS": 0.9998,
+    "NONE": 0.0001,
+    "INSTRUMENT_DUMMY": 0.0
+   }
+  },
+  {
+   "id": "T05",
+   "catalog_code": "WORKFLOW_REFERENCE",
+   "code_probs": {
+    "WORKFLOW_REFERENCE": 0.4338,
+    "DOCUMENT": 0.2982,
+    "GENERAL_PROTOCOL": 0.1408,
+    "EXPERIMENTAL_STEP.ELLIPSOMETRY.ELLIPSOMETRY_IN_SITU.ELLIPSOMETRY_IN_SITU_TEMPERATURE": 0.0314
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.4683,
+    "EXTEND": 0.4133,
+    "REUSE": 0.1184
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9998,
+    "MONITORING_APPLICATION": 0.0,
+    "SERIES_ASSIGNMENT": 0.0
+   }
+  },
+  {
+   "id": "T06",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.7362,
+    "COLLECTION": 0.1862,
+    "DEFAULT_EXPERIMENT": 0.0776
+   },
+   "class": "CREATE",
+   "live_lookalike": "TEST_SERIES",
+   "live_probs": {
+    "TEST_SERIES": 0.9876,
+    "NONE": 0.0124
+   }
+  },
+  {
+   "id": "I01",
+   "catalog_code": "INSTRUMENT",
+   "code_probs": {
+    "INSTRUMENT": 0.6935,
+    "NONE": 0.2891,
+    "INSTRUMENT.CAMERA": 0.0068,
+    "INSTRUMENT.LASER_LINE_SCANNER": 0.0015
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.945,
+    "EXTEND": 0.0415,
+    "REUSE": 0.0135
+   },
+   "live_lookalike": "INSTRUMENT_DUMMY",
+   "live_probs": {
+    "INSTRUMENT_DUMMY": 0.6729,
+    "SPECIMEN_RECORDING": 0.1928,
+    "NONE": 0.1325
+   }
+  },
+  {
+   "id": "I02",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.5743,
+    "INSTRUMENT_ACCESSORY": 0.1864,
+    "AUXILIARY_MATERIAL": 0.1281,
+    "INSTRUMENT.MEASURING_AMPLIFIER": 0.0416
+   },
+   "class": "CREATE",
+   "live_lookalike": "STRAIN_GAUGE_TYPE",
+   "live_probs": {
+    "STRAIN_GAUGE_TYPE": 0.9992,
+    "NONE": 0.0005,
+    "CONSUMABLE_TYPE": 0.0001
+   }
+  },
+  {
+   "id": "I03",
+   "catalog_code": "AUXILIARY_MATERIAL",
+   "code_probs": {
+    "AUXILIARY_MATERIAL": 0.6335,
+    "NONE": 0.1602,
+    "CHEMICAL": 0.0858,
+    "MATERIAL_V1": 0.0668
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.5283,
+    "EXTEND": 0.3204,
+    "REUSE": 0.1513
+   },
+   "live_lookalike": "CONSUMABLE_TYPE",
+   "live_probs": {
+    "CONSUMABLE_TYPE": 0.9035,
+    "NONE": 0.0952,
+    "MONITORING_APPLICATION": 0.0004
+   }
+  },
+  {
+   "id": "I04",
+   "catalog_code": "CHEMICAL",
+   "code_probs": {
+    "CHEMICAL": 0.6277,
+    "AUXILIARY_MATERIAL": 0.1798,
+    "NONE": 0.1401,
+    "CALIBRATION": 0.013
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.9106,
+    "EXTEND": 0.0582,
+    "REUSE": 0.0312
+   },
+   "live_lookalike": "CONSUMABLE_TYPE",
+   "live_probs": {
+    "CONSUMABLE_TYPE": 0.9999,
+    "NONE": 0.0001,
+    "CYCLIC_FATIGUE_TEST": 0.0
+   }
+  },
+  {
+   "id": "I05",
+   "catalog_code": "INSTRUMENT.CAMERA",
+   "code_probs": {
+    "INSTRUMENT.CAMERA": 0.9897,
+    "INSTRUMENT": 0.0067,
+    "NONE": 0.0009,
+    "EXPERIMENTAL_STEP.VIDEO_RECORDING": 0.0004
+   },
+   "class": "EXTEND",
+   "class_probs": {
+    "CREATE": 0.3693,
+    "EXTEND": 0.5373,
+    "REUSE": 0.0934
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.6162,
+    "INSTRUMENT_DUMMY": 0.3737,
+    "SPECIMEN_RECORDING": 0.0047
+   }
+  },
+  {
+   "id": "I06",
+   "catalog_code": "INSTRUMENT.MEASURING_AMPLIFIER",
+   "code_probs": {
+    "INSTRUMENT.MEASURING_AMPLIFIER": 0.9887,
+    "INSTRUMENT": 0.0086,
+    "NONE": 0.0006,
+    "INSTRUMENT.FORCE_TRANSDUCER": 0.0001
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.5066,
+    "EXTEND": 0.1452,
+    "REUSE": 0.3482
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.8146,
+    "INSTRUMENT_DUMMY": 0.1818,
+    "AMPLIFIER_TEST_BENCH_SETTINGS": 0.0029
+   }
+  },
+  {
+   "id": "I07",
+   "catalog_code": "TESTING_MACHINE",
+   "code_probs": {
+    "TESTING_MACHINE": 0.775,
+    "TESTING_MACHINE.CREEP_TEST_TEST_MACHINE": 0.105,
+    "INSTRUMENT.LOAD_FRAME": 0.0561,
+    "INSTRUMENT": 0.0125
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.701,
+    "EXTEND": 0.1772,
+    "REUSE": 0.1218
+   },
+   "live_lookalike": "INSTRUMENT_DUMMY",
+   "live_probs": {
+    "INSTRUMENT_DUMMY": 0.9621,
+    "NONE": 0.0373,
+    "CYCLIC_FATIGUE_TEST": 0.0001
+   }
+  },
+  {
+   "id": "I08",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.6905,
+    "INSTRUMENT": 0.2878,
+    "EXPERIMENTAL_STEP.SEM": 0.0068,
+    "EXPERIMENTAL_STEP.MICROSCOPY_FCG_FRACTURE_SURFACE_CRACKLENGTH": 0.0019
+   },
+   "class": "CREATE",
+   "live_lookalike": "INSTRUMENT_DUMMY",
+   "live_probs": {
+    "INSTRUMENT_DUMMY": 0.5891,
+    "NONE": 0.4049,
+    "FRACTURE_SURFACE_ANALYSIS": 0.0051
+   }
+  },
+  {
+   "id": "V01",
+   "catalog_code": "WELDING.WELD_TYPE",
+   "code_probs": {
+    "WELDING.WELD_TYPE": 0.775,
+    "NONE": 0.2221,
+    "WELDING.GMAW_TORCH_TYPE": 0.0004,
+    "LASER_TYPE": 0.0003
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.59,
+    "EXTEND": 0.4055,
+    "REUSE": 0.0045
+   },
+   "live_lookalike": "WELD_GEOMETRY",
+   "live_probs": {
+    "WELD_GEOMETRY": 0.9987,
+    "NONE": 0.0012,
+    "STOP_REASON": 0.0001
+   }
+  },
+  {
+   "id": "V02",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9968,
+    "WELDING.WELD_TYPE": 0.0013,
+    "RTD_ACCURACY_CLASS": 0.0009,
+    "THERMODYN_ENSEMBLE": 0.0001
+   },
+   "class": "CREATE",
+   "live_lookalike": "ISO_5817_CLASS",
+   "live_probs": {
+    "ISO_5817_CLASS": 0.9996,
+    "NONE": 0.0002,
+    "DATA_RECORDING_MODE": 0.0001
+   }
+  },
+  {
+   "id": "V03",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9972,
+    "WELDING.WELD_TYPE": 0.0006,
+    "FCG_STEP_TYPE": 0.0004,
+    "BAM_FIELD_OF_ACTIVITY": 0.0003
+   },
+   "class": "CREATE",
+   "live_lookalike": "WELD_ANALYSIS_RATING",
+   "live_probs": {
+    "WELD_ANALYSIS_RATING": 0.923,
+    "NONE": 0.0758,
+    "ISO_5817_CLASS": 0.0003
+   }
+  },
+  {
+   "id": "V04",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9843,
+    "FCG_STEP_TYPE": 0.004,
+    "LOAD_FRAME_ORIENTATION": 0.0035,
+    "TEST_PROGRAM_TYPE": 0.0022
+   },
+   "class": "CREATE",
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9996,
+    "DATA_RECORDING_MODE": 0.0002,
+    "STOP_REASON": 0.0001
+   }
+  },
+  {
+   "id": "V05",
+   "catalog_code": "MEASURING_AMPLIFIER_TYPE",
+   "code_probs": {
+    "MEASURING_AMPLIFIER_TYPE": 0.6495,
+    "NONE": 0.3476,
+    "MS_ACQUISITION_MODE": 0.0011,
+    "CHEMICAL_PRODUCT_CATEGORY": 0.0002
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.7042,
+    "EXTEND": 0.2936,
+    "REUSE": 0.0022
+   },
+   "live_lookalike": "DATA_RECORDING_MODE",
+   "live_probs": {
+    "DATA_RECORDING_MODE": 0.9993,
+    "NONE": 0.0006,
+    "STOP_REASON": 0.0
+   }
+  },
+  {
+   "id": "V06",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9278,
+    "CREEP_TEST_END_OF_TEST_CRITERIUM": 0.0593,
+    "CREEP_TEST_NUMBER_OF_THERMOCOUPLES": 0.0049,
+    "HEATING_AREA_DESC": 0.0012
+   },
+   "class": "CREATE",
+   "live_lookalike": "STOP_REASON",
+   "live_probs": {
+    "STOP_REASON": 0.9988,
+    "NONE": 0.001,
+    "STEP_STATUS": 0.0
+   }
+  },
+  {
+   "id": "V07",
+   "catalog_code": "AUXILIARY_MATERIAL_TYPE",
+   "code_probs": {
+    "AUXILIARY_MATERIAL_TYPE": 0.6479,
+    "NONE": 0.3468,
+    "CHEMICAL_PRODUCT_CATEGORY": 0.0026,
+    "MINIMIZATION_ALGO": 0.0004
+   },
+   "class": "EXTEND",
+   "class_probs": {
+    "CREATE": 0.011,
+    "EXTEND": 0.9859,
+    "REUSE": 0.0031
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9997,
+    "DATA_RECORDING_MODE": 0.0001,
+    "STOP_REASON": 0.0001
+   }
+  },
+  {
+   "id": "V08",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9834,
+    "SPECIMEN_STATUS": 0.0085,
+    "LOAD_FRAME_ORIENTATION": 0.0031,
+    "THERMODYN_ENSEMBLE": 0.0022
+   },
+   "class": "CREATE",
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9666,
+    "STEP_STATUS": 0.0331,
+    "DATA_RECORDING_MODE": 0.0002
+   }
+  },
+  {
+   "id": "V09",
+   "catalog_code": "TESTING_MACHINE_DRIVE_TYPE",
+   "code_probs": {
+    "TESTING_MACHINE_DRIVE_TYPE": 1.0,
+    "CREEP_TEST_INTERRUPTION_COURSE": 0.0,
+    "THERMODYN_ENSEMBLE": 0.0,
+    "MEASURING_AMPLIFIER_TYPE": 0.0
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.0055,
+    "EXTEND": 0.0754,
+    "REUSE": 0.9191
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9997,
+    "DATA_RECORDING_MODE": 0.0001,
+    "STOP_REASON": 0.0
+   }
+  },
+  {
+   "id": "P01",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.672,
+    "$NAME": 0.1499,
+    "WELDING_WIRE.ISO_SPECNAME": 0.1031,
+    "BUILDING_MATERIALS_TEST_ID": 0.0708
+   },
+   "class": "CREATE",
+   "live_lookalike": "FINAL_DESIGNATION",
+   "live_probs": {
+    "FINAL_DESIGNATION": 0.9951,
+    "NONE": 0.0022,
+    "INTERNAL_DESIGNATION": 0.0022
+   }
+  },
+  {
+   "id": "P02",
+   "catalog_code": "ALIAS",
+   "code_probs": {
+    "ALIAS": 0.6104,
+    "NONE": 0.3267,
+    "BUILDING_MATERIALS_TEST_ID": 0.0501,
+    "WELDING_WIRE.ISO_SPECNAME": 0.0087
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.0675,
+    "REUSE": 0.9325
+   },
+   "live_lookalike": "INTERNAL_DESIGNATION",
+   "live_probs": {
+    "INTERNAL_DESIGNATION": 1.0,
+    "OPERATOR": 0.0,
+    "NONE": 0.0
+   }
+  },
+  {
+   "id": "P03",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.7162,
+    "CREEP_TEST_MATERIAL_IDENTIFIER": 0.2635,
+    "CREEP_TEST_TEST_PIECE_ID": 0.0149,
+    "WELDING_WIRE.ISO_SPECNAME": 0.0026
+   },
+   "class": "CREATE",
+   "live_lookalike": "ORIGINAL_ID",
+   "live_probs": {
+    "ORIGINAL_ID": 0.9995,
+    "NONE": 0.0001,
+    "INTERNAL_DESIGNATION": 0.0001
+   }
+  },
+  {
+   "id": "P04",
+   "catalog_code": "CREEP_TEST_TEST_PIECE_ORIGIN_AND_ORIENTATION",
+   "code_probs": {
+    "CREEP_TEST_TEST_PIECE_ORIGIN_AND_ORIENTATION": 0.5823,
+    "NONE": 0.4002,
+    "CREEP_TEST_TEST_PIECE_HISTORY": 0.0094,
+    "WORKPIECE_MATERIAL": 0.0065
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.6514,
+    "REUSE": 0.3486
+   },
+   "live_lookalike": "SHEET_ORIGIN",
+   "live_probs": {
+    "SHEET_ORIGIN": 1.0,
+    "NONE": 0.0,
+    "CYCLES_AT_10_PERCENT_SG_DEVIATION": 0.0
+   }
+  },
+  {
+   "id": "P05",
+   "catalog_code": "EXPERIMENTAL_STEP.WELDMENT_TYPE",
+   "code_probs": {
+    "EXPERIMENTAL_STEP.WELDMENT_TYPE": 0.9877,
+    "NONE": 0.011,
+    "RTD_TYPE": 0.0005,
+    "NMR.NUCLEUS_INDIRECT": 0.0001
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.2451,
+    "REUSE": 0.7549
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.725,
+    "WELD_GEOMETRY_PROP": 0.2667,
+    "WELD_MODIFICATIONS": 0.0016
+   }
+  },
+  {
+   "id": "P06",
+   "catalog_code": "DEFECT_DESCRIPTION",
+   "code_probs": {
+    "DEFECT_DESCRIPTION": 0.9556,
+    "NONE": 0.0371,
+    "DESCRIPTION": 0.0039,
+    "NOTES": 0.001
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.4378,
+    "REUSE": 0.5622
+   },
+   "live_lookalike": "GROSS_WELD_DEFECTS",
+   "live_probs": {
+    "GROSS_WELD_DEFECTS": 0.9815,
+    "NONE": 0.018,
+    "DATE_OF_INSPECTION": 0.0001
+   }
+  },
+  {
+   "id": "P07",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.8816,
+    "INITIAL_GEOMFUN": 0.0724,
+    "INITIAL_DELTAF": 0.0439,
+    "MIC_FCG_FRACSURF_CRACKLENGTH_VALUE": 0.0008
+   },
+   "class": "CREATE",
+   "live_lookalike": "INITIAL_ANGULAR_DISTORTION",
+   "live_probs": {
+    "INITIAL_ANGULAR_DISTORTION": 1.0,
+    "FINAL_ANGULAR_DISTORTION": 0.0,
+    "WAS_STRAIGHTENED": 0.0
+   }
+  },
+  {
+   "id": "P08",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.961,
+    "RAW_MAT_THICKNESS": 0.0155,
+    "SPEC_FCG_THICKNESS": 0.0083,
+    "EXPERIMENTAL_STEP.WELDMENT.WORKPIECE_THICKNESS": 0.0073
+   },
+   "class": "CREATE",
+   "live_lookalike": "SPECIMEN_THICKNESS_POS_1_3",
+   "live_probs": {
+    "SPECIMEN_THICKNESS_POS_1_3": 0.9998,
+    "NONE": 0.0001,
+    "AVG_SPECIMEN_THICKNESS": 0.0
+   }
+  },
+  {
+   "id": "P09",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9363,
+    "SPEC_FCG_THICKNESS": 0.032,
+    "SIZE_THICKNESS_IN_MILLIMETER": 0.0134,
+    "RAW_MAT_THICKNESS": 0.0118
+   },
+   "class": "CREATE",
+   "live_lookalike": "AVG_SPECIMEN_THICKNESS",
+   "live_probs": {
+    "AVG_SPECIMEN_THICKNESS": 0.9999,
+    "NONE": 0.0,
+    "SPECIMEN_THICKNESS_POS_1_3": 0.0
+   }
+  },
+  {
+   "id": "P10",
+   "catalog_code": "OPERATOR",
+   "code_probs": {
+    "OPERATOR": 0.892,
+    "NONE": 0.1065,
+    "WORKSHOP_ORDER_ID": 0.0006,
+    "WELDING_WIRE.ISO_STANDARD": 0.0003
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.133,
+    "REUSE": 0.867
+   },
+   "live_lookalike": "OPERATOR",
+   "live_probs": {
+    "OPERATOR": 0.833,
+    "NONE": 0.164,
+    "INSPECTOR": 0.0013
+   }
+  },
+  {
+   "id": "P11",
+   "catalog_code": "START_DATE",
+   "code_probs": {
+    "START_DATE": 0.9313,
+    "NONE": 0.0595,
+    "ACTION_START": 0.0071,
+    "END_DATE": 0.0008
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.2942,
+    "REUSE": 0.7058
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9927,
+    "APPLICATION_TIMESTAMP": 0.0059,
+    "DATE_OF_INSPECTION": 0.0003
+   }
+  },
+  {
+   "id": "P12",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9504,
+    "VIDEO_FRAME_PER_SECONDS": 0.0287,
+    "CALIBRATION_INTERVAL": 0.0174,
+    "TEST_OBJ_WIDTH": 0.0018
+   },
+   "class": "CREATE",
+   "live_lookalike": "SAMPLING_FREQUENCY",
+   "live_probs": {
+    "SAMPLING_FREQUENCY": 1.0,
+    "NONE": 0.0,
+    "CAMERA_SYSTEM": 0.0
+   }
+  },
+  {
+   "id": "P13",
+   "catalog_code": "CREEP_TEST_PRELOAD",
+   "code_probs": {
+    "CREEP_TEST_PRELOAD": 0.6768,
+    "NONE": 0.3197,
+    "MAX_STATIC_FORCE": 0.0012,
+    "ATOM_SIM_TIME_PS_IN_PS": 0.0008
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.3486,
+    "REUSE": 0.6514
+   },
+   "live_lookalike": "PRE_LOAD_FORCE",
+   "live_probs": {
+    "PRE_LOAD_FORCE": 1.0,
+    "NONE": 0.0,
+    "ANALYSIS_RATING": 0.0
+   }
+  },
+  {
+   "id": "P14",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.8175,
+    "SPEC_STATUS": 0.0761,
+    "CREEP_TEST_END_OF_TEST_CRITERIUM": 0.076,
+    "CREEP_TEST_DISPLACEMENT_MEASURING_METHOD": 0.0132
+   },
+   "class": "CREATE",
+   "live_lookalike": "STOP_REASON_PROP",
+   "live_probs": {
+    "STOP_REASON_PROP": 0.9999,
+    "NONE": 0.0,
+    "FATIGUE_TEST_BENCH": 0.0
+   }
+  },
+  {
+   "id": "P15",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.5277,
+    "DELTA_N": 0.3627,
+    "MIC_FCG_FRACSURF_CRACKLENGTH_CYCLES": 0.1039,
+    "INITIAL_CYCLES": 0.001
+   },
+   "class": "CREATE",
+   "live_lookalike": "FINAL_NET_CYCLES",
+   "live_probs": {
+    "FINAL_NET_CYCLES": 0.9999,
+    "USED_MICROSCOPE": 0.0,
+    "APPLICATION_TIMESTAMP": 0.0
+   }
+  },
+  {
+   "id": "P16",
+   "catalog_code": "NOTES",
+   "code_probs": {
+    "NOTES": 0.9173,
+    "NONE": 0.0586,
+    "DESCRIPTION": 0.0168,
+    "DEFECT_DESCRIPTION": 0.0026
+   },
+   "class": "REUSE",
+   "class_probs": {
+    "CREATE": 0.0474,
+    "REUSE": 0.9526
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.9965,
+    "WELD_MODIFICATIONS": 0.0019,
+    "INSPECTOR": 0.0004
+   }
+  },
+  {
+   "id": "P17",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9157,
+    "ARREST": 0.0456,
+    "FCG_STEP_PRECRACK": 0.0168,
+    "PROPAGATION": 0.009
+   },
+   "class": "CREATE",
+   "live_lookalike": "MARKER_LOADS_ACTIVE",
+   "live_probs": {
+    "MARKER_LOADS_ACTIVE": 1.0,
+    "OPERATOR": 0.0,
+    "NONE": 0.0
+   }
+  },
+  {
+   "id": "P18",
+   "catalog_code": null,
+   "code_probs": {
+    "NONE": 0.9904,
+    "ACTION_START": 0.0067,
+    "SAMPLE_RECEIVED": 0.0015,
+    "ACTION_END": 0.0006
+   },
+   "class": "CREATE",
+   "live_lookalike": "APPLICATION_TIMESTAMP",
+   "live_probs": {
+    "APPLICATION_TIMESTAMP": 0.9908,
+    "NONE": 0.0086,
+    "USED_STRAIN_GAUGE_TYPE": 0.0002
+   }
+  },
+  {
+   "id": "D01",
+   "catalog_code": "ATTACHMENT",
+   "code_probs": {
+    "ATTACHMENT": 0.6018,
+    "NONE": 0.1954,
+    "OTHER_DATA": 0.1343,
+    "TEST_FILE": 0.0385
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.8355,
+    "REUSE": 0.1645
+   },
+   "live_lookalike": "SPECIMEN_PHOTOS",
+   "live_probs": {
+    "SPECIMEN_PHOTOS": 0.9731,
+    "SETUP_PHOTO": 0.0259,
+    "NONE": 0.0006
+   }
+  },
+  {
+   "id": "D02",
+   "catalog_code": "OTHER_DATA",
+   "code_probs": {
+    "OTHER_DATA": 0.3335,
+    "NONE": 0.2943,
+    "ATTACHMENT": 0.1575,
+    "TEST_FILE": 0.139
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.977,
+    "REUSE": 0.023
+   },
+   "live_lookalike": null,
+   "live_probs": {
+    "NONE": 0.7329,
+    "WELD_ANALYSIS_EVAL": 0.1635,
+    "REWORK_PROTOCOL": 0.0992
+   }
+  },
+  {
+   "id": "D03",
+   "catalog_code": "ANALYZED_DATA",
+   "code_probs": {
+    "ANALYZED_DATA": 0.946,
+    "PROCESSED_DATA": 0.0252,
+    "NONE": 0.0135,
+    "OTHER_DATA": 0.0056
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.6514,
+    "REUSE": 0.3486
+   },
+   "live_lookalike": "WELD_ANALYSIS_EVAL",
+   "live_probs": {
+    "WELD_ANALYSIS_EVAL": 0.9998,
+    "NONE": 0.0001,
+    "BEACH_MARK_EVALUATION_EXCEL": 0.0
+   }
+  },
+  {
+   "id": "D04",
+   "catalog_code": "SOURCE_CODE",
+   "code_probs": {
+    "SOURCE_CODE": 0.9775,
+    "NONE": 0.0109,
+    "SOURCE_CODE_WORKFLOW": 0.004,
+    "TEST_FILE": 0.0024
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.7058,
+    "REUSE": 0.2942
+   },
+   "live_lookalike": "RANDOMIZATION_CODE",
+   "live_probs": {
+    "RANDOMIZATION_CODE": 0.9997,
+    "NONE": 0.0001,
+    "RAW_CONVERSION_SCRIPT": 0.0001
+   }
+  },
+  {
+   "id": "D05",
+   "catalog_code": "MEASUREMENT_PROTOCOL_FILE",
+   "code_probs": {
+    "MEASUREMENT_PROTOCOL_FILE": 0.5843,
+    "TEST_FILE": 0.3544,
+    "NONE": 0.048,
+    "OTHER_DATA": 0.0057
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.6514,
+    "REUSE": 0.3486
+   },
+   "live_lookalike": "LOAD_PROGRAM_EXCEL",
+   "live_probs": {
+    "LOAD_PROGRAM_EXCEL": 1.0,
+    "NONE": 0.0,
+    "CLEANED_DATA_TABULAR": 0.0
+   }
+  },
+  {
+   "id": "D06",
+   "catalog_code": "PROCESSED_DATA",
+   "code_probs": {
+    "PROCESSED_DATA": 0.9825,
+    "ANALYZED_DATA": 0.014,
+    "NONE": 0.0013,
+    "OTHER_DATA": 0.0006
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.8176,
+    "REUSE": 0.1824
+   },
+   "live_lookalike": "CLEANED_DATA_TABULAR",
+   "live_probs": {
+    "CLEANED_DATA_TABULAR": 0.9984,
+    "RAW_CONVERSION_SCRIPT": 0.0008,
+    "NONE": 0.0005
+   }
+  },
+  {
+   "id": "D07",
+   "catalog_code": "FIGURE.PLOT",
+   "code_probs": {
+    "FIGURE.PLOT": 0.7433,
+    "FIGURE": 0.1659,
+    "TEST_FILE": 0.037,
+    "NONE": 0.0327
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.5927,
+    "REUSE": 0.4073
+   },
+   "live_lookalike": "EVALUATION_PLOTS",
+   "live_probs": {
+    "EVALUATION_PLOTS": 0.9999,
+    "NONE": 0.0,
+    "3D_SCAN_RAW": 0.0
+   }
+  },
+  {
+   "id": "D08",
+   "catalog_code": "RAW_DATA",
+   "code_probs": {
+    "RAW_DATA": 0.9788,
+    "NONE": 0.0109,
+    "TEST_FILE": 0.0066,
+    "OTHER_DATA": 0.0013
+   },
+   "class": "CREATE",
+   "class_probs": {
+    "CREATE": 0.9149,
+    "REUSE": 0.0851
+   },
+   "live_lookalike": "BENDING_MOMENT_RAW",
+   "live_probs": {
+    "BENDING_MOMENT_RAW": 0.5364,
+    "FATIGUE_MESS_RAW": 0.3253,
+    "NONE": 0.1356
+   }
+  }
+ ]
+}
