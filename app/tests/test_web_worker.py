@@ -441,7 +441,9 @@ def replay_folder(root: Path, tmp_path: Path) -> Path:
 
 class Process:
     def __init__(self, args, env, cwd=None):
-        self.proc = subprocess.Popen([sys.executable, "-X", "utf8", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        from bam_app.web.runs import venv_direct        # started as the server starts it: the worker's pid is ours
+        python, env = venv_direct(sys.executable, env)
+        self.proc = subprocess.Popen([python, "-X", "utf8", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env, cwd=cwd)
         self.lines: list[dict] = []
 

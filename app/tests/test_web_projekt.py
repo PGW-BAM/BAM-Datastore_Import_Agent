@@ -239,6 +239,16 @@ def test_waiting_for_the_team_shows_the_follow_up_to_copy(site):
     assert html.count("Bitte X nachliefern.") == 1 and 'data-kopieren="nachfrage"' in html
 
 
+def test_code_2_without_a_follow_up_is_a_problem_not_the_teams_turn(site):
+    """Exit code 2 also means "this run could not start" (AI provider not ready, not allowed, unknown): that is a
+    problem for the person to fix, never "now it is the Data Store team's turn"."""
+    app, c, token, runs, root = site
+    runs.ended(kit.NEW, code=2, text="Der KI-Anbieter claude_cli ist nicht bereit: nicht angemeldet.")
+    html = page(c, app)
+    assert "Es ist ein Problem aufgetreten" in html and "Data-Store-Team am Zug" not in html
+    assert "Sobald das Team geliefert hat" not in html and "nicht angemeldet" in html
+
+
 # --- running ------------------------------------------------------------------------------------------------------------
 
 def lauf(root, number, task, started, **extra):

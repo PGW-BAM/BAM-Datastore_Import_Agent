@@ -26,7 +26,9 @@ def test_invalid_utf8_is_replaced(tmp_path):
 
 def test_output_is_capped(tmp_path, monkeypatch):
     monkeypatch.setattr("bam_app.providers.base.MAX_CLI_OUTPUT", 1000)
-    r = run_cli(script(tmp_path, "print('x' * 5000)"))
+    # 3000 bytes: above the kept 1000, below the stop limit (MAX_CLI_OUTPUT * OUTPUT_STOP_FACTOR = 4000). With 5000
+    # the program was stopped (code None) whenever the poll came before its end: a race on slow machines.
+    r = run_cli(script(tmp_path, "print('x' * 3000)"))
     assert r.code == 0 and len(r.stdout) == 1000
 
 

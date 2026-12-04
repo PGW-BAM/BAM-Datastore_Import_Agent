@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -55,6 +56,10 @@ def no_real_settings_or_keys(tmp_path, monkeypatch, keys):
     or sets an environment variable). Nothing a test does reaches the real key store: all three hooks are in memory."""
     from bam_app import settings
     monkeypatch.setattr(settings, "FILE", tmp_path / "kein-bam_app" / "config.toml")
+    # The person's own key variables (REQUESTY_API_KEY set on the machine, ...) win over the key store in api_key():
+    # a test that sets one itself does so after this fixture.
+    for name in [*settings.ENV_NAMES, *(n for n in os.environ if n.upper().startswith(settings.ENV_PREFIX) and "KEY" in n.upper())]:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

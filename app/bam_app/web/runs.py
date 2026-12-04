@@ -131,6 +131,18 @@ class _Run:
                 self.open_seq if self.open else None)
 
 
+def venv_direct(python: str, env: dict) -> tuple[str, dict]:
+    """On Windows, Scripts/python.exe of a venv is only a launcher that starts the base Python as a second process: the
+    worker's pid (in its lock file) would then never be the pid of the process the server holds, so a killed or crashed
+    worker left its project locked. Start the base Python directly and hand it the venv through __PYVENV_LAUNCHER__,
+    as multiprocessing does. Anything else (other systems, no venv, another Python) stays as it is."""
+    base = getattr(sys, "_base_executable", "")
+    if (os.name == "nt" and python == sys.executable and sys.prefix != sys.base_prefix and base
+            and os.path.normcase(base) != os.path.normcase(python) and os.path.isfile(base)):
+        return base, {**env, "__PYVENV_LAUNCHER__": python}
+    return python, env
+
+
 class Runs:
     def __init__(self, workspace: Path, python: str = sys.executable, replay: Path | None = None, offline: bool = False):
         self.workspace, self.python, self.replay, self.offline = Path(workspace), python, replay, offline
@@ -158,7 +170,7 @@ class Runs:
                     raise ValueError("Der vorige Lauf wird noch beendet. Bitte gleich noch einmal versuchen.")
                 return
             first_seq = self._draw_first_seq(project)
-            args = [self.python, "-X", "utf8", "-m", "bam_app.web.worker", "--workspace", str(self.workspace)]
+            args = ["-X", "utf8", "-m", "bam_app.web.worker", "--workspace", str(self.workspace)]
             if provider:
                 args += ["--provider", provider]
             if self.replay is not None:
@@ -168,6 +180,8 @@ class Runs:
             args += ["--first-seq", str(first_seq), "--", project]
             # the server's environment without openBIS and pybis: a web sign-in is what the person typed, never a token of the server
             env = {k: v for k, v in os.environ.items() if "OPENBIS" not in k.upper() and "PYBIS" not in k.upper()}
+            python, env = venv_direct(self.python, env)
+            args = [python, *args]
             extra = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
             began = time.time()
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **extra)
