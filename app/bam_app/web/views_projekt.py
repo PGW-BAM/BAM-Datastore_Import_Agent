@@ -419,11 +419,15 @@ def lauf_info(ws: Workspace, name: str, started: float) -> dict:
 
 def _end(view) -> dict:
     code = view.code if view is not None else None
+    text = _str(view.text) if view is not None else ""
+    # Code 2 is the team's turn only when the worker ended on the "admin" stop: it alone appends the follow-up marker.
+    # A run that could not start (AI provider not ready, not allowed, unknown project) also ends with 2: a problem.
+    if code == 2 and "Nachfrage zum Kopieren ins Issue:" not in text:
+        code = 1
     key = f"projekt.end.{code}"
     stop = view.stop if view is not None and isinstance(view.stop, dict) else {}
     data = stop.get("data") if isinstance(stop.get("data"), dict) else {}
-    followup = _str(data.get("followup")).strip() if stop.get("kind") == "admin" else ""
-    text = _str(view.text) if view is not None else ""
+    followup = _str(data.get("followup")).strip() if code == 2 and stop.get("kind") == "admin" else ""
     if followup:            # the end text repeats it after this marker: shown once, in the block to copy
         text = text.split("\nNachfrage zum Kopieren ins Issue:")[0]
     return {"code": code, "title": t(key) if key in TEXTS else t("projekt.end.other"), "text": paragraphs(text),

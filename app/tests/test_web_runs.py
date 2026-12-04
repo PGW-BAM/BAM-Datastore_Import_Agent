@@ -818,3 +818,26 @@ def test_the_view_copies_the_stop_outside_the_managers_lock(root, monkeypatch):
     assert free and all(free)                                       # another thread could take the lock while the copy was made
     view.stop["data"]["fragen"].append("zerstört")                  # and a copy is still a copy
     assert len(runs.view("synthese").stop["data"]["fragen"]) == 1
+
+
+# --- the worker's own pid (Windows venv launcher) ------------------------------------------------------------------------
+
+def test_venv_direct_starts_the_base_python_with_the_venv_on_windows(monkeypatch):
+    from bam_app.web import runs as runs_module
+    monkeypatch.setattr(runs_module.os, "name", "nt")
+    monkeypatch.setattr(runs_module.sys, "executable", r"C:\app\.venv\Scripts\python.exe")
+    monkeypatch.setattr(runs_module.sys, "_base_executable", r"C:\Python313\python.exe", raising=False)
+    monkeypatch.setattr(runs_module.sys, "prefix", r"C:\app\.venv")
+    monkeypatch.setattr(runs_module.sys, "base_prefix", r"C:\Python313")
+    monkeypatch.setattr(runs_module.os.path, "isfile", lambda p: True)
+    python, env = runs_module.venv_direct(r"C:\app\.venv\Scripts\python.exe", {"A": "1"})
+    assert python == r"C:\Python313\python.exe"
+    assert env == {"A": "1", "__PYVENV_LAUNCHER__": r"C:\app\.venv\Scripts\python.exe"}
+
+
+def test_venv_direct_leaves_another_python_or_no_venv_alone(monkeypatch):
+    from bam_app.web import runs as runs_module
+    monkeypatch.setattr(runs_module.os, "name", "nt")
+    monkeypatch.setattr(runs_module.sys, "prefix", runs_module.sys.base_prefix)          # no venv
+    assert runs_module.venv_direct(runs_module.sys.executable, {"A": "1"}) == (runs_module.sys.executable, {"A": "1"})
+    assert runs_module.venv_direct(r"C:\other\python.exe", {}) == (r"C:\other\python.exe", {})
